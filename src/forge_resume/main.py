@@ -1,4 +1,4 @@
-"""The FastAPI app. Stage 0 serves only /health; later stages add the real routes.
+"""The FastAPI app. It serves the job, profile and graph API as well as /health.
 
 Run it with `forge` (the CLI) or `uvicorn forge_resume.main:app --reload`.
 """
@@ -6,10 +6,15 @@ Run it with `forge` (the CLI) or `uvicorn forge_resume.main:app --reload`.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
+from . import graph, jobs, tailor
 from .config import settings
+from .profile import Profile, load_profile, save_profile
 
 
 @asynccontextmanager
@@ -21,7 +26,65 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="forge_resume", version="0.1.0", lifespan=lifespan)
 
 
+class JobIn(BaseModel):
+    jd: str
+    title: str = ""
+    company: str = ""
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     """A liveness check. The Docker HEALTHCHECK and the tests hit this."""
     return {"status": "ok", "app": "forge_resume"}
+
+
+@app.post("/api/jobs")
+def create_job_route(body: JobIn) -> dict:
+    return jobs.create_job(body.jd, body.title, body.company).model_dump()
+
+
+@app.get("/api/jobs")
+def list_jobs_route() -> list[dict]:
+    return [
+        {"id": j.id, "title": j.title, "company": j.company, "fit": j.fit}
+        for j in jobs.list_jobs()
+    ]
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job_route(job_id: int) -> dict:
+    job = jobs.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "job not found")
+    return job.model_dump()
+
+
+@app.post("/api/jobs/{job_id}/tailor")
+def tailor_job(job_id: int) -> list[dict]:
+    job = jobs.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "job not found")
+    prof = load_profile() or Profile()
+    units = tailor.tailor(prof, job.requirements)
+    jobs.save_units(job_id, units)
+    return [u.model_dump() for u in units]
+
+
+@app.get("/api/graph")
+def get_graph() -> dict[str, list[dict]]:
+    g = graph.build_graph(jobs.all_scored())
+    return {"best_at": graph.best_at(g), "gaps": graph.gaps(g), "learn_next": graph.learn_next(g)}
+
+
+@app.get("/api/profile")
+def get_profile() -> dict:
+    return (load_profile() or Profile()).model_dump()
+
+
+@app.post("/api/profile")
+def put_profile(body: Profile) -> dict:
+    save_profile(body)
+    return body.model_dump()
+
+
+app.mount("/", StaticFiles(directory=Path(__file__).parent / "web", html=True), name="web")

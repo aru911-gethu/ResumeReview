@@ -35,7 +35,7 @@ docker compose up --build    # container
 
 | Path | Purpose | Key names |
 |---|---|---|
-| src/forge_resume/main.py | FastAPI app | `app`, `health()` |
+| src/forge_resume/main.py | FastAPI app: /health; API routes POST/GET /api/jobs, GET /api/jobs/{id}, POST /api/jobs/{id}/tailor, GET /api/graph, GET/POST /api/profile; static UI from web/ mounted at / | `app`, `health()`, `create_job_route()`, `list_jobs_route()`, `get_job_route()`, `tailor_job()`, `get_graph()`, `get_profile()`, `put_profile()` |
 | src/forge_resume/cli.py | `forge` command | `main()` |
 | src/forge_resume/config.py | settings from env; includes `anthropic_api_key` (reads ANTHROPIC_API_KEY) and `llm_model` | `Settings`, `settings`, `ROOT_DIR` |
 | src/forge_resume/profile.py | profile models + SQLite store at data_dir/forge.db | `Profile`, `Basics`, `Experience`, `Project`, `init_db()`, `save_profile()`, `load_profile()` |
@@ -46,6 +46,8 @@ docker compose up --build    # container
 | src/forge_resume/tailor.py | tailor the resume into units (summary, roles, projects, skills) tagged with the requirement numbers they serve; falls back to profile bullets for anything the model omits; sets fact-guard flags | `Unit`, `TailoredResume`, `tailor()` |
 | src/forge_resume/refine.py | chat refine: model proposes targeted edits by unit id; code drops unknown-id or no-op edits, keeps `previous_text` for undo, cleans `serves` to valid requirement numbers, sets fact-guard `unverified`; a declined refusal is passed through with the reply and no edits | `Edit`, `Refinement`, `refine()` |
 | src/forge_resume/graph.py | skills graph: a bipartite job/skill networkx graph across scored jobs (job->skill edges carry `must` and `covered`); pure code over scoring answers gives best-at / gaps / learn-next as lists of `{skill, jobs, demand}` | `build_graph()`, `best_at()`, `gaps()`, `learn_next()` |
+| src/forge_resume/jobs.py | job store in SQLite at data_dir/forge.db; create_job extracts requirements, scores fit and saves; JSON columns for requirements, answers, fit, units | `Job`, `init_db()`, `create_job()`, `list_jobs()`, `get_job()`, `save_units()`, `all_scored()` |
+| src/forge_resume/web/ | minimal static UI, plain HTML + vanilla JS, no framework: index.html, app.js, style.css; Jobs, Job and Graph views | `index.html`, `app.js`, `style.css` |
 | tests/test_health.py | Stage 0 smoke test | `test_health_ok` |
 | tests/test_profile.py | Stage 1 profile round-trip | `test_save_then_load_round_trips`, `test_load_returns_none_on_empty_db`, `test_save_twice_overwrites` |
 | tests/test_llm.py | Stage 2 LLM wrapper (offline) | `test_call_json_parses_fenced_json`, `test_call_json_requires_api_key` |
@@ -55,11 +57,12 @@ docker compose up --build    # container
 | tests/test_tailor.py | Stage 5 tailor (offline) | `test_units_in_order_with_serves`, `test_skipped_role_keeps_profile_bullets`, `test_invented_number_flagged_only_in_its_unit`, `test_skill_not_in_profile_dropped`, `test_serves_outside_requirements_dropped`, `test_entry_index_out_of_range_ignored` |
 | tests/test_refine.py | Stage 6 refine (offline) | `test_summary_rewrite_one_edit`, `test_declined_when_fact_missing`, `test_invented_number_flagged`, `test_unknown_unit_dropped`, `test_unchanged_text_skipped`, `test_user_message_contents` |
 | tests/test_graph.py | Stage 7 skills graph (offline) | `test_best_at_python_first`, `test_gaps_must_before_nice`, `test_learn_next_beside_strength`, `test_empty_skill_creates_no_node`, `test_case_and_spacing_merge`, `test_deterministic`, `test_edge_attributes` |
+| tests/test_jobs.py | Stage 8 job store (offline) | `test_create_get_round_trip`, `test_list_jobs_in_id_order`, `test_save_units_persists`, `test_get_job_missing_returns_none`, `test_all_scored_returns_stored_pairs` |
+| tests/test_web.py | Stage 8 API and static UI (offline) | `test_create_job`, `test_list_jobs`, `test_get_job`, `test_tailor_job`, `test_graph`, `test_missing_job_404`, `test_profile_round_trip`, `test_profile_empty_when_none_saved`, `test_health_still_ok`, `test_index_served`, `test_app_js_served`, `test_style_css_served`, `test_api_works_with_mount`, `test_web_files_are_ascii` |
 
 ## Not built yet
 
-FR-01 (profile), FR-02 (ingest), FR-03 (scoring), FR-04 (guard), FR-05 (tailor), FR-06 (refine) and FR-07 (graph) are done. FR-08..FR-11 remain
-(UI, finalize, extras, deploy).
+FR-01 (profile), FR-02 (ingest), FR-03 (scoring), FR-04 (guard), FR-05 (tailor), FR-06 (refine), FR-07 (graph) and FR-08 (job store, API and minimal web UI) are done. FR-09..FR-11 remain (finalize, extras, deploy).
 
 ## Gotchas
 

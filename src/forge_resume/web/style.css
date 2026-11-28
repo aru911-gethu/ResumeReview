@@ -1,0 +1,50 @@
+body {
+  font-family: sans-serif;
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 1em;
+}
+
+nav a {
+  margin-right: 1em;
+}
+
+textarea {
+  width: 100%;
+  min-height: 8em;
+  box-sizing: border-box;
+}
+
+.dot {
+  display: inline-block;
+  width: 0.8em;
+  height: 0.8em;
+  border-radius: 50%;
+  margin-right: 0.5em;
+}
+
+.dot.covered {
+  background: #2e9e4f;
+}
+
+.dot.uncovered {
+  background: #d33;
+}
+
+.unit {
+  border: 1px solid #ccc;
+  padding: 0.5em 0.8em;
+  margin-bottom: 0.6em;
+}
+
+.warning {
+  background: #fff3cd;
+  color: #7a4b00;
+  border: 1px solid #e0a800;
+  padding: 0.3em 0.6em;
+  font-weight: bold;
+}
+
+.error {
+  color: #b00020;
+}
