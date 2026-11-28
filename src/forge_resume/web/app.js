@@ -55,6 +55,8 @@ function route() {
     arg = Number(match[1]);
   } else if (hash === "#graph") {
     render = renderGraph;
+  } else if (hash === "#upskill") {
+    render = renderUpskill;
   } else if (hash === "#profile") {
     render = renderProfile;
   }
@@ -140,6 +142,16 @@ async function renderJob(id) {
   refineBox.appendChild(editList);
   root().appendChild(refineBox);
 
+  const finalizeBtn = el("button", {id: "finalize-btn"}, "Finalize");
+  const echoBtn = el("button", {id: "echo-btn"}, "Echo check");
+  const echoList = el("ul", {id: "echo-list"});
+  const interviewBtn = el("button", {id: "interview-btn"}, "Interview prep");
+  root().appendChild(finalizeBtn);
+  root().appendChild(echoBtn);
+  root().appendChild(echoList);
+  root().appendChild(interviewBtn);
+  root().appendChild(el("div", {id: "interview"}));
+
   sendBtn.addEventListener("click", async () => {
     const request = input.value.trim();
     if (request === "") return;
@@ -171,6 +183,67 @@ async function renderJob(id) {
       setError(err.message);
     } finally {
       tailorBtn.disabled = false;
+    }
+  });
+
+  finalizeBtn.addEventListener("click", async () => {
+    finalizeBtn.disabled = true;
+    try {
+      const path = "/api/jobs/" + id + "/finalize";
+      const res = await fetch(path, {method: "POST"});
+      if (!res.ok) throw new Error(path + " " + res.status);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = el("a", {href: url, download: "resume-" + id + ".docx"});
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      finalizeBtn.disabled = false;
+    }
+  });
+
+  echoBtn.addEventListener("click", async () => {
+    echoBtn.disabled = true;
+    try {
+      const words = await api("/api/jobs/" + id + "/echo");
+      echoList.textContent = "";
+      if (words.length === 0) {
+        echoList.appendChild(el("li", null, "(none)"));
+      } else {
+        for (const word of words) {
+          echoList.appendChild(el("li", null, word));
+        }
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      echoBtn.disabled = false;
+    }
+  });
+
+  interviewBtn.addEventListener("click", async () => {
+    interviewBtn.disabled = true;
+    try {
+      const body = await api("/api/jobs/" + id + "/interview", {method: "POST"});
+      const box = document.getElementById("interview");
+      box.textContent = "";
+      const stories = (body.star_stories || []).map((story) =>
+        Object.keys(story).map((key) => key + ": " + story[key]).join(" | ")
+      );
+      box.appendChild(el("h3", null, "STAR stories"));
+      box.appendChild(profileList("interview-stories", stories));
+      box.appendChild(el("h3", null, "Likely questions"));
+      box.appendChild(profileList("interview-questions", body.likely_questions || []));
+      box.appendChild(el("h3", null, "Questions to ask"));
+      box.appendChild(profileList("interview-ask", body.questions_to_ask || []));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      interviewBtn.disabled = false;
     }
   });
 }
@@ -233,6 +306,44 @@ async function renderGraph() {
   root().appendChild(graphList("graph-gaps", body.gaps));
   root().appendChild(el("h2", null, "Learn next"));
   root().appendChild(graphList("graph-learn", body.learn_next));
+}
+
+async function renderUpskill() {
+  clearRoot();
+  const body = await api("/api/upskill");
+  root().appendChild(el("h2", null, "Gaps"));
+  root().appendChild(graphList("upskill-gaps", body.gaps));
+  root().appendChild(el("h2", null, "Learn next"));
+  root().appendChild(graphList("upskill-learn", body.learn_next));
+
+  root().appendChild(el("h2", null, "Company research"));
+  const input = el("input", {id: "company-input", placeholder: "Company name"});
+  const researchBtn = el("button", {id: "research-btn"}, "Research");
+  root().appendChild(input);
+  root().appendChild(researchBtn);
+  root().appendChild(el("div", {id: "research"}));
+
+  researchBtn.addEventListener("click", async () => {
+    const name = input.value.trim();
+    if (name === "") return;
+    researchBtn.disabled = true;
+    try {
+      const r = await api("/api/companies/" + encodeURIComponent(name) + "/research");
+      const box = document.getElementById("research");
+      box.textContent = "";
+      box.appendChild(el("p", {id: "research-mission"}, show(r.mission)));
+      box.appendChild(el("h3", null, "Recent news"));
+      box.appendChild(profileList("research-news", r.recent_news || []));
+      box.appendChild(el("h3", null, "Culture notes"));
+      box.appendChild(profileList("research-culture", r.culture_notes || []));
+      box.appendChild(el("h3", null, "Talking points"));
+      box.appendChild(profileList("research-talking", r.talking_points || []));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      researchBtn.disabled = false;
+    }
+  });
 }
 
 function profileList(id, texts) {
