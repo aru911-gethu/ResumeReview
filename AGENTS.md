@@ -38,12 +38,14 @@ docker compose up --build    # container
 | src/forge_resume/main.py | FastAPI app | `app`, `health()` |
 | src/forge_resume/cli.py | `forge` command | `main()` |
 | src/forge_resume/config.py | settings from env | `Settings`, `settings`, `ROOT_DIR` |
+| src/forge_resume/profile.py | profile models + SQLite store at data_dir/forge.db | `Profile`, `Basics`, `Experience`, `Project`, `init_db()`, `save_profile()`, `load_profile()` |
 | tests/test_health.py | Stage 0 smoke test | `test_health_ok` |
+| tests/test_profile.py | Stage 1 profile round-trip | `test_save_then_load_round_trips`, `test_load_returns_none_on_empty_db`, `test_save_twice_overwrites` |
 
 ## Not built yet
 
-Everything in PLAN.md backlog FR-01..FR-11 (profile, ingest, scoring, guard, tailor, refine, graph,
-UI, finalize, extras, deploy).
+FR-01 (profile) is done. FR-02..FR-11 remain (ingest, scoring, guard, tailor, refine, graph, UI,
+finalize, extras, deploy).
 
 ## Gotchas
 
