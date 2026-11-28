@@ -35,7 +35,7 @@ docker compose up --build    # container
 
 | Path | Purpose | Key names |
 |---|---|---|
-| src/forge_resume/main.py | FastAPI app: /health; API routes POST/GET /api/jobs, GET /api/jobs/{id}, POST /api/jobs/{id}/tailor, GET /api/graph, GET/POST /api/profile; static UI from web/ mounted at / | `app`, `health()`, `create_job_route()`, `list_jobs_route()`, `get_job_route()`, `tailor_job()`, `get_graph()`, `get_profile()`, `put_profile()` |
+| src/forge_resume/main.py | FastAPI app: /health; API routes POST/GET /api/jobs, GET /api/jobs/{id}, POST /api/jobs/{id}/tailor, GET /api/jobs/{id}/echo, GET /api/graph, GET /api/upskill, GET/POST /api/profile; static UI from web/ mounted at / | `app`, `health()`, `create_job_route()`, `list_jobs_route()`, `get_job_route()`, `tailor_job()`, `echo_job()`, `get_graph()`, `get_upskill()`, `get_profile()`, `put_profile()` |
 | src/forge_resume/cli.py | `forge` command | `main()` |
 | src/forge_resume/config.py | settings from env; includes `anthropic_api_key` (reads ANTHROPIC_API_KEY) and `llm_model` | `Settings`, `settings`, `ROOT_DIR` |
 | src/forge_resume/profile.py | profile models + SQLite store at data_dir/forge.db | `Profile`, `Basics`, `Experience`, `Project`, `init_db()`, `save_profile()`, `load_profile()` |
@@ -48,6 +48,8 @@ docker compose up --build    # container
 | src/forge_resume/graph.py | skills graph: a bipartite job/skill networkx graph across scored jobs (job->skill edges carry `must` and `covered`); pure code over scoring answers gives best-at / gaps / learn-next as lists of `{skill, jobs, demand}` | `build_graph()`, `best_at()`, `gaps()`, `learn_next()` |
 | src/forge_resume/jobs.py | job store in SQLite at data_dir/forge.db; create_job extracts requirements, scores fit and saves; JSON columns for requirements, answers, fit, units | `Job`, `init_db()`, `create_job()`, `list_jobs()`, `get_job()`, `save_units()`, `all_scored()` |
 | src/forge_resume/finalize.py | render tailored units to a .docx using the STDLIB only (zip + WordprocessingML, no python-docx/lxml so it builds on Windows and in Docker); Times New Roman, navy headings; `format_report` reads it back and warns on missing headings/font. Route: POST /api/jobs/{id}/finalize | `build_docx()`, `format_report()`, `FONT`, `NAVY` |
+| src/forge_resume/echo.py | echo-trap check: pure, deterministic; lowercases resume and JD, returns words of length >= 5 present in both (minus STOPLIST of common words), unique, first-seen order, so wording lifted from the posting can be reviewed. Route: GET /api/jobs/{id}/echo | `echo_check()`, `STOPLIST` |
+| src/forge_resume/upskill.py | upskill plan: pure, no LLM; builds the skills graph from scored jobs (the (requirements, answers) pairs from jobs.all_scored()) and returns {gaps, learn_next}. Route: GET /api/upskill | `upskill_plan()` |
 | src/forge_resume/web/ | minimal static UI, plain HTML + vanilla JS, no framework: index.html, app.js, style.css; Jobs, Job and Graph views | `index.html`, `app.js`, `style.css` |
 | tests/test_health.py | Stage 0 smoke test | `test_health_ok` |
 | tests/test_profile.py | Stage 1 profile round-trip | `test_save_then_load_round_trips`, `test_load_returns_none_on_empty_db`, `test_save_twice_overwrites` |
@@ -61,10 +63,11 @@ docker compose up --build    # container
 | tests/test_jobs.py | Stage 8 job store (offline) | `test_create_get_round_trip`, `test_list_jobs_in_id_order`, `test_save_units_persists`, `test_get_job_missing_returns_none`, `test_all_scored_returns_stored_pairs` |
 | tests/test_web.py | Stage 8 API and static UI (offline) | `test_create_job`, `test_list_jobs`, `test_get_job`, `test_tailor_job`, `test_graph`, `test_missing_job_404`, `test_profile_round_trip`, `test_profile_empty_when_none_saved`, `test_health_still_ok`, `test_index_served`, `test_app_js_served`, `test_style_css_served`, `test_api_works_with_mount`, `test_web_files_are_ascii` |
 | tests/test_finalize.py | Stage 9 .docx builder (offline, verifies by unzipping) | `test_build_docx_writes_a_real_file`, `test_docx_contains_the_content_and_font`, `test_format_report_clean_for_full_resume`, `test_format_report_warns_on_missing_section` |
+| tests/test_extras.py | Stage 10a echo-check, upskill plan and their API routes (offline) | `test_echo_flags_shared_long_word`, `test_echo_ignores_stoplist_word`, `test_echo_ignores_short_and_one_sided_words`, `test_echo_unique_first_seen_order`, `test_upskill_plan_returns_gaps_and_learn_next`, `test_echo_route_returns_shared_word`, `test_echo_route_no_units_empty`, `test_echo_route_missing_job_404`, `test_upskill_route_keys` |
 
 ## Not built yet
 
-FR-01..FR-09 are done (profile, ingest, scoring, guard, tailor, refine, graph, web UI, finalize-to-docx). FR-10 (extras: echo-traps, company research, interview, upskill) and FR-11 (deploy) remain.
+FR-01..FR-09 are done (profile, ingest, scoring, guard, tailor, refine, graph, web UI, finalize-to-docx). FR-10 is partly done: echo-traps (echo.py) and upskill (upskill.py) are built, with API routes only and no UI tab yet; company research and interview prep remain. FR-11 (deploy) also remains.
 
 Note: finalize.py uses the stdlib (zip + XML), NOT python-docx — lxml's compiled DLL is blocked by Windows Application Control on this machine, so avoid python-docx/lxml here.
 

@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import finalize, graph, jobs, tailor
+from . import echo, finalize, graph, jobs, tailor, upskill
 from .config import settings
 from .profile import Profile, load_profile, save_profile
 
@@ -88,10 +88,25 @@ def finalize_job(job_id: int):
     )
 
 
+@app.get("/api/jobs/{job_id}/echo")
+def echo_job(job_id: int) -> list[str]:
+    """Words the saved tailored resume echoes from the job posting."""
+    job = jobs.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "job not found")
+    text = "\n".join(u.text for u in job.units)
+    return echo.echo_check(text, job.raw_jd)
+
+
 @app.get("/api/graph")
 def get_graph() -> dict[str, list[dict]]:
     g = graph.build_graph(jobs.all_scored())
     return {"best_at": graph.best_at(g), "gaps": graph.gaps(g), "learn_next": graph.learn_next(g)}
+
+
+@app.get("/api/upskill")
+def get_upskill() -> dict:
+    return upskill.upskill_plan(jobs.all_scored())
 
 
 @app.get("/api/profile")
