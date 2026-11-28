@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from forge_resume import guard
 from forge_resume import llm
 from forge_resume import tailor
+from forge_resume import workgraph
 from forge_resume.ingest import Requirement
 from forge_resume.profile import Profile
 
@@ -85,7 +86,7 @@ def refine(
         return Refinement(reply=answer.reply, declined=True, edits=[])
 
     valid = {r.n for r in requirements}
-    sources = guard.fact_sources(profile)
+    sources = guard.fact_sources(profile, extra_facts=workgraph.evidence(workgraph.load()))
     by_id = {u.id: u for u in units}
 
     kept: list[Edit] = []

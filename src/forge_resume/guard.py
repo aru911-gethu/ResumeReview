@@ -55,7 +55,7 @@ def _words(text: str) -> set[str]:
     return {m.group().rstrip("-").lower() for m in _WORD_RE.finditer(text)}
 
 
-def fact_sources(profile: Profile, jd_text: str = "") -> FactSources:
+def fact_sources(profile: Profile, jd_text: str = "", extra_facts: list[str] | None = None) -> FactSources:
     parts = [profile.basics.name, profile.basics.headline]
     for exp in profile.experience:
         parts += [exp.role, exp.company, *exp.bullets]
@@ -64,6 +64,8 @@ def fact_sources(profile: Profile, jd_text: str = "") -> FactSources:
     parts += profile.skills
     parts += profile.facts
     parts.append(jd_text)
+    if extra_facts:
+        parts += extra_facts
     text = "\n".join(parts)
     return FactSources(
         words=_words(text),
