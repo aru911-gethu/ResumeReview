@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import echo, extract, finalize, graph, guard, interview, jobs, refine, research, tailor, upskill, workextract, workgraph
+from . import echo, extract, finalize, graph, guard, interview, jobs, refine, research, tailor, upskill, workextract, workgraph, workquestions
 from .config import settings
 from .profile import Profile, load_profile, save_profile
 
@@ -50,6 +50,12 @@ class ImportIn(BaseModel):
 class WorkImportIn(BaseModel):
     text: str
     source: str = ""
+
+
+class WorkAnswerIn(BaseModel):
+    work_id: str
+    kind: str
+    text: str
 
 
 @app.get("/health")
@@ -227,6 +233,27 @@ def import_workgraph(body: WorkImportIn) -> dict:
 def get_workgraph() -> dict:
     g = workgraph.load()
     return {"summary": workgraph.summary(g), "works": workgraph.works(g)}
+
+
+@app.get("/api/workgraph/questions")
+def get_workgraph_questions() -> list[dict]:
+    """The gap questions: one per missing fact kind for each work."""
+    return workquestions.gap_questions(workgraph.load())
+
+
+@app.post("/api/workgraph/answer")
+def answer_workgraph(body: WorkAnswerIn) -> dict:
+    """Save an answer as a fact on the work; the graph is written only if the answer is valid."""
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(400, "answer text required")
+    g = workgraph.load()
+    try:
+        workquestions.apply_answer(g, body.work_id, body.kind, text)
+    except ValueError as err:
+        raise HTTPException(400, str(err))
+    workgraph.save(g)
+    return workgraph.summary(g)
 
 
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "web", html=True), name="web")

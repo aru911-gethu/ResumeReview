@@ -59,6 +59,8 @@ function route() {
     render = renderUpskill;
   } else if (hash === "#profile") {
     render = renderProfile;
+  } else if (hash === "#workgraph") {
+    render = renderWorkgraph;
   }
   render(arg).catch((err) => {
     clearRoot();
@@ -394,6 +396,51 @@ async function renderProfile() {
 
   const profile = await api("/api/profile");
   renderProfileView(profile);
+}
+
+async function renderWorkgraph() {
+  clearRoot();
+  const wg = await api("/api/workgraph");
+  const questions = await api("/api/workgraph/questions");
+  root().appendChild(el("h2", null, "Works"));
+  const list = el("ul", {id: "wg-works"});
+  if (!wg.works || wg.works.length === 0) {
+    list.appendChild(el("li", null, "(none)"));
+  } else {
+    for (const work of wg.works) {
+      list.appendChild(el("li", null, work.title + " (" + work.role + ")"));
+    }
+  }
+  root().appendChild(list);
+
+  root().appendChild(el("h2", null, "Questions"));
+  const box = el("div", {id: "wg-questions"});
+  if (questions.length === 0) {
+    box.appendChild(el("p", null, "(no gaps)"));
+  } else {
+    for (const q of questions) {
+      const div = el("div", {class: "wg-question"});
+      div.appendChild(el("p", null, q.question));
+      const input = el("input", {class: "wg-answer", placeholder: "Your answer"});
+      const btn = el("button", null, "Answer");
+      btn.addEventListener("click", async () => {
+        const text = input.value.trim();
+        if (text === "") return;
+        btn.disabled = true;
+        try {
+          await postJson("/api/workgraph/answer", {work_id: q.work_id, kind: q.kind, text: text});
+          await renderWorkgraph();
+        } catch (err) {
+          setError(err.message);
+          btn.disabled = false;
+        }
+      });
+      div.appendChild(input);
+      div.appendChild(btn);
+      box.appendChild(div);
+    }
+  }
+  root().appendChild(box);
 }
 
 window.addEventListener("hashchange", route);

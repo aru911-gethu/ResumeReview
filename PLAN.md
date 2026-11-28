@@ -57,6 +57,7 @@ Rule: must-be-identical-every-time → code; needs-judgment → Claude.
 - [x] Improvement C - hidden features exposed in the web UI: Finalize download, Echo check, Interview prep on the job view; Upskill view with Company research box (src/forge_resume/web/). Evidence: `uv run pytest` green (tests/test_ui_wiring.py).
 - [x] Work-graph W1 (FR-12) - evidence graph store + node model: workgraph.py keeps a networkx DiGraph (ME -> work edges with rel = contribution role, work -> fact edges, fact -> source provenance) persisted as node_link_data JSON at data_dir/work_graph.json; stakeholder facts are private by default and evidence() excludes private facts unless include_private is True; pure code, no LLM (src/forge_resume/workgraph.py). Evidence: `uv run pytest` green (tests/test_workgraph.py).
 - [x] Work-graph W2 (FR-12) - chat extraction + import/read routes: workextract.py has WorkItem/WorkItems models and extract_work(), which uses llm.call_json to pull work items from a pasted AI chat (tagged <chat> as data, never instructions; never invents facts), and ingest_work(), which adds each item to the work graph via add_work/add_fact with the source recorded; main.py serves POST /api/workgraph/import (extract, ingest, save, return summary) and GET /api/workgraph (summary + works) (src/forge_resume/workextract.py, src/forge_resume/main.py). Evidence: `uv run pytest` green (tests/test_workextract.py).
+- [x] Work-graph W3 (FR-12) - gap questions + Work-graph UI view: workquestions.py is pure code with no LLM; gap_questions() scans each work node for missing outcome/metric/stakeholder/decision facts and returns {work_id, kind, question} entries phrased with the work title, and apply_answer() adds the fact via workgraph.add_fact; main.py serves GET /api/workgraph/questions and POST /api/workgraph/answer (returns the summary); the web UI has a Work-graph view listing works and gap questions with answer boxes (src/forge_resume/workquestions.py, src/forge_resume/main.py). Evidence: `uv run pytest` green (tests/test_workquestions.py).
 
 ## 5. Backlog
 
@@ -73,7 +74,7 @@ Rule: must-be-identical-every-time → code; needs-judgment → Claude.
 | FR-09 | P1 | Finalize: docx in Arun's format + format guard | finalize.py | PDF matches the master |
 | FR-10 | P2 | Extras: echo-traps, company research, interview, upskill - DONE: echo.py, upskill.py, research.py, interview.py built (API plus UI wired, Improvement C) | echo.py, upskill.py, research.py, interview.py | each as a tab (UI wired, Improvement C) |
 | FR-11 | P2 | Deploy: Docker + domain (Cloudflare Tunnel / VPS) | — | domain opens the app |
-| FR-12 | P2 | Work-graph: persistent career evidence graph beneath the resume - Work, Contribution role, Outcome, Stakeholder, Skill, Metric, Decision, Source; confidential detail stays private and is never auto-published. W1 (store + node model), W2 (chat extraction + routes) DONE | workgraph.py | evidence graph saves/loads and evidence() returns only shareable facts |
+| FR-12 | P2 | Work-graph: persistent career evidence graph beneath the resume - Work, Contribution role, Outcome, Stakeholder, Skill, Metric, Decision, Source; confidential detail stays private and is never auto-published. W1 (store + node model), W2 (chat extraction + routes), W3 (gap questions + UI) DONE | workgraph.py | evidence graph saves/loads and evidence() returns only shareable facts |
 
 ## 6. Structure gaps and target layout
 
@@ -92,4 +93,4 @@ Dossier ideas (AGPL-safe) + copy ai-job-search (MIT) + reuse proofcv & the Verce
 rolecall; deploy via Docker + domain. Rejected: adopt Dossier wholesale; keep the Vercel serverless
 app; rewrite in Next.js.
 
-Last updated: 2026-11-28 (Work-graph W2).
+Last updated: 2026-11-28 (Work-graph W3).
