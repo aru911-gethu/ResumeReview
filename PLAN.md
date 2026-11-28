@@ -55,6 +55,7 @@ Rule: must-be-identical-every-time → code; needs-judgment → Claude.
 - [x] Improvement A - refine chat wired: routes POST /api/jobs/{id}/refine and /unit, Refine box with Undo in the job view (src/forge_resume/main.py, src/forge_resume/web/app.js). Evidence: `uv run pytest` green (tests/test_refine_route.py).
 - [x] Improvement B - extract-profile onboarding: paste an existing resume (text/Markdown only), extract.py parses it into the Profile, POST /api/profile/import saves it, Profile view in the UI (src/forge_resume/extract.py, src/forge_resume/main.py, src/forge_resume/web/). Evidence: `uv run pytest` green (tests/test_extract.py).
 - [x] Improvement C - hidden features exposed in the web UI: Finalize download, Echo check, Interview prep on the job view; Upskill view with Company research box (src/forge_resume/web/). Evidence: `uv run pytest` green (tests/test_ui_wiring.py).
+- [x] Work-graph W1 (FR-12) - evidence graph store + node model: workgraph.py keeps a networkx DiGraph (ME -> work edges with rel = contribution role, work -> fact edges, fact -> source provenance) persisted as node_link_data JSON at data_dir/work_graph.json; stakeholder facts are private by default and evidence() excludes private facts unless include_private is True; pure code, no LLM (src/forge_resume/workgraph.py). Evidence: `uv run pytest` green (tests/test_workgraph.py).
 
 ## 5. Backlog
 
@@ -71,6 +72,7 @@ Rule: must-be-identical-every-time → code; needs-judgment → Claude.
 | FR-09 | P1 | Finalize: docx in Arun's format + format guard | finalize.py | PDF matches the master |
 | FR-10 | P2 | Extras: echo-traps, company research, interview, upskill - DONE: echo.py, upskill.py, research.py, interview.py built (API plus UI wired, Improvement C) | echo.py, upskill.py, research.py, interview.py | each as a tab (UI wired, Improvement C) |
 | FR-11 | P2 | Deploy: Docker + domain (Cloudflare Tunnel / VPS) | — | domain opens the app |
+| FR-12 | P2 | Work-graph: persistent career evidence graph beneath the resume - Work, Contribution role, Outcome, Stakeholder, Skill, Metric, Decision, Source; confidential detail stays private and is never auto-published. W1 (store + node model) DONE | workgraph.py | evidence graph saves/loads and evidence() returns only shareable facts |
 
 ## 6. Structure gaps and target layout
 
@@ -89,4 +91,4 @@ Dossier ideas (AGPL-safe) + copy ai-job-search (MIT) + reuse proofcv & the Verce
 rolecall; deploy via Docker + domain. Rejected: adopt Dossier wholesale; keep the Vercel serverless
 app; rewrite in Next.js.
 
-Last updated: 2026-11-28 (Improvement C).
+Last updated: 2026-11-28 (Work-graph W1).
