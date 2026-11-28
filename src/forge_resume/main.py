@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import echo, extract, finalize, graph, guard, interview, jobs, refine, research, tailor, upskill
+from . import echo, extract, finalize, graph, guard, interview, jobs, refine, research, tailor, upskill, workextract, workgraph
 from .config import settings
 from .profile import Profile, load_profile, save_profile
 
@@ -45,6 +45,11 @@ class UnitIn(BaseModel):
 
 class ImportIn(BaseModel):
     text: str
+
+
+class WorkImportIn(BaseModel):
+    text: str
+    source: str = ""
 
 
 @app.get("/health")
@@ -203,6 +208,25 @@ def import_profile(body: ImportIn) -> dict:
     profile = extract.extract_profile(body.text)
     save_profile(profile)
     return profile.model_dump()
+
+
+@app.post("/api/workgraph/import")
+def import_workgraph(body: WorkImportIn) -> dict:
+    """Extract work items from a pasted AI chat, ingest them into the work graph and return its summary."""
+    if not body.text.strip():
+        raise HTTPException(400, "chat text required")
+    source = body.source.strip() or "chat"
+    g = workgraph.load()
+    items = workextract.extract_work(body.text, source)
+    workextract.ingest_work(g, items, source)
+    workgraph.save(g)
+    return workgraph.summary(g)
+
+
+@app.get("/api/workgraph")
+def get_workgraph() -> dict:
+    g = workgraph.load()
+    return {"summary": workgraph.summary(g), "works": workgraph.works(g)}
 
 
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "web", html=True), name="web")
