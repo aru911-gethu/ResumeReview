@@ -43,17 +43,19 @@ docker compose up --build    # container
 | src/forge_resume/ingest.py | JD posting-guard + requirement extraction | `Requirement`, `posting_guard()`, `extract_requirements()` |
 | src/forge_resume/scoring.py | JD-vs-profile fit: model answers questions, code sums them | `RequirementAnswer`, `Answers`, `score_fit()`, `fit_percent()` |
 | src/forge_resume/guard.py | deterministic fact-guard: flags unsupported numbers/names/acronyms/credentials | `FactSources`, `fact_sources()`, `unverified_facts()` |
+| src/forge_resume/tailor.py | tailor the resume into units (summary, roles, projects, skills) tagged with the requirement numbers they serve; falls back to profile bullets for anything the model omits; sets fact-guard flags | `Unit`, `TailoredResume`, `tailor()` |
 | tests/test_health.py | Stage 0 smoke test | `test_health_ok` |
 | tests/test_profile.py | Stage 1 profile round-trip | `test_save_then_load_round_trips`, `test_load_returns_none_on_empty_db`, `test_save_twice_overwrites` |
 | tests/test_llm.py | Stage 2 LLM wrapper (offline) | `test_call_json_parses_fenced_json`, `test_call_json_requires_api_key` |
 | tests/test_ingest.py | Stage 2 JD ingest (offline) | `test_posting_guard_strips_comment_and_injection`, `test_posting_guard_clean_text_unchanged`, `test_extract_requirements_uses_cleaned_text` |
 | tests/test_scoring.py | Stage 3 fit scorer (offline) | `test_all_musts_covered_high`, `test_musts_uncovered_low`, `test_deterministic`, `test_uncovered_must_worse_than_uncovered_nice`, `test_clamps_to_0_and_100`, `test_score_fit_uses_llm_call_json`, `test_answers_rejects_work_above_3` |
 | tests/test_guard.py | Stage 4 fact-guard (offline) | `test_fact_sources_numbers_and_words`, `test_invented_percentage_flagged`, `test_made_up_company_mid_sentence_flagged`, `test_profile_number_and_skill_pass`, `test_credential_flagged_when_unsupported`, `test_credential_passes_when_in_facts`, `test_sentence_initial_capitals_months_weekdays_not_flagged`, `test_bullet_markers_start_sentences`, `test_acronym_flagged_even_at_sentence_start`, `test_acronym_passes_when_in_jd`, `test_duplicates_flagged_once_in_order`, `test_deterministic`, `test_empty_text_returns_empty`, `test_empty_sources_flag_everything_checkable` |
+| tests/test_tailor.py | Stage 5 tailor (offline) | `test_units_in_order_with_serves`, `test_skipped_role_keeps_profile_bullets`, `test_invented_number_flagged_only_in_its_unit`, `test_skill_not_in_profile_dropped`, `test_serves_outside_requirements_dropped`, `test_entry_index_out_of_range_ignored` |
 
 ## Not built yet
 
-FR-01 (profile), FR-02 (ingest), FR-03 (scoring) and FR-04 (guard) are done. FR-05..FR-11 remain (tailor, refine, graph, UI,
-finalize, extras, deploy).
+FR-01 (profile), FR-02 (ingest), FR-03 (scoring), FR-04 (guard) and FR-05 (tailor) are done. FR-06..FR-11 remain
+(refine, graph, UI, finalize, extras, deploy).
 
 ## Gotchas
 
