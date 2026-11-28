@@ -46,6 +46,7 @@ Rule: must-be-identical-every-time → code; needs-judgment → Claude.
 - [x] Stage 3 (FR-03) — fit scorer: model answers per-requirement/overall questions, pure fit_percent sums them (src/forge_resume/scoring.py). Evidence: `uv run pytest` green (tests/test_scoring.py). Per-requirement colour display is deferred to the UI stage.
 - [x] Stage 4 (FR-04) — fact-guard: pure-code check that flags numbers/percentages/years, likely names, acronyms and credential words not found in the profile or JD (src/forge_resume/guard.py). Evidence: `uv run pytest` green (tests/test_guard.py).
 - [x] Stage 5 (FR-05) — tailor: builds the resume as units (summary, one per role, one per project, skills), each tagged with the requirement numbers it serves; omitted roles/projects fall back to profile bullets, skills restricted to the profile, and each unit's invented facts listed in `unverified` via the fact-guard (src/forge_resume/tailor.py). Evidence: `uv run pytest` green (tests/test_tailor.py).
+- [x] Stage 6 (FR-06) — refine: proposes targeted edits to the tailored units by unit id; code drops edits with unknown ids or unchanged text, keeps `previous_text` on each edit for undo, cleans `serves` to valid requirement numbers, lists invented facts in `unverified` via the fact-guard, and passes through the model's honest refusal (`declined`) with no edits (src/forge_resume/refine.py). Evidence: `uv run pytest` green (tests/test_refine.py).
 
 ## 5. Backlog
 
