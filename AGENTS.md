@@ -1,0 +1,52 @@
+# AGENTS.md — read first
+
+Context for any AI or person picking up forge_resume. Update the module index and PLAN checkboxes with
+every structural or status change.
+
+## What this is
+
+A resume-tailoring tool built stage by stage as a learning project, on the proofcv Python spine. See
+PLAN.md for the roadmap and carrycontext (`brief -p forge_resume`) for the decision ledger.
+
+## Commands
+
+```bash
+uv sync                      # install
+uv run forge serve --reload  # web app on :8000
+uv run pytest                # tests (offline)
+docker compose up --build    # container
+```
+
+## How we build
+
+- **carrycontext** holds decisions: `cd ../carrycontext && uv run python -m carrycontext.cli brief -p forge_resume`.
+  Record new decisions with `apply -p forge_resume "[add:decision] … | why: … | topic: …"`. Never
+  re-suggest anything under Rejected.
+- **rolecall** builds each feature stage (architect plans → approve → builder → checker runs tests).
+
+## Conventions
+
+- Config only via `config.py` (env, `FORGE_` prefix). No absolute paths; derive from `ROOT_DIR`.
+- Deterministic logic (fact-guard, score totals, format checks) is code; judgment/writing is Claude.
+- Tests are offline (mock the model/network). No secrets in git; `.env` is ignored.
+- Never invent resume facts. Keep Arun's exact format; title "Program Manager"; email aru91190@gmail.com.
+
+## Module index
+
+| Path | Purpose | Key names |
+|---|---|---|
+| src/forge_resume/main.py | FastAPI app | `app`, `health()` |
+| src/forge_resume/cli.py | `forge` command | `main()` |
+| src/forge_resume/config.py | settings from env | `Settings`, `settings`, `ROOT_DIR` |
+| tests/test_health.py | Stage 0 smoke test | `test_health_ok` |
+
+## Not built yet
+
+Everything in PLAN.md backlog FR-01..FR-11 (profile, ingest, scoring, guard, tailor, refine, graph,
+UI, finalize, extras, deploy).
+
+## Gotchas
+
+- Windows Application Control may block installed `.exe` launchers (`carry`, `rolecall`): run via
+  `uv run python -m <pkg>` / `python -m rolecall` instead.
+- A folder rename makes `.venv` stale — run `uv sync --reinstall`.

@@ -1,0 +1,24 @@
+[project]
+name = "forge_resume"
+version = "0.1.0"
+description = "Tailor a resume to a job description honestly: true fit line by line, a skills graph, unit-by-unit tailoring with no invented facts, chat refine, and a finalized resume in your own format."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pydantic-settings>=2.4",
+]
+
+[project.scripts]
+forge = "forge_resume.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[build-system]
+requires = ["uv_build>=0.12.12,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

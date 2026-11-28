@@ -1,0 +1,78 @@
+# forge_resume — PLAN
+
+The source of truth for what this is, how it's built, and what's next. The living decision ledger is
+in carrycontext (project `forge_resume`): `cd carrycontext && uv run python -m carrycontext.cli brief -p forge_resume`.
+
+## 1. Purpose and use cases
+
+| ID | Use case |
+|---|---|
+| U1 | Paste a JD, see a true, line-by-line fit (not a guessed number) |
+| U2 | See a skills graph: best-at, gaps, learn-next, from real JDs |
+| U3 | Tailor the resume unit by unit, with every bullet tagged to the JD requirements it serves |
+| U4 | Never invent facts — a guard flags any name/number/credential not in the profile |
+| U5 | Refine by chat (Undo; declines if it needs a fact you don't have) |
+| U6 | Finalize to a PDF in Arun's exact format |
+| U7 | Extras: company research, interview prep, upskill plan |
+
+## 2. Tech stack
+
+| Layer | Choice |
+|---|---|
+| Language | Python 3.12 |
+| Web | FastAPI + uvicorn |
+| DB | SQLite (Stage 1) |
+| Graph | networkx (reuse proofcv) |
+| Resume file | python-docx (Stage 9) |
+| Brain | Claude (Stage 2) |
+| UI | server-rendered HTML + vanilla JS (Stage 8) |
+| Package/deploy | uv + Docker |
+
+## 3. Architecture (target)
+
+```
+ BROWSER (HTML/JS)  ──►  FastAPI (api)  ──►  Claude (judgment/writing)
+                              │
+                              ├─ deterministic code: fact-guard, score-sum, graph build, docx+format
+                              └─ SQLite (profile, jobs, reviews, graph)
+```
+Rule: must-be-identical-every-time → code; needs-judgment → Claude.
+
+## 4. Done (with evidence)
+
+- [x] Stage 0 — skeleton: FastAPI `/health`, config from env, `forge serve`, Docker, test. Evidence: `uv run pytest` green.
+
+## 5. Backlog
+
+| ID | P | Task | Where | Done when |
+|---|---|---|---|---|
+| FR-01 | P0 | Profile model + SQLite store | src/forge_resume/profile.py, data/ | can load Arun's profile and read it back |
+| FR-02 | P0 | Ingest a JD → numbered requirements (+ posting-guard) | ingest.py | pasted JD → clean requirement list |
+| FR-03 | P0 | 6-question fit scorer, app sums it | scoring.py | JD shows fit % + per-req 🟢🟡🔴 |
+| FR-04 | P0 | Fact-guard (names/numbers/credentials/%/years) | guard.py | invented "53%" flagged, real number passes |
+| FR-05 | P0 | Tailor (units + serves) | tailor.py | tailored resume as units with serve-tags |
+| FR-06 | P1 | Refine chat (Undo, decline-on-invented) | refine.py | "lead with eval work" rewrites + undo |
+| FR-07 | P1 | Skills graph (best-at/gaps/learn-next) | graph.py | names best-at + real gaps from JDs |
+| FR-08 | P1 | Web UI (Jobs, Review, Graph, Profile) | web/ | tailor+refine in the browser |
+| FR-09 | P1 | Finalize: docx in Arun's format + format guard | finalize.py | PDF matches the master |
+| FR-10 | P2 | Extras: echo-traps, company research, interview, upskill | extras/ | each as a tab |
+| FR-11 | P2 | Deploy: Docker + domain (Cloudflare Tunnel / VPS) | — | domain opens the app |
+
+## 6. Structure gaps and target layout
+
+Target matches the project-standard layout. Stages add one module each under `src/forge_resume/`.
+
+## 7. Naming
+
+Decision: `forge_resume` (PyPI free; package `forge_resume`; CLI `forge`). Suggested GitHub description:
+"Tailor a resume to a job description, honestly — true fit, a skills graph, no invented facts."
+Topics: resume, job-search, fastapi, llm, claude, networkx.
+
+## 8. Decisions log
+
+Mirrors carrycontext. Key ones: build our own on the proofcv spine (learn by doing); re-implement
+Dossier ideas (AGPL-safe) + copy ai-job-search (MIT) + reuse proofcv & the Vercel app; build with
+rolecall; deploy via Docker + domain. Rejected: adopt Dossier wholesale; keep the Vercel serverless
+app; rewrite in Next.js.
+
+Last updated: 2026-11-28 (Stage 0 complete).

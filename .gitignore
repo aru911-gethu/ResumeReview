@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+
+# Env & secrets
+.env
+*.db
+*.sqlite3
+
+# Runtime data (git-ignored)
+data/
+
+# Docs build output
+docs/index.html
+
+# OS
+.DS_Store
+Thumbs.db

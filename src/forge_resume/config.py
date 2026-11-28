@@ -1,0 +1,31 @@
+"""All configuration in one place, read from the environment (never hard-coded paths).
+
+Every other module imports `settings` from here. Paths derive from ROOT_DIR so the app
+works the same on your laptop and inside Docker (where ROOT_DIR resolves to /app).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# The project root: two parents up from this file (src/forge_resume/config.py -> project).
+ROOT_DIR = Path(__file__).resolve().parents[2]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="FORGE_", env_file=".env", extra="ignore")
+
+    host: str = "127.0.0.1"
+    port: int = 8000
+    contact_email: str = "aru91190@gmail.com"
+
+    # Runtime data lives outside the code and is git-ignored (Stage 1 puts the DB here).
+    data_dir: Path = ROOT_DIR / "data"
+
+    def ensure_dirs(self) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+
+
+settings = Settings()
