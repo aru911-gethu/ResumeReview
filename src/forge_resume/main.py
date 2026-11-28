@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import echo, finalize, graph, jobs, tailor, upskill
+from . import echo, finalize, graph, interview, jobs, research, tailor, upskill
 from .config import settings
 from .profile import Profile, load_profile, save_profile
 
@@ -96,6 +96,19 @@ def echo_job(job_id: int) -> list[str]:
         raise HTTPException(404, "job not found")
     text = "\n".join(u.text for u in job.units)
     return echo.echo_check(text, job.raw_jd)
+
+
+@app.get("/api/companies/{name}/research")
+def company_research_route(name: str) -> dict:
+    return research.research_for(name).model_dump()
+
+
+@app.post("/api/jobs/{job_id}/interview")
+def interview_job(job_id: int) -> dict:
+    job = jobs.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "job not found")
+    return interview.interview_prep(job, load_profile() or Profile()).model_dump()
 
 
 @app.get("/api/graph")

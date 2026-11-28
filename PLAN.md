@@ -64,7 +64,7 @@ Rule: must-be-identical-every-time → code; needs-judgment → Claude.
 | FR-07 | P1 | Skills graph (best-at/gaps/learn-next) | graph.py | names best-at + real gaps from JDs |
 | FR-08 | P1 | Web UI (Jobs, Review, Graph, Profile) | web/ | tailor+refine in the browser |
 | FR-09 | P1 | Finalize: docx in Arun's format + format guard | finalize.py | PDF matches the master |
-| FR-10 | P2 | Extras: echo-traps, company research, interview, upskill - PARTLY DONE: echo.py and upskill.py built (API only, no UI tab yet); company research and interview pending | echo.py, upskill.py (company research and interview pending) | each as a tab (UI tabs pending) |
+| FR-10 | P2 | Extras: echo-traps, company research, interview, upskill - DONE: echo.py, upskill.py, research.py, interview.py built (API only, UI tabs pending) | echo.py, upskill.py, research.py, interview.py | each as a tab (UI tabs pending) |
 | FR-11 | P2 | Deploy: Docker + domain (Cloudflare Tunnel / VPS) | — | domain opens the app |
 
 ## 6. Structure gaps and target layout
