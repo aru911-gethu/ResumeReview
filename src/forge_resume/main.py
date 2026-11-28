@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import echo, finalize, graph, guard, interview, jobs, refine, research, tailor, upskill
+from . import echo, extract, finalize, graph, guard, interview, jobs, refine, research, tailor, upskill
 from .config import settings
 from .profile import Profile, load_profile, save_profile
 
@@ -40,6 +40,10 @@ class RefineIn(BaseModel):
 
 class UnitIn(BaseModel):
     unit_id: str
+    text: str
+
+
+class ImportIn(BaseModel):
     text: str
 
 
@@ -189,6 +193,16 @@ def get_profile() -> dict:
 def put_profile(body: Profile) -> dict:
     save_profile(body)
     return body.model_dump()
+
+
+@app.post("/api/profile/import")
+def import_profile(body: ImportIn) -> dict:
+    """Parse a pasted text/Markdown resume into the Profile, save it and return it."""
+    if not body.text.strip():
+        raise HTTPException(400, "resume text required")
+    profile = extract.extract_profile(body.text)
+    save_profile(profile)
+    return profile.model_dump()
 
 
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "web", html=True), name="web")

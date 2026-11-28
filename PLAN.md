@@ -53,6 +53,7 @@ Rule: must-be-identical-every-time → code; needs-judgment → Claude.
 - [x] Stage 10 (FR-10) - extras: echo-traps (echo.py, voice-word reuse), upskill (upskill.py, gaps + learn-next over the graph), company research with a SQLite cache (research.py), interview prep with STAR stories (interview.py); routes for each. Evidence: `uv run pytest` green (tests/test_extras.py, tests/test_research_interview.py). 90 tests total.
 - [x] Stage 11 (FR-11) - deploy: dependency-light Dockerfile + compose.yaml (no lxml, so it builds on Windows and Linux); DEPLOY.md covers local run, Docker, Cloudflare Tunnel (laptop) and VPS + Caddy (always-on) with the domain. Evidence: the app runs live via uvicorn (/health, /api/jobs, /api/graph, /api/upskill all respond). CAVEAT: the containerized `docker build` is not yet verified here because Docker Desktop's engine was not running; start Docker Desktop and run `docker compose up --build` to confirm.
 - [x] Improvement A - refine chat wired: routes POST /api/jobs/{id}/refine and /unit, Refine box with Undo in the job view (src/forge_resume/main.py, src/forge_resume/web/app.js). Evidence: `uv run pytest` green (tests/test_refine_route.py).
+- [x] Improvement B - extract-profile onboarding: paste an existing resume (text/Markdown only), extract.py parses it into the Profile, POST /api/profile/import saves it, Profile view in the UI (src/forge_resume/extract.py, src/forge_resume/main.py, src/forge_resume/web/). Evidence: `uv run pytest` green (tests/test_extract.py).
 
 ## 5. Backlog
 
@@ -87,4 +88,4 @@ Dossier ideas (AGPL-safe) + copy ai-job-search (MIT) + reuse proofcv & the Verce
 rolecall; deploy via Docker + domain. Rejected: adopt Dossier wholesale; keep the Vercel serverless
 app; rewrite in Next.js.
 
-Last updated: 2026-11-28 (Stage 0 complete).
+Last updated: 2026-11-28 (Improvement B).

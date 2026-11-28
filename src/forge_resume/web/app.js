@@ -55,6 +55,8 @@ function route() {
     arg = Number(match[1]);
   } else if (hash === "#graph") {
     render = renderGraph;
+  } else if (hash === "#profile") {
+    render = renderProfile;
   }
   render(arg).catch((err) => {
     clearRoot();
@@ -231,6 +233,56 @@ async function renderGraph() {
   root().appendChild(graphList("graph-gaps", body.gaps));
   root().appendChild(el("h2", null, "Learn next"));
   root().appendChild(graphList("graph-learn", body.learn_next));
+}
+
+function profileList(id, texts) {
+  const ul = el("ul", {id: id});
+  if (texts.length === 0) {
+    ul.appendChild(el("li", null, "(none)"));
+    return ul;
+  }
+  for (const text of texts) {
+    ul.appendChild(el("li", null, text));
+  }
+  return ul;
+}
+
+function renderProfileView(profile) {
+  const box = document.getElementById("profile-view");
+  box.textContent = "";
+  const basics = profile.basics;
+  box.appendChild(el("p", {id: "profile-name"}, show(basics && basics.name)));
+  box.appendChild(el("p", {id: "profile-headline"}, show(basics && basics.headline)));
+  box.appendChild(profileList("profile-skills", profile.skills || []));
+  const roles = (profile.experience || []).map((entry) => entry.role + " at " + entry.company);
+  box.appendChild(profileList("profile-roles", roles));
+}
+
+async function renderProfile() {
+  clearRoot();
+  const input = el("textarea", {id: "resume-input", placeholder: "Paste your resume as text or Markdown"});
+  const importBtn = el("button", {id: "import-btn"}, "Import");
+  root().appendChild(el("h2", null, "Profile"));
+  root().appendChild(input);
+  root().appendChild(importBtn);
+  root().appendChild(el("div", {id: "profile-view"}));
+
+  importBtn.addEventListener("click", async () => {
+    const text = input.value;
+    if (text.trim() === "") return;
+    importBtn.disabled = true;
+    try {
+      const profile = await postJson("/api/profile/import", {text: text});
+      renderProfileView(profile);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      importBtn.disabled = false;
+    }
+  });
+
+  const profile = await api("/api/profile");
+  renderProfileView(profile);
 }
 
 window.addEventListener("hashchange", route);
