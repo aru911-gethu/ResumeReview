@@ -41,14 +41,16 @@ docker compose up --build    # container
 | src/forge_resume/profile.py | profile models + SQLite store at data_dir/forge.db | `Profile`, `Basics`, `Experience`, `Project`, `init_db()`, `save_profile()`, `load_profile()` |
 | src/forge_resume/llm.py | thin Anthropic wrapper returning parsed pydantic models | `call_json()`, `_client()` |
 | src/forge_resume/ingest.py | JD posting-guard + requirement extraction | `Requirement`, `posting_guard()`, `extract_requirements()` |
+| src/forge_resume/scoring.py | JD-vs-profile fit: model answers questions, code sums them | `RequirementAnswer`, `Answers`, `score_fit()`, `fit_percent()` |
 | tests/test_health.py | Stage 0 smoke test | `test_health_ok` |
 | tests/test_profile.py | Stage 1 profile round-trip | `test_save_then_load_round_trips`, `test_load_returns_none_on_empty_db`, `test_save_twice_overwrites` |
 | tests/test_llm.py | Stage 2 LLM wrapper (offline) | `test_call_json_parses_fenced_json`, `test_call_json_requires_api_key` |
 | tests/test_ingest.py | Stage 2 JD ingest (offline) | `test_posting_guard_strips_comment_and_injection`, `test_posting_guard_clean_text_unchanged`, `test_extract_requirements_uses_cleaned_text` |
+| tests/test_scoring.py | Stage 3 fit scorer (offline) | `test_all_musts_covered_high`, `test_musts_uncovered_low`, `test_deterministic`, `test_uncovered_must_worse_than_uncovered_nice`, `test_clamps_to_0_and_100`, `test_score_fit_uses_llm_call_json`, `test_answers_rejects_work_above_3` |
 
 ## Not built yet
 
-FR-01 (profile) and FR-02 (ingest) are done. FR-03..FR-11 remain (scoring, guard, tailor, refine, graph, UI,
+FR-01 (profile), FR-02 (ingest) and FR-03 (scoring) are done. FR-04..FR-11 remain (guard, tailor, refine, graph, UI,
 finalize, extras, deploy).
 
 ## Gotchas
