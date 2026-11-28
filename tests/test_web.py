@@ -194,10 +194,16 @@ def test_app_js_served():
         "graph-best",
         "graph-gaps",
         "graph-learn",
+        "refine-input",
+        "refine-btn",
+        "refine-reply",
+        "refine-edits",
     ):
         assert element_id in resp.text
     assert "/api/jobs" in resp.text
     assert "/api/graph" in resp.text
+    assert "/refine" in resp.text
+    assert "/unit" in resp.text
 
 
 def test_style_css_served():

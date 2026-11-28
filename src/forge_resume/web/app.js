@@ -126,6 +126,40 @@ async function renderJob(id) {
   root().appendChild(el("div", {id: "units"}));
   if (job.units && job.units.length > 0) renderUnits(job.units);
 
+  const history = [];
+  const refineBox = el("div", {class: "refine"});
+  const input = el("textarea", {id: "refine-input", placeholder: "Ask for a change"});
+  const sendBtn = el("button", {id: "refine-btn"}, "Send");
+  const reply = el("p", {id: "refine-reply"});
+  const editList = el("ul", {id: "refine-edits"});
+  refineBox.appendChild(input);
+  refineBox.appendChild(sendBtn);
+  refineBox.appendChild(reply);
+  refineBox.appendChild(editList);
+  root().appendChild(refineBox);
+
+  sendBtn.addEventListener("click", async () => {
+    const request = input.value.trim();
+    if (request === "") return;
+    sendBtn.disabled = true;
+    try {
+      const body = await postJson("/api/jobs/" + id + "/refine", {request: request, history: history});
+      reply.textContent = (body.declined ? "Declined: " : "") + body.reply;
+      history.push({role: "user", content: request});
+      history.push({role: "assistant", content: body.reply});
+      renderUnits(body.units);
+      input.value = "";
+      editList.textContent = "";
+      for (const edit of body.edits) {
+        addEditLine(editList, id, edit);
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      sendBtn.disabled = false;
+    }
+  });
+
   tailorBtn.addEventListener("click", async () => {
     tailorBtn.disabled = true;
     try {
@@ -137,6 +171,26 @@ async function renderJob(id) {
       tailorBtn.disabled = false;
     }
   });
+}
+
+function addEditLine(list, id, edit) {
+  const li = el("li", null);
+  li.appendChild(el("span", null, edit.unit_id + " "));
+  const undo = el("button", {class: "undo-btn"}, "Undo");
+  undo.addEventListener("click", async () => {
+    undo.disabled = true;
+    try {
+      await postJson("/api/jobs/" + id + "/unit", {unit_id: edit.unit_id, text: edit.previous_text});
+      const job = await api("/api/jobs/" + id);
+      renderUnits(job.units);
+      li.remove();
+    } catch (err) {
+      setError(err.message);
+      undo.disabled = false;
+    }
+  });
+  li.appendChild(undo);
+  list.appendChild(li);
 }
 
 function renderUnits(units) {

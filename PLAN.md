@@ -52,6 +52,7 @@ Rule: must-be-identical-every-time → code; needs-judgment → Claude.
 - [x] Stage 9 (FR-09) - finalize to .docx in Arun's style (Times New Roman, navy headings) using the STDLIB only (zip + WordprocessingML, no python-docx/lxml, which Windows Application Control blocks); format_report reads it back for layout warnings; route POST /api/jobs/{id}/finalize returns the file (src/forge_resume/finalize.py). Evidence: `uv run pytest` green (tests/test_finalize.py). Built by hand after rolecall was blocked by the lxml DLL policy.
 - [x] Stage 10 (FR-10) - extras: echo-traps (echo.py, voice-word reuse), upskill (upskill.py, gaps + learn-next over the graph), company research with a SQLite cache (research.py), interview prep with STAR stories (interview.py); routes for each. Evidence: `uv run pytest` green (tests/test_extras.py, tests/test_research_interview.py). 90 tests total.
 - [x] Stage 11 (FR-11) - deploy: dependency-light Dockerfile + compose.yaml (no lxml, so it builds on Windows and Linux); DEPLOY.md covers local run, Docker, Cloudflare Tunnel (laptop) and VPS + Caddy (always-on) with the domain. Evidence: the app runs live via uvicorn (/health, /api/jobs, /api/graph, /api/upskill all respond). CAVEAT: the containerized `docker build` is not yet verified here because Docker Desktop's engine was not running; start Docker Desktop and run `docker compose up --build` to confirm.
+- [x] Improvement A - refine chat wired: routes POST /api/jobs/{id}/refine and /unit, Refine box with Undo in the job view (src/forge_resume/main.py, src/forge_resume/web/app.js). Evidence: `uv run pytest` green (tests/test_refine_route.py).
 
 ## 5. Backlog
 
@@ -62,7 +63,7 @@ Rule: must-be-identical-every-time → code; needs-judgment → Claude.
 | FR-03 | P0 | 6-question fit scorer, app sums it | scoring.py | JD shows fit % + per-req 🟢🟡🔴 |
 | FR-04 | P0 | Fact-guard (names/numbers/credentials/%/years) | guard.py | invented "53%" flagged, real number passes |
 | FR-05 | P0 | Tailor (units + serves) | tailor.py | tailored resume as units with serve-tags |
-| FR-06 | P1 | Refine chat (Undo, decline-on-invented) | refine.py | "lead with eval work" rewrites + undo |
+| FR-06 | P1 | Refine chat (Undo, decline-on-invented) - DONE: route + UI wired (Improvement A) | refine.py | "lead with eval work" rewrites + undo |
 | FR-07 | P1 | Skills graph (best-at/gaps/learn-next) | graph.py | names best-at + real gaps from JDs |
 | FR-08 | P1 | Web UI (Jobs, Review, Graph, Profile) | web/ | tailor+refine in the browser |
 | FR-09 | P1 | Finalize: docx in Arun's format + format guard | finalize.py | PDF matches the master |

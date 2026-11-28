@@ -48,3 +48,17 @@ textarea {
 .error {
   color: #b00020;
 }
+
+.refine {
+  margin-top: 1rem;
+}
+
+.refine textarea {
+  width: 100%;
+  min-height: 4rem;
+  display: block;
+}
+
+.undo-btn {
+  margin-left: 0.5rem;
+}

@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import echo, finalize, graph, interview, jobs, research, tailor, upskill
+from . import echo, finalize, graph, guard, interview, jobs, refine, research, tailor, upskill
 from .config import settings
 from .profile import Profile, load_profile, save_profile
 
@@ -31,6 +31,16 @@ class JobIn(BaseModel):
     jd: str
     title: str = ""
     company: str = ""
+
+
+class RefineIn(BaseModel):
+    request: str
+    history: list[dict] = []
+
+
+class UnitIn(BaseModel):
+    unit_id: str
+    text: str
 
 
 @app.get("/health")
@@ -69,6 +79,54 @@ def tailor_job(job_id: int) -> list[dict]:
     units = tailor.tailor(prof, job.requirements)
     jobs.save_units(job_id, units)
     return [u.model_dump() for u in units]
+
+
+@app.post("/api/jobs/{job_id}/refine")
+def refine_job(job_id: int, body: RefineIn) -> dict:
+    """Ask for a change in chat: apply the proposed edits to the saved units and return the reply."""
+    job = jobs.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "job not found")
+    if not job.units:
+        raise HTTPException(400, "tailor the job before refining")
+    profile = load_profile() or Profile()
+    result = refine.refine(job.units, job.requirements, profile, body.request, body.history)
+    units = job.units
+    applied = False
+    for edit in result.edits:
+        for unit in units:
+            if unit.id == edit.unit_id:
+                unit.text = edit.new_text
+                unit.serves = edit.serves
+                unit.unverified = edit.unverified
+                applied = True
+    if applied:
+        jobs.save_units(job_id, units)
+    return {
+        "reply": result.reply,
+        "declined": result.declined,
+        "edits": [
+            {"unit_id": e.unit_id, "previous_text": e.previous_text, "new_text": e.new_text}
+            for e in result.edits
+        ],
+        "units": [u.model_dump() for u in units],
+    }
+
+
+@app.post("/api/jobs/{job_id}/unit")
+def set_unit(job_id: int, body: UnitIn) -> dict:
+    """Set one unit's text by hand (also used for undo) and re-run the fact-guard on it."""
+    job = jobs.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "job not found")
+    unit = next((u for u in job.units if u.id == body.unit_id), None)
+    if unit is None:
+        raise HTTPException(404, "unit not found")
+    profile = load_profile() or Profile()
+    unit.text = body.text
+    unit.unverified = guard.unverified_facts(body.text, guard.fact_sources(profile))
+    jobs.save_units(job_id, job.units)
+    return unit.model_dump()
 
 
 @app.post("/api/jobs/{job_id}/finalize")
