@@ -2,8 +2,10 @@
 
 > Tailor a resume to a job description, honestly.
 
-> **Status: Stage 0 (skeleton).** A FastAPI app with a `/health` route, Docker-ready. The real
-> features (JD fit, skills graph, tailoring, refine, finalize) are built stage by stage — see PLAN.md.
+> **Status: feature-complete (v0.1).** All 11 stages built and tested (90 tests): JD ingest + posting-guard,
+> honest fit scoring, fact-guard, tailoring (units + serves), chat refine, skills graph, web UI, finalize to
+> .docx, and the extras (echo-traps, upskill, company research, interview prep). Deploy config in DEPLOY.md.
+> Set `ANTHROPIC_API_KEY` to use the model-backed features. See PLAN.md.
 
 ## What it does (the goal)
 
@@ -56,6 +58,11 @@ tests/              offline pytest
 Dockerfile, compose.yaml
 README.md  PLAN.md  AGENTS.md
 ```
+
+## Deploy
+
+See [DEPLOY.md](DEPLOY.md): run locally, in Docker, or on your domain via a Cloudflare Tunnel
+(laptop) or a VPS + Caddy (always-on).
 
 ## Roadmap
 
