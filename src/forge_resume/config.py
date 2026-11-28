@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # The project root: two parents up from this file (src/forge_resume/config.py -> project).
@@ -20,6 +21,13 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
     contact_email: str = "aru91190@gmail.com"
+
+    # The key is read from the env/.env, never hard-coded.
+    anthropic_api_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("ANTHROPIC_API_KEY", "FORGE_ANTHROPIC_API_KEY"),
+    )
+    llm_model: str = "claude-sonnet-5-5"
 
     # Runtime data lives outside the code and is git-ignored (Stage 1 puts the DB here).
     data_dir: Path = ROOT_DIR / "data"

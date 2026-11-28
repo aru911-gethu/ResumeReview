@@ -37,14 +37,18 @@ docker compose up --build    # container
 |---|---|---|
 | src/forge_resume/main.py | FastAPI app | `app`, `health()` |
 | src/forge_resume/cli.py | `forge` command | `main()` |
-| src/forge_resume/config.py | settings from env | `Settings`, `settings`, `ROOT_DIR` |
+| src/forge_resume/config.py | settings from env; includes `anthropic_api_key` (reads ANTHROPIC_API_KEY) and `llm_model` | `Settings`, `settings`, `ROOT_DIR` |
 | src/forge_resume/profile.py | profile models + SQLite store at data_dir/forge.db | `Profile`, `Basics`, `Experience`, `Project`, `init_db()`, `save_profile()`, `load_profile()` |
+| src/forge_resume/llm.py | thin Anthropic wrapper returning parsed pydantic models | `call_json()`, `_client()` |
+| src/forge_resume/ingest.py | JD posting-guard + requirement extraction | `Requirement`, `posting_guard()`, `extract_requirements()` |
 | tests/test_health.py | Stage 0 smoke test | `test_health_ok` |
 | tests/test_profile.py | Stage 1 profile round-trip | `test_save_then_load_round_trips`, `test_load_returns_none_on_empty_db`, `test_save_twice_overwrites` |
+| tests/test_llm.py | Stage 2 LLM wrapper (offline) | `test_call_json_parses_fenced_json`, `test_call_json_requires_api_key` |
+| tests/test_ingest.py | Stage 2 JD ingest (offline) | `test_posting_guard_strips_comment_and_injection`, `test_posting_guard_clean_text_unchanged`, `test_extract_requirements_uses_cleaned_text` |
 
 ## Not built yet
 
-FR-01 (profile) is done. FR-02..FR-11 remain (ingest, scoring, guard, tailor, refine, graph, UI,
+FR-01 (profile) and FR-02 (ingest) are done. FR-03..FR-11 remain (scoring, guard, tailor, refine, graph, UI,
 finalize, extras, deploy).
 
 ## Gotchas

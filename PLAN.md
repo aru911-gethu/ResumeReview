@@ -42,6 +42,7 @@ Rule: must-be-identical-every-time → code; needs-judgment → Claude.
 
 - [x] Stage 0 — skeleton: FastAPI `/health`, config from env, `forge serve`, Docker, test. Evidence: `uv run pytest` green.
 - [x] Stage 1 (FR-01) — profile model + SQLite store (src/forge_resume/profile.py, data_dir/forge.db). Evidence: `uv run pytest` green (tests/test_profile.py round-trip).
+- [x] Stage 2 (FR-02) — JD ingest → numbered requirements + posting-guard (src/forge_resume/ingest.py, llm.py). Evidence: `uv run pytest` green (tests/test_ingest.py, tests/test_llm.py).
 
 ## 5. Backlog
 
