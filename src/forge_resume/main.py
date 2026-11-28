@@ -9,10 +9,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import graph, jobs, tailor
+from . import finalize, graph, jobs, tailor
 from .config import settings
 from .profile import Profile, load_profile, save_profile
 
@@ -68,6 +69,23 @@ def tailor_job(job_id: int) -> list[dict]:
     units = tailor.tailor(prof, job.requirements)
     jobs.save_units(job_id, units)
     return [u.model_dump() for u in units]
+
+
+@app.post("/api/jobs/{job_id}/finalize")
+def finalize_job(job_id: int):
+    """Build the .docx from the job's saved tailored units and return it."""
+    job = jobs.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "job not found")
+    if not job.units:
+        raise HTTPException(400, "tailor the job before finalizing")
+    basics = (load_profile() or Profile()).basics
+    out = finalize.build_docx(job.units, basics, settings.data_dir / f"resume-{job_id}.docx")
+    return FileResponse(
+        out,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        filename=f"resume-{job_id}.docx",
+    )
 
 
 @app.get("/api/graph")
