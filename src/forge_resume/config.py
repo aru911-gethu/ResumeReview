@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     port: int = 8000
     contact_email: str = "aru91190@gmail.com"
 
+    # Session cookie: set FORGE_COOKIE_SECURE=true once the app is served over HTTPS
+    # (e.g. behind the Cloudflare Tunnel) so the cookie is never sent over plain HTTP.
+    cookie_secure: bool = False
+
     # The key is read from the env/.env, never hard-coded.
     anthropic_api_key: str = Field(
         default="",

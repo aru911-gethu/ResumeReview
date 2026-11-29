@@ -8,14 +8,16 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Cookie, Depends, FastAPI, HTTPException, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import echo, extract, finalize, graph, guard, interview, jobs, refine, research, tailor, upskill, workextract, workgraph, workquestions
+from . import auth, echo, extract, finalize, graph, guard, interview, jobs, refine, research, tailor, upskill, workextract, workgraph, workquestions
 from .config import settings
 from .profile import Profile, load_profile, save_profile
+
+COOKIE = "forge_session"
 
 
 @asynccontextmanager
@@ -56,6 +58,71 @@ class WorkAnswerIn(BaseModel):
     work_id: str
     kind: str
     text: str
+
+
+class CredentialsIn(BaseModel):
+    username: str
+    password: str
+
+
+# --- auth: dependencies + routes (M1) ---------------------------------------
+# These dependencies exist now; existing routes get them in M2, when data is scoped per user.
+
+def current_user(forge_session: str | None = Cookie(default=None)) -> auth.User:
+    user = auth.user_for_session(forge_session)
+    if user is None:
+        raise HTTPException(401, "not authenticated")
+    return user
+
+
+def require_admin(user: auth.User = Depends(current_user)) -> auth.User:
+    if user.role != "admin":
+        raise HTTPException(403, "admin only")
+    return user
+
+
+def _set_session_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        COOKIE,
+        token,
+        max_age=int(auth.SESSION_TTL.total_seconds()),
+        httponly=True,
+        samesite="lax",
+        secure=settings.cookie_secure,
+        path="/",
+    )
+
+
+@app.post("/api/auth/signup")
+def signup(body: CredentialsIn, response: Response) -> dict:
+    """Register. The first ever user becomes the admin (you); the rest are plain users."""
+    try:
+        user = auth.register(body.username, body.password)
+    except ValueError as err:
+        raise HTTPException(400, str(err))
+    _set_session_cookie(response, auth.create_session(user.id))
+    return user.model_dump()
+
+
+@app.post("/api/auth/login")
+def login(body: CredentialsIn, response: Response) -> dict:
+    user = auth.authenticate(body.username, body.password)
+    if user is None:
+        raise HTTPException(401, "invalid username or password")
+    _set_session_cookie(response, auth.create_session(user.id))
+    return user.model_dump()
+
+
+@app.post("/api/auth/logout")
+def logout(response: Response, forge_session: str | None = Cookie(default=None)) -> dict:
+    auth.delete_session(forge_session)
+    response.delete_cookie(COOKIE, path="/")
+    return {"ok": True}
+
+
+@app.get("/api/auth/me")
+def whoami(user: auth.User = Depends(current_user)) -> dict:
+    return user.model_dump()
 
 
 @app.get("/health")
