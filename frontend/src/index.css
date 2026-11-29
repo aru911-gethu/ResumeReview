@@ -134,3 +134,12 @@
     line-height: 1.05;
     }
 }
+/* Print: Save-as-PDF renders only the résumé document. */
+@media print {
+  body * { visibility: hidden; }
+  #resume-doc, #resume-doc * { visibility: visible; }
+  #resume-doc {
+    position: absolute; left: 0; top: 0; width: 100%; max-width: none;
+    box-shadow: none; padding: 0.5in;
+  }
+}

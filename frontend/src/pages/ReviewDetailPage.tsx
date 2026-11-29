@@ -4,6 +4,7 @@ import type { ReviewDoc, ReviewItem } from "@/lib/types"
 import { Card } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { ResumeDoc } from "@/components/ResumeDoc"
 import { toast } from "sonner"
 
 // --- text helpers ----------------------------------------------------------
@@ -111,6 +112,7 @@ function Option({
 export function ReviewDetailPage({ id }: { id: string }) {
   const [doc, setDoc] = useState<ReviewDoc | null>(null)
   const [choices, setChoices] = useState<Record<number, Choice>>({})
+  const [openAlts, setOpenAlts] = useState<Record<number, boolean>>({})
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -216,18 +218,33 @@ export function ReviewDetailPage({ id }: { id: string }) {
                       onClick={() => set("a")}
                     />
                   )}
-                  {item.alts?.map((alt, ai) =>
-                    alt.t !== item.a ? (
-                      <Option
-                        key={ai}
-                        label={`Alternative ${ai + 1}`}
-                        score={alt.s}
-                        text={alt.t}
-                        selected={ch === String(ai)}
-                        onClick={() => set(String(ai))}
-                      />
-                    ) : null,
-                  )}
+                  {(() => {
+                    const extraAlts = (item.alts || []).filter((alt) => alt.t !== item.a)
+                    if (extraAlts.length === 0) return null
+                    if (!openAlts[i]) {
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => setOpenAlts((p) => ({ ...p, [i]: true }))}
+                          className="text-xs font-semibold text-primary hover:underline"
+                        >
+                          + {extraAlts.length} alternative{extraAlts.length > 1 ? "s" : ""}
+                        </button>
+                      )
+                    }
+                    return (item.alts || []).map((alt, ai) =>
+                      alt.t !== item.a ? (
+                        <Option
+                          key={ai}
+                          label={`Alternative ${ai + 1}`}
+                          score={alt.s}
+                          text={alt.t}
+                          selected={ch === String(ai)}
+                          onClick={() => set(String(ai))}
+                        />
+                      ) : null,
+                    )
+                  })()}
                   {isNew && (
                     <Option label="Skip" score={null} text="Leave this off the résumé." selected={ch === "skip"} onClick={() => set("skip")} />
                   )}
@@ -243,11 +260,18 @@ export function ReviewDetailPage({ id }: { id: string }) {
           })}
         </div>
 
-        {/* right: live résumé preview */}
-        <div className="lg:sticky lg:top-44 lg:self-start">
-          <Card className="max-h-[calc(100vh-13rem)] overflow-auto bg-white p-6 text-[13px] leading-relaxed text-neutral-900 shadow-sm dark:bg-neutral-100">
-            <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-neutral-400">Live preview</div>
-            <pre className="whitespace-pre-wrap font-sans">{preview}</pre>
+        {/* right: live résumé preview (PDF-style) */}
+        <div className="lg:sticky lg:top-44 lg:self-start" id="resume-pane">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Live preview
+            </span>
+            <Button size="sm" variant="outline" onClick={() => window.print()}>
+              Save as PDF
+            </Button>
+          </div>
+          <Card className="max-h-[calc(100vh-13rem)] overflow-auto p-0 shadow-md">
+            <ResumeDoc text={preview} />
           </Card>
         </div>
       </div>
