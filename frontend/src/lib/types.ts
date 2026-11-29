@@ -87,6 +87,63 @@ export interface Profile {
   facts: string[]
 }
 
+export interface ReviewSummary {
+  id: string
+  company: string
+  title: string
+  role: string
+  before: number | null
+  now: number | null
+  cap: number | null
+  lines: number
+}
+
+export interface ReviewAlt {
+  s: number | null
+  t: string
+}
+
+export interface ReviewItem {
+  l: string // label (which resume line/section)
+  find: string | null // exact current text to locate; null = a new line
+  b: string // current/base version
+  bs: number | null // current score
+  a: string // recommended rewrite
+  as: number | null // recommended score
+  alts?: ReviewAlt[]
+  why?: string
+  serves?: number[]
+  bank?: string[]
+  q?: string // optional interview question that would raise the score
+  after?: string // anchor for a new line
+}
+
+export interface ReviewReq {
+  n: number
+  term: string
+  text: string
+  kind: string
+  base: string // yes | partly | no
+  ev?: string
+}
+
+export interface ReviewMeta {
+  before: number | null
+  now: number | null
+  cap: number | null
+  ceiling?: string
+  why?: string[]
+  worth?: string[]
+  reqs?: ReviewReq[]
+}
+
+export interface ReviewDoc {
+  job: { id: string; company: string; title: string; role: string; jd?: string }
+  profile: { base: string; lens?: string; name?: string }
+  review: { meta: ReviewMeta; items: ReviewItem[] }
+  decisions?: { choices?: Record<number, string> } | null
+}
+
 export interface RefineResult {
   reply: string
   declined: boolean

@@ -1,15 +1,18 @@
 import { useEffect, useState } from "react"
 
 export interface Route {
-  name: "jobs" | "job" | "graph" | "upskill" | "profile" | "workgraph" | "settings"
+  name: "jobs" | "job" | "reviews" | "review" | "graph" | "upskill" | "profile" | "workgraph" | "settings"
   id?: number
+  reviewId?: string
 }
 
 function parse(hash: string): Route {
   const jobMatch = hash.match(/^#job\/(\d+)$/)
   if (jobMatch) return { name: "job", id: Number(jobMatch[1]) }
+  const reviewMatch = hash.match(/^#review\/(.+)$/)
+  if (reviewMatch) return { name: "review", reviewId: reviewMatch[1] }
   const key = hash.replace(/^#/, "")
-  if (["graph", "upskill", "profile", "workgraph", "settings"].includes(key)) {
+  if (["reviews", "graph", "upskill", "profile", "workgraph", "settings"].includes(key)) {
     return { name: key as Route["name"] }
   }
   return { name: "jobs" }

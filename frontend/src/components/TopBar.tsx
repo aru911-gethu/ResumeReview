@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button"
 
 const TABS: { href: string; label: string; key: string }[] = [
   { href: "#jobs", label: "Jobs", key: "jobs" },
+  { href: "#reviews", label: "Reviews", key: "reviews" },
   { href: "#graph", label: "Graph", key: "graph" },
   { href: "#upskill", label: "Upskill", key: "upskill" },
   { href: "#profile", label: "Profile", key: "profile" },
@@ -13,7 +14,7 @@ const TABS: { href: string; label: string; key: string }[] = [
 
 export function TopBar({ user, onLogout }: { user: User; onLogout: () => void }) {
   const route = useHashRoute()
-  const activeKey = route.name === "job" ? "jobs" : route.name
+  const activeKey = route.name === "job" ? "jobs" : route.name === "review" ? "reviews" : route.name
 
   return (
     <header className="sticky top-0 z-20 border-b bg-background/80 backdrop-blur">

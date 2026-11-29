@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, echo, extract, finalize, graph, guard, interview, jobs, llm, refine, research, tailor, upskill, usersettings, workextract, workgraph, workquestions
+from . import auth, echo, extract, finalize, graph, guard, interview, jobs, llm, refine, research, reviews, tailor, upskill, usersettings, workextract, workgraph, workquestions
 from .config import settings
 from .profile import Profile, load_profile, save_profile
 
@@ -163,6 +163,31 @@ def set_settings_route(body: SettingsIn, user: auth.User = Depends(current_user)
     if body.model is not None:
         usersettings.set_model(user.id, body.model)
     return usersettings.get_settings(user.id)
+
+
+class DecisionIn(BaseModel):
+    decisions: dict
+
+
+@app.get("/api/reviews")
+def list_reviews_route(user: auth.User = Depends(current_user)) -> list[dict]:
+    return reviews.list_reviews(user.id)
+
+
+@app.get("/api/reviews/{review_id}")
+def get_review_route(review_id: str, user: auth.User = Depends(current_user)) -> dict:
+    doc = reviews.get_review(user.id, review_id)
+    if doc is None:
+        raise HTTPException(404, "review not found")
+    return doc
+
+
+@app.post("/api/reviews/{review_id}/decision")
+def save_review_decision(review_id: str, body: DecisionIn, user: auth.User = Depends(current_user)) -> dict:
+    saved = reviews.save_decisions(user.id, review_id, body.decisions)
+    if saved is None:
+        raise HTTPException(404, "review not found")
+    return saved
 
 
 @app.get("/health")
