@@ -4,9 +4,11 @@ import sqlite3
 from contextlib import closing
 
 import pytest
+from fastapi.testclient import TestClient
 
-from forge_resume import profile, usersettings
+from forge_resume import auth, llm, profile, usersettings
 from forge_resume.config import settings
+from forge_resume.main import app, current_user
 
 
 def _raw(user_id):
@@ -75,3 +77,65 @@ def test_keys_are_isolated_per_user():
     usersettings.set_api_key(2, "key-two")
     assert usersettings.get_api_key(1) == "key-one"
     assert usersettings.get_api_key(2) == "key-two"
+
+
+# --- routes -----------------------------------------------------------------
+
+def test_get_settings_route_default():
+    r = TestClient(app).get("/api/settings")
+    assert r.status_code == 200
+    assert r.json() == {"backend": "api", "has_key": False}
+
+
+def test_post_subscription_as_admin():
+    client = TestClient(app)
+    r = client.post("/api/settings", json={"backend": "subscription"})
+    assert r.status_code == 200
+    assert r.json()["backend"] == "subscription"
+    assert client.get("/api/settings").json()["backend"] == "subscription"
+
+
+def test_post_api_key_not_echoed():
+    r = TestClient(app).post("/api/settings", json={"api_key": "sk-test"})
+    assert r.status_code == 200
+    assert r.json()["has_key"] is True
+    assert "sk-test" not in r.text
+    assert usersettings.get_api_key(1) == "sk-test"
+
+
+def test_post_blank_key_ignored_and_bad_backend_400():
+    client = TestClient(app)
+    r = client.post("/api/settings", json={"api_key": "   "})
+    assert r.status_code == 200
+    assert r.json()["has_key"] is False
+    r = client.post("/api/settings", json={"backend": "bogus"})
+    assert r.status_code == 400
+    assert usersettings.get_backend(1) == "api"
+
+
+def test_non_admin_cannot_set_subscription():
+    prev = app.dependency_overrides.get(current_user)
+    app.dependency_overrides[current_user] = lambda: auth.User(id=2, username="friend", role="user")
+    try:
+        r = TestClient(app).post("/api/settings", json={"backend": "subscription"})
+        assert r.status_code == 403
+        assert usersettings.get_backend(2) == "api"
+    finally:
+        if prev is None:
+            app.dependency_overrides.pop(current_user, None)
+        else:
+            app.dependency_overrides[current_user] = prev
+
+
+@pytest.mark.no_auth_override
+def test_non_admin_subscription_forced_to_api_in_context(monkeypatch):
+    c1 = TestClient(app)
+    c1.post("/api/auth/signup", json={"username": "boss", "password": "correct-horse-1"})
+    c2 = TestClient(app)
+    friend_id = c2.post("/api/auth/signup", json={"username": "friend", "password": "correct-horse-1"}).json()["id"]
+    usersettings.set_backend(friend_id, "subscription")
+    calls = []
+    monkeypatch.setattr(llm, "set_context", lambda backend, api_key: calls.append((backend, api_key)))
+    r = c2.get("/api/settings")
+    assert r.status_code == 200
+    assert calls and calls[-1][0] == "api"

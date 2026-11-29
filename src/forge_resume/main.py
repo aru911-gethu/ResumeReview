@@ -5,6 +5,7 @@ Run it with `forge` (the CLI) or `uvicorn forge_resume.main:app --reload`.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, echo, extract, finalize, graph, guard, interview, jobs, refine, research, tailor, upskill, workextract, workgraph, workquestions
+from . import auth, echo, extract, finalize, graph, guard, interview, jobs, llm, refine, research, tailor, upskill, usersettings, workextract, workgraph, workquestions
 from .config import settings
 from .profile import Profile, load_profile, save_profile
 
@@ -65,14 +66,28 @@ class CredentialsIn(BaseModel):
     password: str
 
 
+class SettingsIn(BaseModel):
+    backend: str | None = None
+    api_key: str | None = None
+
+
 # --- auth: dependencies + routes (M1) ---------------------------------------
 # These dependencies exist now; existing routes get them in M2, when data is scoped per user.
 
-def current_user(forge_session: str | None = Cookie(default=None)) -> auth.User:
+async def current_user(forge_session: str | None = Cookie(default=None)) -> AsyncIterator[auth.User]:
+    """Yield the logged-in user and set this request's LLM context from their settings."""
     user = auth.user_for_session(forge_session)
     if user is None:
         raise HTTPException(401, "not authenticated")
-    return user
+    backend = usersettings.get_backend(user.id)
+    key = usersettings.get_api_key(user.id)
+    if backend == "subscription" and user.role != "admin":
+        backend = "api"
+    llm.set_context(backend, key)
+    try:
+        yield user
+    finally:
+        llm.clear_context()
 
 
 def require_admin(user: auth.User = Depends(current_user)) -> auth.User:
@@ -123,6 +138,25 @@ def logout(response: Response, forge_session: str | None = Cookie(default=None))
 @app.get("/api/auth/me")
 def whoami(user: auth.User = Depends(current_user)) -> dict:
     return user.model_dump()
+
+
+@app.get("/api/settings")
+def get_settings_route(user: auth.User = Depends(current_user)) -> dict:
+    return usersettings.get_settings(user.id)
+
+
+@app.post("/api/settings")
+def set_settings_route(body: SettingsIn, user: auth.User = Depends(current_user)) -> dict:
+    """Set the backend and/or API key. The key is stored encrypted and never echoed back."""
+    if body.backend is not None and body.backend not in ("api", "subscription"):
+        raise HTTPException(400, "backend must be 'api' or 'subscription'")
+    if body.backend == "subscription" and user.role != "admin":
+        raise HTTPException(403, "subscription backend is admin only")
+    if body.api_key is not None and body.api_key.strip():
+        usersettings.set_api_key(user.id, body.api_key.strip())
+    if body.backend is not None:
+        usersettings.set_backend(user.id, body.backend)
+    return usersettings.get_settings(user.id)
 
 
 @app.get("/health")
