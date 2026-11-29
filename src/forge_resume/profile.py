@@ -49,27 +49,27 @@ def init_db() -> None:
     settings.ensure_dirs()
     with closing(sqlite3.connect(db_path())) as conn:
         conn.execute(
-            "CREATE TABLE IF NOT EXISTS profile "
-            "(id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL)"
+            "CREATE TABLE IF NOT EXISTS profiles "
+            "(user_id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
         )
         conn.commit()
 
 
-def save_profile(profile: Profile) -> None:
+def save_profile(profile: Profile, user_id: int = 1) -> None:
     init_db()
     with closing(sqlite3.connect(db_path())) as conn:
         conn.execute(
-            "INSERT INTO profile (id, data) VALUES (1, ?) "
-            "ON CONFLICT(id) DO UPDATE SET data = excluded.data",
-            (profile.model_dump_json(),),
+            "INSERT INTO profiles (user_id, data) VALUES (?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET data = excluded.data",
+            (user_id, profile.model_dump_json()),
         )
         conn.commit()
 
 
-def load_profile() -> Profile | None:
+def load_profile(user_id: int = 1) -> Profile | None:
     init_db()
     with closing(sqlite3.connect(db_path())) as conn:
-        row = conn.execute("SELECT data FROM profile WHERE id = 1").fetchone()
+        row = conn.execute("SELECT data FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
     if row is None:
         return None
     return Profile.model_validate_json(row[0])

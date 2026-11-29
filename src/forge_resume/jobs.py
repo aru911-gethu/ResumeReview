@@ -37,6 +37,7 @@ def init_db() -> None:
         conn.execute(
             "CREATE TABLE IF NOT EXISTS jobs ("
             "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "user_id INTEGER NOT NULL DEFAULT 1, "
             "title TEXT NOT NULL, "
             "company TEXT NOT NULL, "
             "raw_jd TEXT NOT NULL, "
@@ -61,17 +62,18 @@ def _row_to_job(row: tuple) -> Job:
     )
 
 
-def create_job(jd_text: str, title: str = "", company: str = "") -> Job:
+def create_job(jd_text: str, title: str = "", company: str = "", user_id: int = 1) -> Job:
     init_db()
     reqs = ingest.extract_requirements(jd_text)
-    prof = profile.load_profile() or profile.Profile()
+    prof = profile.load_profile(user_id) or profile.Profile()
     answers = scoring.score_fit(prof, reqs)
     fit = scoring.fit_percent(answers, reqs)
     with closing(sqlite3.connect(profile.db_path())) as conn:
         cursor = conn.execute(
-            "INSERT INTO jobs (title, company, raw_jd, requirements, answers, fit, units) "
-            "VALUES (?, ?, ?, ?, ?, ?, '[]')",
+            "INSERT INTO jobs (user_id, title, company, raw_jd, requirements, answers, fit, units) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, '[]')",
             (
+                user_id,
                 title,
                 company,
                 jd_text,
@@ -93,35 +95,38 @@ def create_job(jd_text: str, title: str = "", company: str = "") -> Job:
     )
 
 
-def list_jobs() -> list[Job]:
+def list_jobs(user_id: int = 1) -> list[Job]:
     init_db()
     with closing(sqlite3.connect(profile.db_path())) as conn:
-        rows = conn.execute(_SELECT + " ORDER BY id").fetchall()
+        rows = conn.execute(_SELECT + " WHERE user_id = ? ORDER BY id", (user_id,)).fetchall()
     return [_row_to_job(row) for row in rows]
 
 
-def get_job(job_id: int) -> Job | None:
+def get_job(job_id: int, user_id: int = 1) -> Job | None:
+    """Fetch a job only if it belongs to this user (cross-user access returns None)."""
     init_db()
     with closing(sqlite3.connect(profile.db_path())) as conn:
-        row = conn.execute(_SELECT + " WHERE id = ?", (job_id,)).fetchone()
+        row = conn.execute(
+            _SELECT + " WHERE id = ? AND user_id = ?", (job_id, user_id)
+        ).fetchone()
     if row is None:
         return None
     return _row_to_job(row)
 
 
-def save_units(job_id: int, units: list[Unit]) -> Job | None:
+def save_units(job_id: int, units: list[Unit], user_id: int = 1) -> Job | None:
     init_db()
     with closing(sqlite3.connect(profile.db_path())) as conn:
         cursor = conn.execute(
-            "UPDATE jobs SET units = ? WHERE id = ?",
-            (_UNITS.dump_json(units).decode(), job_id),
+            "UPDATE jobs SET units = ? WHERE id = ? AND user_id = ?",
+            (_UNITS.dump_json(units).decode(), job_id, user_id),
         )
         conn.commit()
         updated = cursor.rowcount
     if updated == 0:
         return None
-    return get_job(job_id)
+    return get_job(job_id, user_id)
 
 
-def all_scored() -> list[tuple[list[Requirement], Answers]]:
-    return [(j.requirements, j.answers) for j in list_jobs()]
+def all_scored(user_id: int = 1) -> list[tuple[list[Requirement], Answers]]:
+    return [(j.requirements, j.answers) for j in list_jobs(user_id)]

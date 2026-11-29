@@ -24,3 +24,6 @@ build-backend = "uv_build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "no_auth_override: run the test against the real auth path (no logged-in-admin override)",
+]

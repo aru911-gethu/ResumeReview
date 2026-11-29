@@ -76,14 +76,14 @@ def client(tmp_data_dir):
 
 
 def _seed(title="Payments Migration"):
-    g = wg.load()
+    g = wg.load(1)  # the route acts as user 1 (see conftest auth override)
     wid = wg.add_work(g, title, "led")
-    wg.save(g)
+    wg.save(g, 1)
     return wid
 
 
 def _snapshot():
-    g = wg.load()
+    g = wg.load(1)
     return wg.summary(g), set(g.nodes)
 
 
@@ -105,7 +105,7 @@ def test_route_answer_outcome_persists(client):
     )
     assert r.status_code == 200
     assert r.json()["outcome"] == 1
-    facts = [d["text"] for _, d in wg.load().nodes(data=True) if d.get("kind") == "outcome"]
+    facts = [d["text"] for _, d in wg.load(1).nodes(data=True) if d.get("kind") == "outcome"]
     assert facts == ["Cut latency 40%"]
     r = client.get("/api/workgraph/questions")
     assert [q["kind"] for q in r.json()] == ["metric", "stakeholder", "decision"]

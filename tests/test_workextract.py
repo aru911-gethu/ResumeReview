@@ -165,7 +165,7 @@ def test_import_empty_source_defaults_to_chat(tmp_data_dir, monkeypatch):
 
     assert r.status_code == 200
     assert "some chat" in recorded["user"]
-    g = workgraph.load()
+    g = workgraph.load(1)  # the route acts as user 1 (see conftest auth override)
     source_texts = [d["text"] for _, d in g.nodes(data=True) if d.get("kind") == "source"]
     assert source_texts
     assert all(text == "chat" for text in source_texts)

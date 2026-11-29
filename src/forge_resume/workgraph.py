@@ -22,8 +22,9 @@ ROLES = {"led", "built", "co-led", "supported"}
 FACT_KINDS = {"outcome", "stakeholder", "skill", "metric", "decision"}
 
 
-def _path() -> Path:
-    return settings.data_dir / "work_graph.json"
+def _path(user_id: int | str = "default") -> Path:
+    # One work-graph file per user, so each person's evidence stays separate.
+    return settings.data_dir / f"work_graph_{user_id}.json"
 
 
 def _slug(text: str) -> str:
@@ -38,8 +39,8 @@ def _new_id(g: nx.DiGraph, prefix: str) -> str:
             return node_id
 
 
-def load() -> nx.DiGraph:
-    path = _path()
+def load(user_id: int | str = "default") -> nx.DiGraph:
+    path = _path(user_id)
     if not path.exists():
         g = nx.DiGraph()
         g.add_node(ME, kind="me")
@@ -48,9 +49,11 @@ def load() -> nx.DiGraph:
     return nx.node_link_graph(data, directed=True, multigraph=False, edges="edges")
 
 
-def save(g: nx.DiGraph) -> None:
+def save(g: nx.DiGraph, user_id: int | str = "default") -> None:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
-    _path().write_text(json.dumps(nx.node_link_data(g, edges="edges"), indent=2), encoding="utf-8")
+    _path(user_id).write_text(
+        json.dumps(nx.node_link_data(g, edges="edges"), indent=2), encoding="utf-8"
+    )
 
 
 def add_work(g: nx.DiGraph, title: str, role: str) -> str:

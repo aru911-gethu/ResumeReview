@@ -78,6 +78,7 @@ def refine(
     profile: Profile,
     request: str,
     history: list[dict] | None = None,
+    user_id: int | str = "default",
 ) -> Refinement:
     user = _user_message(units, requirements, profile, request, history)
     answer = llm.call_json(SYSTEM_PROMPT, user, RefineAnswer)
@@ -86,7 +87,7 @@ def refine(
         return Refinement(reply=answer.reply, declined=True, edits=[])
 
     valid = {r.n for r in requirements}
-    sources = guard.fact_sources(profile, extra_facts=workgraph.evidence(workgraph.load()))
+    sources = guard.fact_sources(profile, extra_facts=workgraph.evidence(workgraph.load(user_id)))
     by_id = {u.id: u for u in units}
 
     kept: list[Edit] = []

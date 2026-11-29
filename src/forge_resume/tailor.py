@@ -83,8 +83,8 @@ def _entry_unit(
     return Unit(id=unit_id, label=label, text=text, serves=serves)
 
 
-def tailor(profile: Profile, requirements: list[Requirement]) -> list[Unit]:
-    g = workgraph.load()
+def tailor(profile: Profile, requirements: list[Requirement], user_id: int | str = "default") -> list[Unit]:
+    g = workgraph.load(user_id)
     evidence = workgraph.evidence(g)
     lines = "\n".join(f"{r.n}. [{r.kind}] {r.text}" for r in requirements)
     user = f"<profile>\n{profile.model_dump_json()}\n</profile>\n<requirements>\n{lines}\n</requirements>"

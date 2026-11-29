@@ -47,7 +47,7 @@ def test_add_work_records_role_on_me_edge(tmp_data_dir):
 def test_save_load_round_trip(tmp_data_dir):
     g, _ = _build()
     wg.save(g)
-    assert (tmp_data_dir / "work_graph.json").exists()
+    assert (tmp_data_dir / "work_graph_default.json").exists()
 
     loaded = wg.load()
     assert set(loaded.nodes) == set(g.nodes)
