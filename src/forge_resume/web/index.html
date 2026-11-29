@@ -6,8 +6,17 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<nav id="nav"><a href="#jobs">Jobs</a> <a href="#graph">Graph</a> <a href="#upskill">Upskill</a> <a href="#profile">Profile</a> <a href="#workgraph">Work-graph</a></nav>
-<main id="app"></main>
+<section id="auth-screen" hidden>
+<h2 id="auth-title">Log in</h2>
+<input id="auth-username" placeholder="Username" autocomplete="username">
+<input id="auth-password" type="password" placeholder="Password" autocomplete="current-password">
+<button id="auth-submit">Log in</button>
+<button id="auth-toggle" type="button">Need an account? Sign up</button>
+<p id="auth-error" class="error"></p>
+</section>
+<nav id="nav" hidden><a href="#jobs">Jobs</a> <a href="#graph">Graph</a> <a href="#upskill">Upskill</a> <a href="#profile">Profile</a> <a href="#workgraph">Work-graph</a></nav>
+<div id="user-bar" hidden><span id="user-info"></span> <button id="logout-btn">Log out</button></div>
+<main id="app" hidden></main>
 <script src="/app.js"></script>
 </body>
 </html>

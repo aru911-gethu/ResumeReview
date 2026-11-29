@@ -45,7 +45,61 @@ function show(value) {
   return value === undefined || value === null ? "?" : String(value);
 }
 
+let currentUser = null;
+let authMode = "login";
+
+function showAuth() {
+  document.getElementById("nav").hidden = true;
+  document.getElementById("user-bar").hidden = true;
+  document.getElementById("app").hidden = true;
+  document.getElementById("auth-screen").hidden = false;
+  document.getElementById("auth-error").textContent = "";
+  document.getElementById("auth-password").value = "";
+}
+
+function showApp(user) {
+  currentUser = user;
+  document.getElementById("user-info").textContent = user.username + " (" + user.role + ")";
+  document.getElementById("nav").hidden = false;
+  document.getElementById("user-bar").hidden = false;
+  document.getElementById("app").hidden = false;
+  document.getElementById("auth-screen").hidden = true;
+  route();
+}
+
+async function boot() {
+  try {
+    const res = await fetch("/api/auth/me");
+    if (res.status === 401) {
+      showAuth();
+      return;
+    }
+    if (res.ok) {
+      showApp(await res.json());
+      return;
+    }
+    showAuth();
+    document.getElementById("auth-error").textContent = "/api/auth/me " + res.status;
+  } catch (err) {
+    showAuth();
+    document.getElementById("auth-error").textContent = err.message;
+  }
+}
+
+function setAuthMode(mode) {
+  authMode = mode;
+  const isLogin = mode === "login";
+  const label = isLogin ? "Log in" : "Sign up";
+  document.getElementById("auth-title").textContent = label;
+  document.getElementById("auth-submit").textContent = label;
+  document.getElementById("auth-toggle").textContent = isLogin
+    ? "Need an account? Sign up"
+    : "Have an account? Log in";
+  document.getElementById("auth-error").textContent = "";
+}
+
 function route() {
+  if (currentUser === null) return;
   const hash = window.location.hash;
   const match = hash.match(/^#job\/(\d+)$/);
   let render = renderJobs;
@@ -443,5 +497,53 @@ async function renderWorkgraph() {
   root().appendChild(box);
 }
 
+document.getElementById("auth-toggle").addEventListener("click", () => {
+  setAuthMode(authMode === "login" ? "signup" : "login");
+});
+
+document.getElementById("auth-submit").addEventListener("click", async () => {
+  const submit = document.getElementById("auth-submit");
+  const errorBox = document.getElementById("auth-error");
+  const path = authMode === "login" ? "/api/auth/login" : "/api/auth/signup";
+  submit.disabled = true;
+  try {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        username: document.getElementById("auth-username").value,
+        password: document.getElementById("auth-password").value,
+      }),
+    });
+    if (res.ok) {
+      document.getElementById("auth-password").value = "";
+      showApp(await res.json());
+      return;
+    }
+    let message = String(res.status);
+    try {
+      const body = await res.json();
+      if (typeof body.detail === "string") message = body.detail;
+    } catch (err) {
+      // body is not JSON: keep the status code as the message
+    }
+    errorBox.textContent = message;
+  } catch (err) {
+    errorBox.textContent = err.message;
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+document.getElementById("logout-btn").addEventListener("click", async () => {
+  try {
+    await fetch("/api/auth/logout", {method: "POST"});
+  } catch (err) {
+    // ignore: the local session is cleared either way
+  }
+  currentUser = null;
+  showAuth();
+});
+
 window.addEventListener("hashchange", route);
-route();
+boot();
