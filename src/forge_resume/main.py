@@ -169,6 +169,12 @@ class DecisionIn(BaseModel):
     decisions: dict
 
 
+class SuggestIn(BaseModel):
+    index: int
+    mode: str = "more"  # 'more' | 'answer'
+    answer: str = ""
+
+
 @app.get("/api/reviews")
 def list_reviews_route(user: auth.User = Depends(current_user)) -> list[dict]:
     return reviews.list_reviews(user.id)
@@ -188,6 +194,21 @@ def save_review_decision(review_id: str, body: DecisionIn, user: auth.User = Dep
     if saved is None:
         raise HTTPException(404, "review not found")
     return saved
+
+
+@app.post("/api/reviews/{review_id}/suggest")
+def suggest_review_versions(review_id: str, body: SuggestIn, user: auth.User = Depends(current_user)) -> dict:
+    """Ask the model for more truthful rewrites of one line, or one that weaves in the user's answer."""
+    doc = reviews.get_review(user.id, review_id)
+    if doc is None:
+        raise HTTPException(404, "review not found")
+    try:
+        versions = reviews.suggest_versions(doc, body.index, body.mode, body.answer)
+    except ValueError as err:
+        raise HTTPException(400, str(err))
+    except RuntimeError:
+        raise HTTPException(400, "No model configured — set your API key or backend in Settings.")
+    return {"versions": versions}
 
 
 @app.get("/health")

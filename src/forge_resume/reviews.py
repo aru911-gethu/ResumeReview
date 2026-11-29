@@ -12,9 +12,53 @@ import json
 import re
 from pathlib import Path
 
+from pydantic import BaseModel
+
+from forge_resume import llm
 from forge_resume.config import settings
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+class LineVersions(BaseModel):
+    versions: list[str]
+
+
+_FACT_GUARD = (
+    "You rewrite ONE line of a résumé to fit a job better, without inventing anything. "
+    "Hard rules: use only facts already in the current line, the recommended line, or the "
+    "user's answer; never add numbers, employers, tools, dates or claims that are not already "
+    "there; keep it truthful and tight; keep the title 'Program Manager' wherever it appears; "
+    "never add salary or internal codenames. Return 2-3 alternative rewrites of this one line."
+)
+
+
+def suggest_versions(
+    review_id_doc: dict, index: int, mode: str, answer: str = ""
+) -> list[str]:
+    """Ask the model (via the current request's LLM context) for more truthful rewrites of one line."""
+    items = review_id_doc.get("review", {}).get("items", [])
+    if index < 0 or index >= len(items):
+        raise ValueError("line not found")
+    item = items[index]
+    job = review_id_doc.get("job", {})
+    jd = (job.get("jd") or "")[:1500]
+    parts = [
+        f"Job: {job.get('company', '')} — {job.get('title', '')}",
+        f"Job description (excerpt):\n{jd}" if jd else "",
+        f"Current line: {item.get('b', '')}",
+        f"Recommended rewrite: {item.get('a', '')}" if item.get("a") else "",
+        f"Why it was suggested: {item.get('why', '')}" if item.get("why") else "",
+    ]
+    if mode == "answer":
+        parts.append(f"Interview question: {item.get('q', '')}")
+        parts.append(f"The user's answer (a true fact to weave in): {answer}")
+        parts.append("Rewrite the line to incorporate this answer truthfully.")
+    else:
+        parts.append("Give 2-3 more truthful alternative phrasings of this line.")
+    user = "\n".join(p for p in parts if p)
+    result = llm.call_json(_FACT_GUARD, user, LineVersions)
+    return [v.strip() for v in result.versions if v.strip()][:3]
 
 
 def _dir(user_id: int) -> Path:

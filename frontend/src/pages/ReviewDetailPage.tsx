@@ -5,6 +5,7 @@ import { Card } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
+import { Input } from "@/components/ui/input"
 import { ResumeDoc } from "@/components/ResumeDoc"
 import { toast } from "sonner"
 
@@ -38,11 +39,12 @@ function defaultChoice(item: ReviewItem): Choice {
   return "b"
 }
 
-function rawChosen(item: ReviewItem, ch: Choice, custom: string | undefined): string {
+function rawChosen(item: ReviewItem, ch: Choice, custom: string | undefined, ai: string[]): string {
   if (ch === "custom") return custom ?? item.a ?? item.b
   if (ch === "a") return item.a
   if (ch === "b") return item.b
   if (ch === "skip") return ""
+  if (ch.startsWith("ai-")) return ai[Number(ch.slice(3))] ?? item.b
   const idx = Number(ch)
   if (!Number.isNaN(idx) && item.alts && item.alts[idx]) return item.alts[idx].t
   return item.b
@@ -62,14 +64,16 @@ function buildPreview(
   items: ReviewItem[],
   choices: Record<number, Choice>,
   custom: Record<number, string>,
+  aiAlts: Record<number, string[]>,
 ): string {
   let text = base
   items.forEach((item, i) => {
     const ch = choices[i] ?? defaultChoice(item)
+    const ai = aiAlts[i] ?? []
     if (item.find) {
-      if (ch !== "b") text = text.replace(item.find, clean(rawChosen(item, ch, custom[i])))
-    } else if (ch !== "skip" && rawChosen(item, ch, custom[i])) {
-      const addition = clean(rawChosen(item, ch, custom[i]))
+      if (ch !== "b") text = text.replace(item.find, clean(rawChosen(item, ch, custom[i], ai)))
+    } else if (ch !== "skip" && rawChosen(item, ch, custom[i], ai)) {
+      const addition = clean(rawChosen(item, ch, custom[i], ai))
       if (item.after && text.includes(item.after)) {
         const at = text.indexOf(item.after)
         const eol = text.indexOf("\n", at)
@@ -120,8 +124,36 @@ export function ReviewDetailPage({ id }: { id: string }) {
   const [doc, setDoc] = useState<ReviewDoc | null>(null)
   const [choices, setChoices] = useState<Record<number, Choice>>({})
   const [custom, setCustom] = useState<Record<number, string>>({})
+  const [aiAlts, setAiAlts] = useState<Record<number, string[]>>({})
+  const [answers, setAnswers] = useState<Record<number, string>>({})
+  const [busyLine, setBusyLine] = useState<number | null>(null)
   const [openAlts, setOpenAlts] = useState<Record<number, boolean>>({})
   const [saving, setSaving] = useState(false)
+
+  async function askAi(index: number, mode: "more" | "answer") {
+    setBusyLine(index)
+    try {
+      const body =
+        mode === "answer" ? { index, mode, answer: answers[index] || "" } : { index, mode }
+      const res = await apiPost<{ versions: string[] }>(`/api/reviews/${id}/suggest`, body)
+      if (!res.versions.length) {
+        toast.error("No new version came back")
+        return
+      }
+      setAiAlts((p) => {
+        const existing = p[index] ?? []
+        const merged = [...existing, ...res.versions]
+        // auto-select the first new AI version so the preview updates immediately
+        setChoices((c) => ({ ...c, [index]: `ai-${existing.length}` }))
+        return { ...p, [index]: merged }
+      })
+      toast.success(mode === "answer" ? "Line fine-tuned" : "Added AI versions")
+    } catch (err) {
+      toast.error(String(err))
+    } finally {
+      setBusyLine(null)
+    }
+  }
 
   useEffect(() => {
     apiGet<ReviewDoc>(`/api/reviews/${id}`).then((d) => {
@@ -135,8 +167,8 @@ export function ReviewDetailPage({ id }: { id: string }) {
   }, [id])
 
   const preview = useMemo(
-    () => (doc ? buildPreview(doc.profile.base, doc.review.items, choices, custom) : ""),
-    [doc, choices, custom],
+    () => (doc ? buildPreview(doc.profile.base, doc.review.items, choices, custom, aiAlts) : ""),
+    [doc, choices, custom, aiAlts],
   )
 
   // Live score estimate: before → cap as score-improving suggestions are accepted.
@@ -266,33 +298,71 @@ export function ReviewDetailPage({ id }: { id: string }) {
                       </button>
                     ))}
 
+                  {/* AI-generated versions */}
+                  {(aiAlts[i] ?? []).map((v, ai) => (
+                    <Option
+                      key={`ai-${ai}`}
+                      label="AI version"
+                      score={null}
+                      text={v}
+                      selected={ch === `ai-${ai}`}
+                      onClick={() => set(`ai-${ai}`)}
+                    />
+                  ))}
+
                   {/* inline edit */}
-                  {ch === "custom" ? (
+                  {ch === "custom" && (
                     <Textarea
                       value={custom[i] ?? ""}
                       onChange={(e) => setCustom((p) => ({ ...p, [i]: e.target.value }))}
                       className="min-h-20 text-sm"
                     />
-                  ) : (
-                    !isNew && (
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                    {ch !== "custom" && !isNew && (
                       <button
                         type="button"
                         onClick={() => {
-                          setCustom((p) => ({ ...p, [i]: clean(rawChosen(item, ch, custom[i])) }))
+                          setCustom((p) => ({ ...p, [i]: clean(rawChosen(item, ch, custom[i], aiAlts[i] ?? [])) }))
                           set("custom")
                         }}
                         className="text-xs font-semibold text-muted-foreground hover:text-primary hover:underline"
                       >
-                        ✎ edit this line myself
+                        ✎ edit myself
                       </button>
-                    )
-                  )}
+                    )}
+                    <button
+                      type="button"
+                      disabled={busyLine === i}
+                      onClick={() => void askAi(i, "more")}
+                      className="text-xs font-semibold text-primary hover:underline disabled:opacity-50"
+                    >
+                      {busyLine === i ? "asking…" : "✦ ask AI for another version"}
+                    </button>
+                  </div>
                 </div>
 
                 {item.q && (
-                  <p className="rounded-md bg-muted px-2.5 py-1.5 text-xs text-muted-foreground">
-                    Fine-tune (interview Q): {item.q}
-                  </p>
+                  <div className="space-y-1.5 rounded-md bg-muted px-2.5 py-2">
+                    <p className="text-xs text-muted-foreground">Fine-tune for the JD — {item.q}</p>
+                    <div className="flex gap-2">
+                      <Input
+                        value={answers[i] ?? ""}
+                        onChange={(e) => setAnswers((p) => ({ ...p, [i]: e.target.value }))}
+                        placeholder="Your honest answer…"
+                        className="h-8 text-sm"
+                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busyLine === i || !(answers[i] || "").trim()}
+                        onClick={() => void askAi(i, "answer")}
+                      >
+                        Apply
+                      </Button>
+                    </div>
+                  </div>
                 )}
               </Card>
             )
