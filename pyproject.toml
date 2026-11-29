@@ -10,6 +10,7 @@ dependencies = [
     "pydantic-settings>=2.4",
     "anthropic>=0.40",
     "networkx>=3.2",
+    "cryptography>=50.0.2",
 ]
 
 [project.scripts]
