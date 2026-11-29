@@ -115,6 +115,8 @@ function route() {
     render = renderProfile;
   } else if (hash === "#workgraph") {
     render = renderWorkgraph;
+  } else if (hash === "#settings") {
+    render = renderSettings;
   }
   render(arg).catch((err) => {
     clearRoot();
@@ -495,6 +497,48 @@ async function renderWorkgraph() {
     }
   }
   root().appendChild(box);
+}
+
+function settingsStatusText(s) {
+  return "Backend: " + s.backend + " - Key set: " + (s.has_key ? "yes" : "no");
+}
+
+async function renderSettings() {
+  clearRoot();
+  const wrap = el("div", {id: "settings-view"});
+  wrap.appendChild(el("h2", null, "Settings"));
+  root().appendChild(wrap);
+
+  const settings = await api("/api/settings");
+  const status = el("p", {id: "settings-status"}, settingsStatusText(settings));
+  const select = el("select", {id: "settings-backend"});
+  select.appendChild(el("option", {value: "api"}, "api"));
+  if (currentUser && currentUser.role === "admin") {
+    select.appendChild(el("option", {value: "subscription"}, "subscription"));
+  }
+  select.value = settings.backend;
+  const keyInput = el("input", {id: "settings-key", type: "password", placeholder: "Paste Anthropic API key", autocomplete: "off"});
+  const saveBtn = el("button", {id: "settings-save"}, "Save");
+  wrap.appendChild(status);
+  wrap.appendChild(select);
+  wrap.appendChild(keyInput);
+  wrap.appendChild(saveBtn);
+
+  saveBtn.addEventListener("click", async () => {
+    saveBtn.disabled = true;
+    try {
+      const body = {backend: select.value};
+      const key = keyInput.value.trim();
+      if (key !== "") body.api_key = key;
+      const updated = await postJson("/api/settings", body);
+      keyInput.value = "";
+      status.textContent = settingsStatusText(updated);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
 }
 
 document.getElementById("auth-toggle").addEventListener("click", () => {

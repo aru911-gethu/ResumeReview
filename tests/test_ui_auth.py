@@ -25,3 +25,23 @@ def test_app_js_calls_auth_endpoints():
     text = APP_JS.read_text(encoding="utf-8")
     for fragment in ("/api/auth/me", "/api/auth/login", "/api/auth/signup", "/api/auth/logout"):
         assert fragment in text, fragment
+
+
+def test_index_html_has_settings_nav():
+    text = INDEX_HTML.read_text(encoding="utf-8")
+    for fragment in ("nav-settings", "#settings"):
+        assert fragment in text, fragment
+
+
+def test_app_js_has_settings_view():
+    text = APP_JS.read_text(encoding="utf-8")
+    for fragment in (
+        "settings-view",
+        "settings-backend",
+        "settings-key",
+        "settings-save",
+        "/api/settings",
+        "subscription",
+        "admin",
+    ):
+        assert fragment in text, fragment
