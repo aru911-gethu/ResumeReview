@@ -69,6 +69,7 @@ class CredentialsIn(BaseModel):
 class SettingsIn(BaseModel):
     backend: str | None = None
     api_key: str | None = None
+    model: str | None = None
 
 
 # --- auth: dependencies + routes (M1) ---------------------------------------
@@ -81,9 +82,10 @@ async def current_user(forge_session: str | None = Cookie(default=None)) -> Asyn
         raise HTTPException(401, "not authenticated")
     backend = usersettings.get_backend(user.id)
     key = usersettings.get_api_key(user.id)
+    model = usersettings.get_model(user.id)
     if backend == "subscription" and user.role != "admin":
         backend = "api"
-    llm.set_context(backend, key)
+    llm.set_context(backend, key, model)
     try:
         yield user
     finally:
@@ -152,10 +154,14 @@ def set_settings_route(body: SettingsIn, user: auth.User = Depends(current_user)
         raise HTTPException(400, "backend must be 'api' or 'subscription'")
     if body.backend == "subscription" and user.role != "admin":
         raise HTTPException(403, "subscription backend is admin only")
+    if body.model is not None and body.model not in usersettings.MODELS:
+        raise HTTPException(400, "unknown model")
     if body.api_key is not None and body.api_key.strip():
         usersettings.set_api_key(user.id, body.api_key.strip())
     if body.backend is not None:
         usersettings.set_backend(user.id, body.backend)
+    if body.model is not None:
+        usersettings.set_model(user.id, body.model)
     return usersettings.get_settings(user.id)
 
 

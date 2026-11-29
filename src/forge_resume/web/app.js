@@ -500,7 +500,7 @@ async function renderWorkgraph() {
 }
 
 function settingsStatusText(s) {
-  return "Backend: " + s.backend + " - Key set: " + (s.has_key ? "yes" : "no");
+  return "Backend: " + s.backend + " - Model: " + s.model + " - Key set: " + (s.has_key ? "yes" : "no");
 }
 
 async function renderSettings() {
@@ -517,17 +517,27 @@ async function renderSettings() {
     select.appendChild(el("option", {value: "subscription"}, "subscription"));
   }
   select.value = settings.backend;
+
+  const modelSelect = el("select", {id: "settings-model"});
+  for (const m of settings.models || []) {
+    modelSelect.appendChild(el("option", {value: m}, m));
+  }
+  modelSelect.value = settings.model;
+
   const keyInput = el("input", {id: "settings-key", type: "password", placeholder: "Paste Anthropic API key", autocomplete: "off"});
   const saveBtn = el("button", {id: "settings-save"}, "Save");
   wrap.appendChild(status);
+  wrap.appendChild(el("label", {for: "settings-backend"}, "Backend"));
   wrap.appendChild(select);
+  wrap.appendChild(el("label", {for: "settings-model"}, "Model"));
+  wrap.appendChild(modelSelect);
   wrap.appendChild(keyInput);
   wrap.appendChild(saveBtn);
 
   saveBtn.addEventListener("click", async () => {
     saveBtn.disabled = true;
     try {
-      const body = {backend: select.value};
+      const body = {backend: select.value, model: modelSelect.value};
       const key = keyInput.value.trim();
       if (key !== "") body.api_key = key;
       const updated = await postJson("/api/settings", body);

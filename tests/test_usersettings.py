@@ -37,6 +37,24 @@ def test_get_api_key_none_for_unknown_and_after_clear():
     assert usersettings.get_settings(1)["has_key"] is False
 
 
+def test_model_default_set_and_invalid():
+    assert usersettings.get_model(1) == usersettings.default_model()
+    usersettings.set_model(1, "claude-opus-5-5")
+    assert usersettings.get_model(1) == "claude-opus-5-5"
+    with pytest.raises(ValueError):
+        usersettings.set_model(1, "gpt-nope")
+    assert usersettings.get_model(1) == "claude-opus-5-5"
+
+
+def test_set_model_keeps_backend_and_key():
+    usersettings.set_backend(1, "subscription")
+    usersettings.set_api_key(1, "sk-ant-secret")
+    usersettings.set_model(1, "claude-haiku-5-5")
+    assert usersettings.get_backend(1) == "subscription"
+    assert usersettings.get_api_key(1) == "sk-ant-secret"
+    assert usersettings.get_model(1) == "claude-haiku-5-5"
+
+
 def test_backend_default_set_and_invalid():
     assert usersettings.get_backend(1) == "api"
     usersettings.set_backend(1, "subscription")
@@ -55,9 +73,13 @@ def test_set_api_key_keeps_backend_and_set_backend_keeps_key():
 
 
 def test_get_settings_has_key_flag():
-    assert usersettings.get_settings(1) == {"backend": "api", "has_key": False}
+    s = usersettings.get_settings(1)
+    assert s["backend"] == "api"
+    assert s["has_key"] is False
+    assert s["model"] == usersettings.default_model()
+    assert s["models"] == list(usersettings.MODELS)
     usersettings.set_api_key(1, "k")
-    assert usersettings.get_settings(1) == {"backend": "api", "has_key": True}
+    assert usersettings.get_settings(1)["has_key"] is True
 
 
 def test_fernet_key_file_created_and_reused():
@@ -73,7 +95,7 @@ def test_fernet_key_file_created_and_reused():
 def test_keys_are_isolated_per_user():
     usersettings.set_api_key(1, "key-one")
     assert usersettings.get_api_key(2) is None
-    assert usersettings.get_settings(2) == {"backend": "api", "has_key": False}
+    assert usersettings.get_settings(2)["has_key"] is False
     usersettings.set_api_key(2, "key-two")
     assert usersettings.get_api_key(1) == "key-one"
     assert usersettings.get_api_key(2) == "key-two"
@@ -84,7 +106,26 @@ def test_keys_are_isolated_per_user():
 def test_get_settings_route_default():
     r = TestClient(app).get("/api/settings")
     assert r.status_code == 200
-    assert r.json() == {"backend": "api", "has_key": False}
+    body = r.json()
+    assert body["backend"] == "api"
+    assert body["has_key"] is False
+    assert body["model"] == usersettings.default_model()
+    assert body["models"] == list(usersettings.MODELS)
+
+
+def test_post_model_choice():
+    client = TestClient(app)
+    r = client.post("/api/settings", json={"model": "claude-opus-5-5"})
+    assert r.status_code == 200
+    assert r.json()["model"] == "claude-opus-5-5"
+    assert client.get("/api/settings").json()["model"] == "claude-opus-5-5"
+
+
+def test_post_bad_model_400():
+    client = TestClient(app)
+    r = client.post("/api/settings", json={"model": "gpt-nope"})
+    assert r.status_code == 400
+    assert client.get("/api/settings").json()["model"] == usersettings.default_model()
 
 
 def test_post_subscription_as_admin():
@@ -135,7 +176,7 @@ def test_non_admin_subscription_forced_to_api_in_context(monkeypatch):
     friend_id = c2.post("/api/auth/signup", json={"username": "friend", "password": "correct-horse-1"}).json()["id"]
     usersettings.set_backend(friend_id, "subscription")
     calls = []
-    monkeypatch.setattr(llm, "set_context", lambda backend, api_key: calls.append((backend, api_key)))
+    monkeypatch.setattr(llm, "set_context", lambda backend, api_key, model=None: calls.append((backend, api_key)))
     r = c2.get("/api/settings")
     assert r.status_code == 200
     assert calls and calls[-1][0] == "api"

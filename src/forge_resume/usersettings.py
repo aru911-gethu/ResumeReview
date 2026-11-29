@@ -17,6 +17,19 @@ from forge_resume.config import settings
 
 BACKENDS = ("api", "subscription")
 
+# The models a user may pick, for either backend. The API backend needs full IDs;
+# the `claude` CLI (subscription) also accepts these full IDs. Keep newest first.
+MODELS = (
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "claude-fable-5-2",
+)
+
+
+def default_model() -> str:
+    return settings.llm_model
+
 
 # --- schema -----------------------------------------------------------------
 
@@ -27,8 +40,13 @@ def init_db() -> None:
             "CREATE TABLE IF NOT EXISTS user_settings ("
             "user_id INTEGER PRIMARY KEY, "
             "backend TEXT NOT NULL DEFAULT 'api', "
-            "api_key_enc TEXT)"
+            "api_key_enc TEXT, "
+            "model TEXT)"
         )
+        # Migrate older DBs created before the model column existed.
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(user_settings)")}
+        if "model" not in cols:
+            conn.execute("ALTER TABLE user_settings ADD COLUMN model TEXT")
         conn.commit()
 
 
@@ -102,12 +120,39 @@ def get_backend(user_id: int) -> str:
     return row[0] if row else "api"
 
 
+# --- model ------------------------------------------------------------------
+
+def set_model(user_id: int, model: str) -> None:
+    if model not in MODELS:
+        raise ValueError("unknown model")
+    init_db()
+    with closing(sqlite3.connect(profile.db_path())) as conn:
+        conn.execute(
+            "INSERT INTO user_settings (user_id, model) VALUES (?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET model = excluded.model",
+            (user_id, model),
+        )
+        conn.commit()
+
+
+def get_model(user_id: int) -> str:
+    init_db()
+    with closing(sqlite3.connect(profile.db_path())) as conn:
+        row = conn.execute("SELECT model FROM user_settings WHERE user_id = ?", (user_id,)).fetchone()
+    return row[0] if row and row[0] else default_model()
+
+
 def get_settings(user_id: int) -> dict:
     init_db()
     with closing(sqlite3.connect(profile.db_path())) as conn:
         row = conn.execute(
-            "SELECT backend, api_key_enc FROM user_settings WHERE user_id = ?", (user_id,)
+            "SELECT backend, api_key_enc, model FROM user_settings WHERE user_id = ?", (user_id,)
         ).fetchone()
     if row is None:
-        return {"backend": "api", "has_key": False}
-    return {"backend": row[0], "has_key": bool(row[1])}
+        return {"backend": "api", "has_key": False, "model": default_model(), "models": list(MODELS)}
+    return {
+        "backend": row[0],
+        "has_key": bool(row[1]),
+        "model": row[2] or default_model(),
+        "models": list(MODELS),
+    }

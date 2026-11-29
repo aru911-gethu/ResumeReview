@@ -29,14 +29,14 @@ MAX_TOKENS = 4096
 # Matches a whole reply wrapped in a ```json (or bare ```) fence, on one line or many.
 _FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
 
-# (backend, api_key) for the current request, or None to use the settings key.
-_ctx: contextvars.ContextVar[tuple[str, str | None] | None] = contextvars.ContextVar(
+# (backend, api_key, model) for the current request, or None to use the settings defaults.
+_ctx: contextvars.ContextVar[tuple[str, str | None, str | None] | None] = contextvars.ContextVar(
     "forge_llm_ctx", default=None
 )
 
 
-def set_context(backend: str, api_key: str | None) -> None:
-    _ctx.set((backend, api_key))
+def set_context(backend: str, api_key: str | None, model: str | None = None) -> None:
+    _ctx.set((backend, api_key, model))
 
 
 def clear_context() -> None:
@@ -48,6 +48,13 @@ def _effective_api_key() -> str:
     if ctx and ctx[1]:
         return ctx[1]
     return settings.anthropic_api_key or ""
+
+
+def _effective_model() -> str:
+    ctx = _ctx.get()
+    if ctx and ctx[2]:
+        return ctx[2]
+    return settings.llm_model
 
 
 def _client():
@@ -67,7 +74,7 @@ def call_json(system: str, user: str, schema_model: type[T]) -> T:
     if ctx and ctx[0] == "subscription":
         full_prompt = full_system + "\n\n" + user
         proc = subprocess.run(
-            [shutil.which("claude") or "claude", "-p", full_prompt],
+            [shutil.which("claude") or "claude", "-p", full_prompt, "--model", _effective_model()],
             capture_output=True,
             text=True,
             timeout=120,
@@ -79,7 +86,7 @@ def call_json(system: str, user: str, schema_model: type[T]) -> T:
         if not _effective_api_key():
             raise RuntimeError("ANTHROPIC_API_KEY is not set")
         resp = _client().messages.create(
-            model=settings.llm_model,
+            model=_effective_model(),
             max_tokens=MAX_TOKENS,
             system=full_system,
             messages=[{"role": "user", "content": user}],
