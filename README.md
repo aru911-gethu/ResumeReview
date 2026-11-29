@@ -2,10 +2,11 @@
 
 > Tailor a resume to a job description, honestly.
 
-> **Status: feature-complete (v0.1).** All 11 stages built and tested (90 tests): JD ingest + posting-guard,
-> honest fit scoring, fact-guard, tailoring (units + serves), chat refine, skills graph, web UI, finalize to
-> .docx, and the extras (echo-traps, upskill, company research, interview prep). Deploy config in DEPLOY.md.
-> Set `ANTHROPIC_API_KEY` to use the model-backed features. See PLAN.md.
+> **Status: multi-user (v0.2).** The single-user engine (JD ingest + posting-guard, honest fit scoring,
+> fact-guard, tailoring, chat refine, skills graph, web UI, finalize to .docx, work-graph, and the extras)
+> plus a full auth layer: per-user login, private profiles/jobs/work-graphs, bring-your-own-key (encrypted
+> at rest), and an admin-only Claude-subscription backend via the local `claude` CLI. 177 tests. Deploy on
+> your laptop behind a Cloudflare Tunnel (see DEPLOY.md). See PLAN.md.
 
 ## What it does (the goal)
 
