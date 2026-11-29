@@ -93,8 +93,16 @@ export function ResumeDoc({ text }: { text: string }) {
   return (
     <div
       id="resume-doc"
-      className="mx-auto bg-white px-8 py-7 text-neutral-900"
-      style={{ fontFamily: '"Times New Roman", Georgia, serif', maxWidth: "8.5in" }}
+      className="mx-auto bg-white text-neutral-900 shadow-[0_2px_12px_rgba(0,0,0,0.12)]"
+      style={{
+        fontFamily: '"Times New Roman", Georgia, serif',
+        width: "8.5in",
+        maxWidth: "100%",
+        minHeight: "11in",
+        padding: "0.6in 0.7in",
+        fontSize: "11pt",
+        lineHeight: 1.35,
+      }}
     >
       {nodes}
     </div>

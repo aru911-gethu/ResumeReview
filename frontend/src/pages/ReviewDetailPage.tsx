@@ -4,11 +4,11 @@ import type { ReviewDoc, ReviewItem } from "@/lib/types"
 import { Card } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Textarea } from "@/components/ui/textarea"
 import { ResumeDoc } from "@/components/ResumeDoc"
 import { toast } from "sonner"
 
-// --- text helpers ----------------------------------------------------------
-// [[ ]] mark inserted/changed spans; {n} is a placeholder for a number the user supplies.
+// [[ ]] mark changed spans; {n} is a placeholder for a number the user supplies.
 function clean(text: string): string {
   return text.replace(/\[\[|\]\]/g, "").replace(/\{n\}/g, "…")
 }
@@ -30,15 +30,16 @@ function MarkedText({ text }: { text: string }) {
   )
 }
 
-type Choice = string // 'b' | 'a' | '0'.. (alt index) | 'skip'
+type Choice = string // 'b' | 'a' | '0'.. | 'skip' | 'custom'
 
 function defaultChoice(item: ReviewItem): Choice {
-  if (item.find === null) return "skip" // new line: off by default
-  if (item.a && item.a !== item.b) return "a" // default to the recommended rewrite
+  if (item.find === null) return "skip"
+  if (item.a && item.a !== item.b) return "a"
   return "b"
 }
 
-function chosenText(item: ReviewItem, ch: Choice): string {
+function rawChosen(item: ReviewItem, ch: Choice, custom: string | undefined): string {
+  if (ch === "custom") return custom ?? item.a ?? item.b
   if (ch === "a") return item.a
   if (ch === "b") return item.b
   if (ch === "skip") return ""
@@ -47,17 +48,28 @@ function chosenText(item: ReviewItem, ch: Choice): string {
   return item.b
 }
 
-function buildPreview(base: string, items: ReviewItem[], choices: Record<number, Choice>): string {
+function chosenScore(item: ReviewItem, ch: Choice): number | null {
+  if (ch === "a") return item.as
+  if (ch === "b") return item.bs
+  if (ch === "custom" || ch === "skip") return null
+  const idx = Number(ch)
+  if (!Number.isNaN(idx) && item.alts && item.alts[idx]) return item.alts[idx].s
+  return item.bs
+}
+
+function buildPreview(
+  base: string,
+  items: ReviewItem[],
+  choices: Record<number, Choice>,
+  custom: Record<number, string>,
+): string {
   let text = base
   items.forEach((item, i) => {
     const ch = choices[i] ?? defaultChoice(item)
     if (item.find) {
-      if (ch !== "b") {
-        const replacement = clean(chosenText(item, ch))
-        text = text.replace(item.find, replacement)
-      }
-    } else if (ch !== "skip" && item.a) {
-      const addition = clean(chosenText(item, ch))
+      if (ch !== "b") text = text.replace(item.find, clean(rawChosen(item, ch, custom[i])))
+    } else if (ch !== "skip" && rawChosen(item, ch, custom[i])) {
+      const addition = clean(rawChosen(item, ch, custom[i]))
       if (item.after && text.includes(item.after)) {
         const at = text.indexOf(item.after)
         const eol = text.indexOf("\n", at)
@@ -71,7 +83,6 @@ function buildPreview(base: string, items: ReviewItem[], choices: Record<number,
   return text
 }
 
-// --- option row ------------------------------------------------------------
 function Option({
   label,
   score,
@@ -96,11 +107,7 @@ function Option({
     >
       <div className="mb-1 flex items-center justify-between gap-2">
         <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{label}</span>
-        {score != null && (
-          <Badge variant="secondary" className="tabular-nums">
-            {score.toFixed(1)}
-          </Badge>
-        )}
+        {score != null && <Badge variant="secondary" className="tabular-nums">{score.toFixed(1)}</Badge>}
       </div>
       <div className="leading-snug">
         <MarkedText text={text} />
@@ -112,6 +119,7 @@ function Option({
 export function ReviewDetailPage({ id }: { id: string }) {
   const [doc, setDoc] = useState<ReviewDoc | null>(null)
   const [choices, setChoices] = useState<Record<number, Choice>>({})
+  const [custom, setCustom] = useState<Record<number, string>>({})
   const [openAlts, setOpenAlts] = useState<Record<number, boolean>>({})
   const [saving, setSaving] = useState(false)
 
@@ -127,9 +135,26 @@ export function ReviewDetailPage({ id }: { id: string }) {
   }, [id])
 
   const preview = useMemo(
-    () => (doc ? buildPreview(doc.profile.base, doc.review.items, choices) : ""),
-    [doc, choices],
+    () => (doc ? buildPreview(doc.profile.base, doc.review.items, choices, custom) : ""),
+    [doc, choices, custom],
   )
+
+  // Live score estimate: before → cap as score-improving suggestions are accepted.
+  const live = useMemo(() => {
+    if (!doc) return { score: 0, pct: 0 }
+    const { before, cap } = doc.review.meta
+    if (before == null || cap == null) return { score: before ?? 0, pct: 0 }
+    let potential = 0
+    let achieved = 0
+    doc.review.items.forEach((it, i) => {
+      if (it.bs == null || it.as == null || it.as <= it.bs) return
+      potential += it.as - it.bs
+      const cs = chosenScore(it, choices[i] ?? defaultChoice(it))
+      if (cs != null && cs > it.bs) achieved += cs - it.bs
+    })
+    const pct = potential > 0 ? Math.min(1, achieved / potential) : 0
+    return { score: before + (cap - before) * pct, pct }
+  }, [doc, choices])
 
   if (!doc) return <p className="text-sm text-muted-foreground">Loading…</p>
   const meta = doc.review.meta
@@ -141,7 +166,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
   async function save() {
     setSaving(true)
     try {
-      await apiPost(`/api/reviews/${id}/decision`, { decisions: { choices } })
+      await apiPost(`/api/reviews/${id}/decision`, { decisions: { choices, custom } })
       toast.success("Choices saved")
     } catch (err) {
       toast.error(String(err))
@@ -152,62 +177,61 @@ export function ReviewDetailPage({ id }: { id: string }) {
 
   return (
     <div className="space-y-5">
-      <a href="#reviews" className="text-sm font-semibold text-primary">
-        ← all reviews
-      </a>
+      <a href="#reviews" className="text-sm font-semibold text-primary">← all reviews</a>
 
-      {/* score header */}
-      <div className="sticky top-14 z-10 rounded-xl border bg-background/90 p-4 backdrop-blur">
+      {/* score header + live progress */}
+      <div className="sticky top-14 z-10 rounded-xl border bg-background/95 p-4 backdrop-blur">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-extrabold tracking-tight">
               {doc.job.company} <span className="font-normal text-muted-foreground">· {doc.job.title}</span>
             </h1>
-            <p className="text-sm text-muted-foreground">
-              {accepted} of {doc.review.items.length} suggestions applied
-            </p>
+            <p className="text-sm text-muted-foreground">{accepted} of {doc.review.items.length} suggestions applied</p>
           </div>
-          <div className="flex items-center gap-2 text-sm font-bold">
-            <span className="rounded-full bg-muted px-3 py-1.5 text-muted-foreground">now {meta.before ?? "—"}</span>
-            <span className="text-muted-foreground">→</span>
-            <span className="rounded-full bg-primary/10 px-3 py-1.5 text-primary">ceiling {meta.cap ?? "—"}</span>
+          <div className="flex items-center gap-3">
+            <div className="text-right">
+              <div className="text-2xl font-extrabold tabular-nums text-primary">{live.score.toFixed(1)}</div>
+              <div className="text-[10px] uppercase tracking-wide text-muted-foreground">est. score</div>
+            </div>
             <Button size="sm" onClick={() => void save()} disabled={saving}>
               {saving ? "Saving…" : "Save"}
             </Button>
           </div>
         </div>
+        {/* progress bar: before → cap */}
+        <div className="mt-3">
+          <div className="relative h-2 w-full rounded-full bg-muted">
+            <div className="h-2 rounded-full bg-primary transition-all" style={{ width: `${live.pct * 100}%` }} />
+          </div>
+          <div className="mt-1 flex justify-between text-[11px] text-muted-foreground">
+            <span>now {meta.before ?? "—"}</span>
+            <span>ceiling {meta.cap ?? "—"}</span>
+          </div>
+        </div>
         {meta.ceiling && <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{meta.ceiling}</p>}
       </div>
 
-      {/* two-pane */}
-      <div className="grid gap-6 lg:grid-cols-[1.3fr_1fr]">
-        {/* left: line-by-line choices */}
+      {/* two-pane: choices | full-width résumé page */}
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_8.5in]">
         <div className="space-y-4">
           {doc.review.items.map((item, i) => {
             const ch = choices[i] ?? defaultChoice(item)
-            const set = (c: Choice) => setChoices((prev) => ({ ...prev, [i]: c }))
+            const set = (c: Choice) => setChoices((p) => ({ ...p, [i]: c }))
             const isNew = item.find === null
+            const extraAlts = (item.alts || []).filter((alt) => alt.t !== item.a)
             return (
               <Card key={i} className="space-y-2.5 p-4">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-semibold">{item.l}</span>
                   {item.serves?.map((n) => (
-                    <Badge key={n} variant="outline" className="text-xs">
-                      req {n}
-                    </Badge>
+                    <Badge key={n} variant="outline" className="text-xs">req {n}</Badge>
                   ))}
                 </div>
                 {item.why && <p className="text-sm text-muted-foreground">{item.why}</p>}
 
                 <div className="space-y-2">
                   {!isNew && (
-                    <Option
-                      label="Keep current"
-                      score={item.bs}
-                      text={item.b}
-                      selected={ch === "b"}
-                      onClick={() => set("b")}
-                    />
+                    <Option label="Keep current" score={item.bs} text={item.b} selected={ch === "b"} onClick={() => set("b")} />
                   )}
                   {item.a && item.a !== item.b && (
                     <Option
@@ -218,41 +242,56 @@ export function ReviewDetailPage({ id }: { id: string }) {
                       onClick={() => set("a")}
                     />
                   )}
-                  {(() => {
-                    const extraAlts = (item.alts || []).filter((alt) => alt.t !== item.a)
-                    if (extraAlts.length === 0) return null
-                    if (!openAlts[i]) {
-                      return (
-                        <button
-                          type="button"
-                          onClick={() => setOpenAlts((p) => ({ ...p, [i]: true }))}
-                          className="text-xs font-semibold text-primary hover:underline"
-                        >
-                          + {extraAlts.length} alternative{extraAlts.length > 1 ? "s" : ""}
-                        </button>
+                  {extraAlts.length > 0 &&
+                    (openAlts[i] ? (
+                      (item.alts || []).map((alt, ai) =>
+                        alt.t !== item.a ? (
+                          <Option
+                            key={ai}
+                            label={`Alternative ${ai + 1}`}
+                            score={alt.s}
+                            text={alt.t}
+                            selected={ch === String(ai)}
+                            onClick={() => set(String(ai))}
+                          />
+                        ) : null,
                       )
-                    }
-                    return (item.alts || []).map((alt, ai) =>
-                      alt.t !== item.a ? (
-                        <Option
-                          key={ai}
-                          label={`Alternative ${ai + 1}`}
-                          score={alt.s}
-                          text={alt.t}
-                          selected={ch === String(ai)}
-                          onClick={() => set(String(ai))}
-                        />
-                      ) : null,
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setOpenAlts((p) => ({ ...p, [i]: true }))}
+                        className="text-xs font-semibold text-primary hover:underline"
+                      >
+                        + {extraAlts.length} alternative{extraAlts.length > 1 ? "s" : ""}
+                      </button>
+                    ))}
+
+                  {/* inline edit */}
+                  {ch === "custom" ? (
+                    <Textarea
+                      value={custom[i] ?? ""}
+                      onChange={(e) => setCustom((p) => ({ ...p, [i]: e.target.value }))}
+                      className="min-h-20 text-sm"
+                    />
+                  ) : (
+                    !isNew && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustom((p) => ({ ...p, [i]: clean(rawChosen(item, ch, custom[i])) }))
+                          set("custom")
+                        }}
+                        className="text-xs font-semibold text-muted-foreground hover:text-primary hover:underline"
+                      >
+                        ✎ edit this line myself
+                      </button>
                     )
-                  })()}
-                  {isNew && (
-                    <Option label="Skip" score={null} text="Leave this off the résumé." selected={ch === "skip"} onClick={() => set("skip")} />
                   )}
                 </div>
 
                 {item.q && (
                   <p className="rounded-md bg-muted px-2.5 py-1.5 text-xs text-muted-foreground">
-                    Raises the score if you can answer: {item.q}
+                    Fine-tune (interview Q): {item.q}
                   </p>
                 )}
               </Card>
@@ -260,19 +299,15 @@ export function ReviewDetailPage({ id }: { id: string }) {
           })}
         </div>
 
-        {/* right: live résumé preview (PDF-style) */}
-        <div className="lg:sticky lg:top-44 lg:self-start" id="resume-pane">
+        {/* right: full-width résumé page */}
+        <div className="xl:sticky xl:top-44 xl:self-start">
           <div className="mb-2 flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              Live preview
-            </span>
-            <Button size="sm" variant="outline" onClick={() => window.print()}>
-              Save as PDF
-            </Button>
+            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Résumé preview</span>
+            <Button size="sm" variant="outline" onClick={() => window.print()}>Save as PDF</Button>
           </div>
-          <Card className="max-h-[calc(100vh-13rem)] overflow-auto p-0 shadow-md">
+          <div className="max-h-[calc(100vh-13rem)] overflow-auto rounded-lg bg-muted/40 p-3">
             <ResumeDoc text={preview} />
-          </Card>
+          </div>
         </div>
       </div>
     </div>
