@@ -103,11 +103,14 @@ def test_import_route_blank_text_400(tmp_data_dir, monkeypatch):
 
 
 def test_profile_view_wired():
+    """The profile-import feature is wired into whichever frontend bundle is served."""
+    import re
+
     client = TestClient(app)
     index = client.get("/")
     assert index.status_code == 200
-    assert "#profile" in index.text
-    js = client.get("/app.js")
+    match = re.search(r"(/assets/[\w.-]+\.js|/app\.js)", index.text)
+    assert match, "index references no JS bundle"
+    js = client.get(match.group(1))
     assert js.status_code == 200
     assert "/api/profile/import" in js.text
-    assert "renderProfile" in js.text

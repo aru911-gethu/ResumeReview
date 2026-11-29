@@ -363,4 +363,9 @@ def answer_workgraph(body: WorkAnswerIn, user: auth.User = Depends(current_user)
     return workgraph.summary(g)
 
 
-app.mount("/", StaticFiles(directory=Path(__file__).parent / "web", html=True), name="web")
+# Serve the built React app (frontend/ -> web_dist) when present; otherwise the legacy
+# vanilla web/ pages. Run `npm run build` in frontend/ to produce web_dist.
+_web_root = Path(__file__).parent / "web_dist"
+if not (_web_root / "index.html").exists():
+    _web_root = Path(__file__).parent / "web"
+app.mount("/", StaticFiles(directory=_web_root, html=True), name="web")

@@ -52,6 +52,10 @@ def init_db() -> None:
             "CREATE TABLE IF NOT EXISTS profiles "
             "(user_id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
         )
+        # Self-heal a profiles table from an older build that lacks user_id.
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(profiles)")}
+        if "user_id" not in cols:
+            conn.execute("ALTER TABLE profiles ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
         conn.commit()
 
 

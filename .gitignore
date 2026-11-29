@@ -19,3 +19,6 @@ docs/index.html
 # OS
 .DS_Store
 Thumbs.db
+
+# Built React frontend (produced by: cd frontend && npm run build)
+src/forge_resume/web_dist/

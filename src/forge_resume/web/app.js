@@ -49,8 +49,7 @@ let currentUser = null;
 let authMode = "login";
 
 function showAuth() {
-  document.getElementById("nav").hidden = true;
-  document.getElementById("user-bar").hidden = true;
+  document.getElementById("topbar").hidden = true;
   document.getElementById("app").hidden = true;
   document.getElementById("auth-screen").hidden = false;
   document.getElementById("auth-error").textContent = "";
@@ -60,8 +59,7 @@ function showAuth() {
 function showApp(user) {
   currentUser = user;
   document.getElementById("user-info").textContent = user.username + " (" + user.role + ")";
-  document.getElementById("nav").hidden = false;
-  document.getElementById("user-bar").hidden = false;
+  document.getElementById("topbar").hidden = false;
   document.getElementById("app").hidden = false;
   document.getElementById("auth-screen").hidden = true;
   route();
@@ -118,10 +116,24 @@ function route() {
   } else if (hash === "#settings") {
     render = renderSettings;
   }
+  setActiveNav(hash);
   render(arg).catch((err) => {
     clearRoot();
     setError(err.message);
   });
+}
+
+function setActiveNav(hash) {
+  const key = hash && hash.startsWith("#job/") ? "#jobs" : (hash || "#jobs");
+  const links = document.querySelectorAll("#nav a");
+  for (const link of links) {
+    const target = link.getAttribute("href");
+    if (target === key || (key === "" && target === "#jobs")) {
+      link.classList.add("active");
+    } else {
+      link.classList.remove("active");
+    }
+  }
 }
 
 async function renderJobs() {

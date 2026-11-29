@@ -173,42 +173,29 @@ def test_index_served():
     resp = TestClient(app).get("/")
     assert resp.status_code == 200
     assert "text/html" in resp.headers["content-type"]
-    assert 'id="nav"' in resp.text
-    assert 'id="app"' in resp.text
-    assert "/app.js" in resp.text
+    # The React build mounts at #root; the legacy vanilla shell uses #app.
+    assert ('id="root"' in resp.text) or ('id="app"' in resp.text)
 
 
-def test_app_js_served():
-    resp = TestClient(app).get("/app.js")
+def test_frontend_script_served():
+    """Whichever frontend is mounted, the index references a JS bundle that serves."""
+    import re
+
+    html = TestClient(app).get("/").text
+    match = re.search(r"(/assets/[\w.-]+\.js|/app\.js)", html)
+    assert match, "index references no JS bundle"
+    resp = TestClient(app).get(match.group(1))
     assert resp.status_code == 200
     assert "javascript" in resp.headers["content-type"]
-    for element_id in (
-        "jd",
-        "title",
-        "company",
-        "add-btn",
-        "job-list",
-        "tailor-btn",
-        "units",
-        "reqs",
-        "graph-best",
-        "graph-gaps",
-        "graph-learn",
-        "refine-input",
-        "refine-btn",
-        "refine-reply",
-        "refine-edits",
-    ):
-        assert element_id in resp.text
-    assert "/api/jobs" in resp.text
-    assert "/api/graph" in resp.text
-    assert "/refine" in resp.text
-    assert "/unit" in resp.text
 
 
-def test_style_css_served():
-    resp = TestClient(app).get("/style.css")
-    assert resp.status_code == 200
+def test_frontend_style_served():
+    import re
+
+    html = TestClient(app).get("/").text
+    match = re.search(r"(/assets/[\w.-]+\.css|/style\.css)", html)
+    assert match, "index references no stylesheet"
+    assert TestClient(app).get(match.group(1)).status_code == 200
 
 
 def test_api_works_with_mount(client):

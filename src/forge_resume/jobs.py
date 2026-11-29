@@ -46,6 +46,13 @@ def init_db() -> None:
             "fit INTEGER NOT NULL, "
             "units TEXT NOT NULL DEFAULT '[]')"
         )
+        # Self-heal DBs created by older single-user builds, where the jobs table
+        # exists but is missing columns added later (CREATE IF NOT EXISTS won't add them).
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
+        if "user_id" not in cols:
+            conn.execute("ALTER TABLE jobs ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
+        if "units" not in cols:
+            conn.execute("ALTER TABLE jobs ADD COLUMN units TEXT NOT NULL DEFAULT '[]'")
         conn.commit()
 
 
