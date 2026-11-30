@@ -36,6 +36,71 @@ export interface Section {
   decision: string | null
   proposed_text?: string
   proposal_reason?: string
+  // Present on drafts migrated from an earlier review (UC-01); stored server-side and kept on save.
+  alternatives: Alternative[]
+  needs_resolution: boolean
+  legacy: LegacySection | null
+}
+
+export interface Alternative {
+  id: string
+  text: string
+  score: number | null
+  origin: string
+  needs_input: boolean
+}
+
+export interface LegacySection {
+  label: string
+  why: string
+  question: string
+  resolution: string
+  raw: string
+}
+
+function legacyOf(value: unknown): LegacySection | null {
+  if (!value || typeof value !== "object") return null
+  const l = obj(value)
+  const choice = obj(l.choice)
+  const raw = choice.raw
+  return {
+    label: str(l.label),
+    why: str(l.why),
+    question: str(l.question),
+    resolution: str(choice.resolution),
+    raw: raw == null ? "" : typeof raw === "string" ? raw : JSON.stringify(raw),
+  }
+}
+
+function alternativesOf(value: unknown): Alternative[] {
+  return arr(value).map(obj).filter((a) => str(a.text)).map((a) => ({
+    id: str(a.id),
+    text: str(a.text),
+    score: typeof a.score === "number" ? a.score : null,
+    origin: str(a.origin),
+    needs_input: a.needs_input === true,
+  }))
+}
+
+const CHOICE_NOTE: Record<string, string> = {
+  resolved: "Restored from your earlier review. Confirm it with a decision.",
+  inferred_from_legacy_flag: "Selected from a tick in your earlier review. Confirm it with a decision.",
+  needs_resolution: "Your earlier choice can't be restored without guessing, so the original is shown. Pick again.",
+}
+
+const UNPLACED_REASON: Record<string, string> = {
+  anchor_not_found: "its line is no longer in the base résumé",
+  anchor_ambiguous: "its line appears more than once",
+  anchor_not_line_aligned: "it edits only part of a line",
+  anchor_overlap: "another suggestion already covers this line",
+  new_line_not_migrated: "it adds a new line",
+}
+
+function sectionTitle(s: Section): string {
+  if (s.heading) return s.heading
+  if (s.legacy?.label) return s.legacy.label
+  const first = s.original_text.split("\n").find((l) => l.trim()) ?? ""
+  return first ? (first.length > 60 ? `${first.slice(0, 57)}…` : first) : "Untitled section"
 }
 
 export function sectionsOf(data: Record<string, unknown>): Section[] {
@@ -49,6 +114,9 @@ export function sectionsOf(data: Record<string, unknown>): Section[] {
     decision: typeof s.decision === "string" ? s.decision : null,
     proposed_text: typeof s.proposed_text === "string" ? s.proposed_text : undefined,
     proposal_reason: str(s.proposal_reason) || str(s.reason) || undefined,
+    alternatives: alternativesOf(s.alternatives),
+    needs_resolution: s.needs_resolution === true,
+    legacy: legacyOf(s.legacy),
   }))
 }
 
@@ -505,6 +573,10 @@ function ResumeCompare({ id }: { id: string }) {
   const gate = obj(d.gate)
   const gateReasons = arr(gate.reasons).map(obj)
   const reasons = gateReasons.filter((x) => !str(x.section_id)).map(reasonText)
+  const legacy = d.legacy && typeof d.legacy === "object" ? obj(d.legacy) : null
+  const unplaced = legacy ? arr(legacy.unplaced_suggestions).map(obj) : []
+  const scores = legacy ? obj(legacy.scores) : {}
+  const toResolve = current.filter((s) => s.needs_resolution && s.decision === null).length
   return (
     <>
       <PageHeader
@@ -519,6 +591,34 @@ function ResumeCompare({ id }: { id: string }) {
         }
       />
       <RecordMeta record={r} />
+      {legacy && (
+        <Notice tone="info" title="Brought over from your earlier review">
+          <p>
+            From <span className="ws-mono">{str(legacy.file)}</span>. Nothing here is approved: every section needs your decision, and the job role
+            still needs its requirements confirmed in <a href={href("opportunities", str(obj(d.opportunity).id))}>Opportunities</a>.
+            {toResolve > 0 && <> <strong>{toResolve} section{toResolve === 1 ? "" : "s"}</strong> need you to pick again.</>}
+          </p>
+          {typeof scores.before === "number" && (
+            <p className="ws-hint">
+              Earlier review estimate: {String(scores.before)} → {String(scores.now ?? "?")} (ceiling {String(scores.cap ?? "?")}). These are the old app's estimates, not a new evaluation.
+            </p>
+          )}
+          {unplaced.length > 0 && (
+            <details className="ws-details">
+              <summary>{unplaced.length} earlier suggestion{unplaced.length === 1 ? "" : "s"} could not be placed</summary>
+              <ul className="ws-plain">
+                {unplaced.map((u, k) => (
+                  <li key={k}>
+                    <strong>{str(u.label, `Item ${String(u.item_index)}`)}</strong>: {UNPLACED_REASON[str(u.reason)] ?? str(u.reason)}.
+                    {str(u.text) && <p className="ws-prose" style={{ whiteSpace: "pre-wrap" }}>{str(u.text)}</p>}
+                  </li>
+                ))}
+              </ul>
+              <p className="ws-hint">Copy any of these into a section's selected text if you still want it.</p>
+            </details>
+          )}
+        </Notice>
+      )}
       {gate.ready === false && (
         <Notice tone="blocked" title="Release blocked">
           {reasons.length > 0 && <ul className="ws-plain">{reasons.map((x, i) => <li key={i}>{x}</li>)}</ul>}
@@ -569,8 +669,9 @@ function ResumeCompare({ id }: { id: string }) {
           return (
             <li key={s.id} className="ws-compare-row" aria-labelledby={`h-${s.id}`}>
               <div className="ws-compare-head">
-                <h2 id={`h-${s.id}`} className="ws-h3">{s.heading || "Untitled section"}</h2>
+                <h2 id={`h-${s.id}`} className="ws-h3">{sectionTitle(s)}</h2>
                 <StatusTag status={s.decision ?? "undecided"} label={s.decision ?? "undecided"} />
+                {s.needs_resolution && s.decision === null && <StatusTag status="awaiting_input" label="needs your decision" />}
                 {isDirty && <span className="ws-tag ws-tag--pending">unsaved</span>}
                 {evidence.data && (exact ? <StatusTag status="validated" label="exact approved wording" /> : <StatusTag status="blocked" label={s.fact_ids.length === 0 ? "no linked evidence" : "not approved wording"} />)}
               </div>
@@ -600,6 +701,38 @@ function ResumeCompare({ id }: { id: string }) {
                           <Btn variant="quiet" onClick={() => edit(s, { selected_text: w.wording, decision: w.wording === s.original_text ? "keep" : "edit" })}>Use this exact wording</Btn>
                         </div>
                       ))}
+                    </div>
+                  )}
+                  {s.alternatives.length > 0 && (
+                    <div className="ws-proposal">
+                      <p className="ws-label">Alternatives from your earlier review (not selected until you choose)</p>
+                      {s.alternatives.map((a) => {
+                        const inUse = a.text === s.selected_text
+                        return (
+                          <div key={a.id} className="ws-row">
+                            <p className="ws-prose" style={{ whiteSpace: "pre-wrap", flex: 1, minWidth: 0 }}>{a.text}</p>
+                            <span className="ws-meta">
+                              {a.origin === "legacy_recommended" ? "recommended" : "alternative"}
+                              {a.score !== null ? ` · earlier score ${a.score}` : ""}
+                            </span>
+                            {a.needs_input && <StatusTag status="awaiting_input" label="has a blank to fill in" />}
+                            {inUse ? (
+                              <StatusTag status="validated" label="in use" />
+                            ) : (
+                              <Btn variant="quiet" onClick={() => edit(s, { selected_text: a.text, decision: "edit" })}>
+                                {a.needs_input ? "Use and fill in" : "Use this"}
+                              </Btn>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                  {s.legacy && (s.legacy.why || s.legacy.question || CHOICE_NOTE[s.legacy.resolution]) && (
+                    <div className="ws-proposal">
+                      {CHOICE_NOTE[s.legacy.resolution] && <p className="ws-hint">{CHOICE_NOTE[s.legacy.resolution]}</p>}
+                      {s.legacy.why && <p className="ws-hint">Why it was suggested: {s.legacy.why}</p>}
+                      {s.legacy.question && <p className="ws-hint">Question to be ready for: {s.legacy.question}</p>}
                     </div>
                   )}
                   {s.proposed_text !== undefined && (
