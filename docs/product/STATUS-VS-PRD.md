@@ -6,6 +6,17 @@ and from runs on this machine: 549 Python tests passed, the React build passed, 
 
 Legend: **Done** = built and exercised · **Partial** = built in part or manual only · **Missing** = not built.
 
+## Update 2026-12-01 (UC-01 to UC-07)
+Full suite **609 passed, 5 skipped**; React build and lint clean. Use-case specs and oracles: `usecases/`.
+| Item | PRD | State |
+|---|---|---|
+| Your data in the workspace: 3 reviews, forge profile, proofcv cards/bullets/tracker/4 masters | §13.2, OP-10 | **Done** (UC-01, 02, 04): 120 staged facts, 9 unconfirmed roles, 3 drafts, 4 masters |
+| Today lists pending work and AI state | S01 | **Done** (UC-03, 05) |
+| AI consent: owner grant, purposes, data classes, daily caps, send-time check, call log without text, 403 codes | OP-06, OP-07, OP-09, D04 | **Done** (UC-05) + Settings → AI use panel; off until you switch it on |
+| PDF in your original format; candidate = released bytes | RS-08, RS-09, RS-10, RS-11, A08.3, A09 | **Done** (UC-06): real 2-page PDF of your master passes all checks; full release path verified end to end on a test instance with the local renderer |
+| India discovery: freehire, Adzuna, Greenhouse, Lever, Ashby; job-alert email import; safe fetcher | OD-01, OD-03, OD-10, OD-11, JD-02 rules | **Done** (UC-07): live-verified freehire 50 (47 India), Razorpay 22, Paytm 198 (174 India), Sarvam 37; Adzuna needs your key |
+| Still missing | | AI features as reviewed proposals in the new screens (requirement extraction, tailoring, interview); JD URL intake (JD-02 route); CSRF token (OP-02); Docker run; restore drill (A02); accessibility audit (A37); work-graph gap questions; Citi partial-line suggestions; Legacy area removal |
+
 ## The main gap: the existing app was not folded in
 
 The PRD says to extend the existing app (PRD §1, §3). TECHNICAL-DESIGN §3.1 gives each old component a new
