@@ -27,13 +27,16 @@ MAX_SECTIONS = 60
 MAX_TEXT = 60_000
 TIMEOUT_MS = 20_000
 MAX_FONT_BYTES = 2 * 1024 * 1024
-# A4 content width at 96 CSS px/inch, after 16mm margins on both sides.
-PRINT_WIDTH_PX = round((210 - 32) * 96 / 25.4)
-FONT_NAMES = ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf")
-FONT_FILES = [
-    Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
-    Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
-]
+# A4 content width at 96 CSS px/inch, after the template's 0.5in side margins.
+PRINT_WIDTH_PX = round((210 - 2 * 12.7) * 96 / 25.4)
+# Font sets, first complete one wins: Times New Roman (Windows/macOS system files) or Liberation Serif
+# (metric-compatible, SIL OFL; installed in the Playwright Docker image).
+FONT_SETS = {
+    "times": {"regular": "times.ttf", "bold": "timesbd.ttf", "italic": "timesi.ttf", "bolditalic": "timesbi.ttf"},
+    "liberation": {"regular": "LiberationSerif-Regular.ttf", "bold": "LiberationSerif-Bold.ttf",
+                   "italic": "LiberationSerif-Italic.ttf", "bolditalic": "LiberationSerif-BoldItalic.ttf"},
+}
+FONT_FILES = [Path("/usr/share/fonts/truetype/liberation") / name for name in FONT_SETS["liberation"].values()]
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
@@ -42,7 +45,7 @@ _MEASURE = """() => {
   const overflow = [], hidden = [];
   let minPx = Infinity;
   const width = document.documentElement.clientWidth;
-  for (const el of document.body.querySelectorAll('h1, h2, p')) {
+  for (const el of document.body.querySelectorAll('h1, h2, p, li, td, .entry span')) {
     const text = (el.textContent || '').trim();
     if (!text) continue;
     const st = getComputedStyle(el), r = el.getBoundingClientRect();
@@ -58,18 +61,23 @@ _MEASURE = """() => {
 
 
 def _font_hashes(fonts: dict[str, bytes]) -> list[dict]:
-    return [{"file": name, "sha256": hashlib.sha256(data).hexdigest()} for name, data in fonts.items()]
+    return [{"file": role, "sha256": hashlib.sha256(data).hexdigest()} for role, data in fonts.items()]
 
 
 def load_fonts(folder: Path) -> dict[str, bytes]:
-    fonts = {}
-    for name in FONT_NAMES:
-        with (folder / name).open("rb") as file:
-            data = file.read(MAX_FONT_BYTES + 1)
-        if not 12 <= len(data) <= MAX_FONT_BYTES or data[:4] != b"\x00\x01\x00\x00":
-            raise ValueError(f"invalid TrueType font: {name}")
-        fonts[name] = data
-    return fonts
+    """Return {role: bytes} for the first complete font set in `folder` (see FONT_SETS)."""
+    for files in FONT_SETS.values():
+        if not all((folder / name).is_file() for name in files.values()):
+            continue
+        fonts = {}
+        for role, name in files.items():
+            with (folder / name).open("rb") as file:
+                data = file.read(MAX_FONT_BYTES + 1)
+            if not 12 <= len(data) <= MAX_FONT_BYTES or data[:4] != b"\x00\x01\x00\x00":
+                raise ValueError(f"invalid TrueType font: {name}")
+            fonts[role] = data
+        return fonts
+    raise ValueError("no complete font set (Times New Roman or Liberation Serif) in the font folder")
 
 
 def validate_document(doc) -> dict:
@@ -235,7 +243,7 @@ def main() -> None:
     parser.add_argument("--local", action="store_true", help="bind exclusively to IPv4 loopback")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--chromium-exe", type=Path, help="optional installed Chromium or Chrome executable for local mode")
-    parser.add_argument("--font-dir", type=Path, help="directory containing the licensed DejaVu regular and bold TTFs")
+    parser.add_argument("--font-dir", type=Path, help="directory containing Times New Roman (times*.ttf) or Liberation Serif TTFs")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535 or args.local != (args.font_dir is not None):
         parser.error("use --local together with --font-dir and choose a port between 1 and 65535")

@@ -23,11 +23,15 @@ from . import workspace_store as store
 from .config import settings
 from .workspace_store import DomainError
 
-TEMPLATE = {"id": "conservative-a4", "version": "1.0.0"}
+TEMPLATE = {"id": "arun-original-a4", "version": "2.0.0"}
 MAX_PAGES = 2
-MIN_FONT_PX = 13.3  # 10pt at 96 CSS px per inch
+MIN_FONT_PX = 12.0  # 9pt at 96 CSS px per inch: the smallest size in Arun's original (contact line)
 A4_POINTS = (595.28, 841.89)
-ALLOWED_FONTS = ("DejaVuSans", "DejaVuSans-Bold")
+# Times New Roman (local, from the operator's system fonts) or Liberation Serif (metric-compatible, SIL OFL, Docker).
+ALLOWED_FONTS = ("TimesNewRomanPSMT", "TimesNewRomanPS-BoldMT", "TimesNewRomanPS-ItalicMT",
+                 "TimesNewRomanPS-BoldItalicMT", "LiberationSerif", "LiberationSerif-Bold",
+                 "LiberationSerif-Italic", "LiberationSerif-BoldItalic")
+_BULLET = re.compile(r"^\s*(?:[-•])\s+")
 RENDERER_HOSTS = {"renderer", "127.0.0.1", "localhost"}
 REQUEST_TIMEOUT = 30
 MAX_RESPONSE = 20 * 1024 * 1024
@@ -81,10 +85,43 @@ def canonical_sha256(document) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def _visible(line: str) -> str:
+    """Printed text of one markup line (see renderer/template.py); derived independently of the template.
+
+    Order matters and mirrors the template: bullets first (text kept as is), then program, role, a leading
+    "# ", company ("> ", kept as is), skills row ("@ Category | items") and finally "Left || Right" entries.
+    """
+    s = line.strip()
+    if _BULLET.match(s):
+        s = _BULLET.sub("", s, count=1)
+    elif s.startswith("#### "):
+        left, _, right = s[5:].partition(" || ")
+        s = f"{left.strip()} | {right.strip()}" if right else left
+    elif s.startswith("### "):
+        s = s[4:].replace(" || ", " ", 1)
+    else:
+        if s.startswith("# "):
+            s = s[2:].strip()
+        if s.startswith("> "):
+            s = s[2:]
+        elif s.startswith("@ "):
+            category, _, items = s[2:].partition(" | ")
+            s = category + " " + items
+        elif " || " in s:
+            s = s.replace(" || ", " ", 1)
+    return s.replace("**", "")
+
+
 def expected_text(document: dict) -> str:
-    parts = [document["title"]]
-    for section in document["sections"]:
-        parts += [section["heading"], section["selected_text"]]
+    """Every printed character in order. The draft title is PDF metadata only and is not printed."""
+    parts = []
+    for index, section in enumerate(document["sections"]):
+        lines = [line for line in section["selected_text"].split("\n") if line.strip()]
+        if index == 0 and not section["heading"]:  # header: name, tagline, contact
+            parts += [l.replace("**", "") for l in [lines[0].strip().removeprefix("# ")] + lines[1:]] if lines else []
+            continue
+        parts.append(section["heading"].upper())
+        parts += [_visible(line) for line in lines]
     return "".join(parts)
 
 
@@ -557,6 +594,6 @@ def render_candidate(owner: int, resume_id: str, revision: int, document: dict) 
         "validation": {"state": "passed", "text_parity": "exact_non_whitespace_order",
                        "max_pages": MAX_PAGES, "min_font_px": report["layout"]["min_font_px"],
                        "embedded_fonts": sorted({f["name"] for f in info["fonts"]}),
-                       "overflow": [], "hidden": [], "font_licence": "DejaVu fonts licence (declared allowlist, not file-verified)"},
+                       "overflow": [], "hidden": [], "font_licence": "Times New Roman from this system (embedding for documents) or Liberation Serif (SIL OFL); declared allowlist, not file-verified"},
         "rendered_at": datetime.now(timezone.utc).isoformat(),
     }

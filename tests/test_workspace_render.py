@@ -25,10 +25,10 @@ DOC = {"title": "Arun Example", "sections": [
     {"id": "role-1", "heading": "Experience", "selected_text": "Led rollout\nBuilt the 2026 plan"}]}
 GOOD_REPORT = {"layout": {"overflow": [], "hidden": [], "min_font_px": 14.0},
                "chromium_version": "131.0.0.0", "playwright_version": "1.49.1",
-               "template": dict(wr.TEMPLATE), "fonts": [{"file": "DejaVuSans.ttf", "sha256": "0" * 64}]}
+               "template": dict(wr.TEMPLATE), "fonts": [{"file": "regular", "sha256": "0" * 64}]}
 
 
-def make_pdf(pages_text, font=b"AAAAAA+DejaVuSans", embedded=True, catalog_extra=b"",
+def make_pdf(pages_text, font=b"AAAAAA+TimesNewRomanPSMT", embedded=True, catalog_extra=b"",
              mediabox=b"0 0 594.96 841.92", info=b"<< /Title (Resume) /Producer (Skia/PDF m131) >>"):
     chars = sorted({c for t in pages_text for c in t})
     codes = {c: i + 1 for i, c in enumerate(chars)}
@@ -271,12 +271,12 @@ def test_template_escapes_and_matches_contract():
     assert tpl.MIN_FONT_PT * 96 / 72 >= wr.MIN_FONT_PX
 
 
-def test_template_embeds_only_the_two_operator_fonts_without_weakening_script_policy():
+def test_template_embeds_only_the_operator_fonts_without_weakening_script_policy():
     tpl = _template()
-    fonts = {"DejaVuSans.ttf": b"regular", "DejaVuSans-Bold.ttf": b"bold"}
+    fonts = {"regular": b"regular", "bold": b"bold", "italic": b"italic", "bolditalic": b"bi"}
     markup = htmllib.unescape(tpl.build_html(DOC, fonts))
     assert "default-src 'none'" in markup and "script-src 'none'" in markup
     assert "font-src data:" in markup and "font-src 'none'" not in markup
     assert markup.index("Content-Security-Policy") < markup.index("<style>")
-    assert markup.count("url(data:font/ttf;base64,") == 2
+    assert markup.count("url(data:font/ttf;base64,") == 4
     assert "cmVndWxhcg==" in markup and "Ym9sZA==" in markup
