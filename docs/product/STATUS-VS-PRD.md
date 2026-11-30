@@ -1,0 +1,68 @@
+# Status against PRD v0.2 (checked 2026-11-30)
+
+Sources: `PRD.md`, `TECHNICAL-DESIGN.md`, `DELIVERY-PLAN.md` in this folder. Status comes from reading the code
+and from runs on this machine: 549 Python tests passed, the React build passed, and the HTTP smoke test passed
+37/37 on a throwaway instance. **No PRD acceptance case (A01–A38) has been run as specified.**
+
+Legend: **Done** = built and exercised · **Partial** = built in part or manual only · **Missing** = not built.
+
+## The main gap: the existing app was not folded in
+
+The PRD says to extend the existing app (PRD §1, §3). TECHNICAL-DESIGN §3.1 gives each old component a new
+home, and §13 migrates the old data, after which the legacy UI retires. None of those moves has happened:
+
+| Existing feature | PRD destination | State now |
+|---|---|---|
+| `tailor.py`, `refine.py` | RS proposals generated in the worker | Not moved; Resume Studio is manual only |
+| `reviews.py` + 3 imported reviews | RS document model (§13.2) | Not migrated; hidden under "Legacy" |
+| `workgraph.py` + gap questions | CE records + CE-06 questions | Not migrated; two separate evidence stores |
+| `scoring.py` fit score | JD evidence matches (JD-05/06) | Manual matches only; the old score is not converted |
+| `ingest.py` requirement extraction | JD intake (JD-01/03) | Requirements are typed in by hand |
+| `profile.py` | Source artifact + staged CE claims | Not migrated |
+| `interview.py` | Practice (PQ) | Not moved |
+| `upskill.py`, `graph.py` | Learning graph / Bridge | Not moved |
+| `research.py` | Owner-scoped task (OD) | Not moved |
+| `finalize.py` DOCX | RS-13 from the shared model | Not moved |
+| Legacy React screens | Retired after parity | Still reachable as "Legacy utilities" |
+
+**AI is off for everything.** `llm._egress_permitted()` always returns `False`. PRD OP-06/D04 allows that as the
+default, but the design's way to switch AI back on was never built: model grants, per-data-class consent, a
+budget ledger and a worker model gateway (TECHNICAL-DESIGN §11.2, §12). So the old AI features now fail (500)
+instead of waiting behind a consent setting.
+
+## By requirement family
+
+| Family | Done | Partial | Missing |
+|---|---|---|---|
+| **OP** Operations | Owner bootstrap, signup off, Origin/Host checks, login limits, versioned records with If-Match (412/428), immutable event log, task leases, external key file, backup/restore CLI, WAL, loopback compose with volume and renderer, Node build stage, strict web_dist readiness | OP-13 events are logged but there is no outbox consumer framework (invalidation is recomputed on read) | OP-02 CSRF header token · OP-06 model grants/consent · OP-07 budgets · OP-09 log redaction/debug capture · OP-10 **legacy data migration** · Docker never run · restore drill never run · A37 accessibility audit |
+| **CE** Career Evidence | CE-01 source text + hash · CE-02 approve/reject/revoke/dispute · CE-04 metric context fields · CE-07 private by default · CE-08 title/period conflict check · CE-09 list + text/status filter | CE-03 work-record fields (no structured mechanisms or interfaces) | CE-02 extraction of claims from an imported resume · CE-06 focused questions · migration of work-graph facts |
+| **JD** intake and fit | JD-01 paste + confirm · JD-05 manual match classes · JD-08 gap types · JD-09 JD treated as data | JD-04 corrections (confirm step exists) · JD-07 lenses (TPM/TPdM; FDE not selectable per D01) | JD-02 safe URL fetch · JD-03 automatic requirement extraction · JD-06 separate fit dimensions |
+| **RS** Resume Studio | RS-03 original selected first, explicit decisions · RS-04 exact text persisted · RS-05 version checks + history · RS-09 candidate PDF = released bytes (verified on the other machine with synthetic data) · RS-10/11 approve, freeze, download · RS-12 stale issues on reads | RS-01 draft is created by **pasting** sections, not from the job analysis or profile · RS-06 deterministic heading/text checks only | RS-02 AI alternatives (the old "ask AI" and JD fine-tune) · RS-07 evaluation state · RS-08 chronology/education/certification sections in the template · RS-13 DOCX |
+| **AP** Applications | AP-01–AP-03 package, stages, confirmed "applied" | — | AP-04 reminders (deferred) |
+| **OD** Discovery | OD-01 source registry · OD-02 intents · OD-04 raw listing versions · OD-05 dedupe/unmerge · OD-06 freshness/closure · OD-07 deterministic ranking · OD-09 bounded catch-up | OD-10 manual import only | OD-03 Greenhouse/Lever/Ashby adapters (registered but disabled) · OD-08 model ranking |
+| **LI** Learning intake | LI-01/02 text + code sources with hashes, no execution · LI-03 intake summary · LI-05 provenance labels + quote checks · LI-11 typed notes · LI-12 Markdown export | LI-06 ambiguous references (candidates shown, no resolution flow) | LI-04 generated walkthrough ("not_configured") · LI-08 explanation modes · LI-09 diagrams · LI-10 tutor |
+| **LG** Learning graph | LG-02 separate exposure/assessment · LG-03/04 stages (unknown → can_transfer) | LG-01 concepts with citations (no alias review) · LG-07 misconceptions | LG-05 demand view from JDs · LG-06 learning plan · LG-08 spaced retrieval |
+| **PQ** Practice | PQ-03 items with rubric/source · PQ-04 source-checked items · PQ-06 challenge · PQ-07 hints excluded | PQ-01 concept/production/work-interview modes, no generation | PQ-05 grading (no AI grading) · PQ-08 scheduling · PQ-09 work details → CE proposals |
+| **BR** Bridge | BR-03/04 learning-note-only proposals, no career mutation | BR-07 accept/reject/defer | BR-02 JD gap → learning action · BR-05/06 event-driven re-evaluation |
+
+## Against the delivery plan gates (PRD §18)
+
+| Gate | State |
+|---|---|
+| G0 Confirm and measure | Partial. Test and build baseline captured today; Docker/hardware inventory, provider/budget decision (D04) and fixtures not done |
+| G1 Trustworthy Resume Studio | Not passed. Biggest blockers: legacy migration (A22), restore drill (A02), JD URL intake (A03.3), template sections (A09), accessibility (A37), one real JD → released-PDF walkthrough |
+| G2a Discovery | Not started beyond the offline/manual subset |
+| G2b Learning + basic practice | Partial. Intake, citations, concepts, notes and basic practice exist; walkthrough, tutor and plan missing |
+| G3 Bridge + full practice | Early. Learning notes only |
+
+## Recommended order (keeps one app)
+
+1. **Migrate the old data into the new records** (§13): profile → CE claims, work-graph → CE, jobs → snapshot +
+   requirement set, the 3 reviews → RS drafts. Then remove the "Legacy" area.
+2. **Build the model consent path** (OP-06/07, TECH §11.2, §12): owner-only grant, data classes, budget,
+   send-time check. That brings AI back under control instead of failing.
+3. **Move the AI features into the new screens as proposals:** requirement extraction (JD-03), alternatives and
+   JD fine-tune (RS-02), claim extraction (CE-02), interview practice (PQ).
+4. **Close G1:** template sections (RS-08), URL intake (JD-02), CSRF (OP-02), restore drill, Docker run,
+   accessibility audit, real walkthrough.
+5. Then G2a/G2b items.

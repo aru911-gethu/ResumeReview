@@ -1,0 +1,28 @@
+{
+  "guard_context_false_negatives": {
+    "Led a team that reduced defects by 55%.": [],
+    "Processed 55 million records annually.": []
+  },
+  "review_unverified_model_output_returned": [
+    "Saved $999M and owned global P&L."
+  ],
+  "docx_no_employment_dates": {
+    "start_date_present": false,
+    "end_date_present": false,
+    "format_report": []
+  },
+  "format_guard_no_length_warning": {
+    "words": 15000,
+    "warnings": []
+  },
+  "legacy_single_user_profile_migration": {
+    "loaded_profile": null,
+    "old_row_retained": 1
+  },
+  "score_accepts_covered_without_evidence": 100,
+  "limitations": [
+    "Minimal import/model stubs used; probes verify selected function behavior only.",
+    "No pytest, frontend build, browser, live LLM, container, or production checks performed.",
+    "Employment dates omitted confirmed by input shape/source; no renderer pagination inspected."
+  ]
+}

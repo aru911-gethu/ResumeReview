@@ -1,0 +1,9 @@
+{
+  "method": "Observed output from extracted pure TypeScript functions in verify_review_ui.ts; run locally with the installed node command, no React/browser/runtime integration exercised.",
+  "ai_choice_after_reload": "Original line.",
+  "custom_choice_after_reload": "Recommended line.",
+  "default_choice_before_approval": "a",
+  "missing_anchor_preview": "Unmatched base.",
+  "dollar_replacement_preview": "Used Original line. as literal text.",
+  "ai_choice_score_without_rescore": 7
+}
