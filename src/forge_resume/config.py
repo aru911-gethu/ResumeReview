@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     # A browser mutation must originate from the same explicitly allowed host.
     allowed_origins: str = "http://127.0.0.1:8000,http://localhost:8000"
     renderer_url: str = ""
+    # UC-07: Adzuna job-search API keys (free registration). Set FORGE_ADZUNA_APP_ID / FORGE_ADZUNA_APP_KEY.
+    adzuna_app_id: str = ""
+    adzuna_app_key: str = ""
     # Production must never silently fall back to the legacy browser UI.
     require_workspace_ui: bool = False
 

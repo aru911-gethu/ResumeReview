@@ -21,7 +21,7 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 
-from . import workspace_store as store
+from . import discovery_adapters, discovery_fetch, workspace_store as store
 
 SOURCE = "discovery_source"
 INTENT = "discovery_intent"
@@ -45,7 +45,11 @@ MAX_CATCH_UP_PER_REQUEST = 20
 MODEL_SHORTLIST_LIMIT = 20
 DISPLAY_MISSED_CAP = 1000
 
-NETWORK_CAPABILITIES = ("greenhouse", "lever", "ashby", "career_page", "crawler", "other_board")
+NETWORK_CAPABILITIES = ("greenhouse", "lever", "ashby", "freehire", "adzuna", "career_page", "crawler", "other_board")
+# UC-07: official read APIs that can be switched on after the owner acknowledges the provider's terms.
+FETCHABLE = ("greenhouse", "lever", "ashby", "freehire", "adzuna")
+BOARD_SOURCES, SEARCH_SOURCES = ("greenhouse", "lever", "ashby"), ("freehire", "adzuna")
+MAX_ALERT_BYTES = 1024 * 1024
 CONNECTOR_BLOCK = "connector_disabled_pending_terms_and_board_review"
 EMPLOYMENT_TYPES = Literal["full_time", "part_time", "contract", "temporary", "internship"]
 PAY_PERIODS = Literal["hour", "day", "week", "month", "year"]
@@ -80,6 +84,10 @@ def capabilities() -> dict:
         "network_requests": 0,
         "coverage_scope": "registered_sources_only",
         "global_completeness_claimed": False,
+        # UC-07: available, each off until the owner enables it and acknowledges the provider's terms.
+        "fetchable_sources": list(FETCHABLE),
+        "alert_email_import": True,
+        "terms_acknowledgment_required": True,
     }
 
 
@@ -117,10 +125,14 @@ class Schedule(_Body):
 
 class SourceIn(_Body):
     name: str = Field(min_length=1, max_length=200)
-    capability: Literal["manual_import", "greenhouse", "lever", "ashby", "career_page", "crawler", "other_board"]
+    capability: Literal["manual_import", "greenhouse", "lever", "ashby", "freehire", "adzuna",
+                        "career_page", "crawler", "other_board"]
     employer: str | None = Field(default=None, max_length=200)
-    board_id: str | None = Field(default=None, max_length=200)
+    board_id: str | None = Field(default=None, max_length=200, pattern=r"^[A-Za-z0-9._-]+$")
+    query: str | None = Field(default=None, min_length=1, max_length=200)
+    country: str | None = Field(default=None, pattern=r"^[A-Za-z]{2}$")
     enabled: bool = False
+    acknowledge_terms: bool = False
     schedule: Schedule | None = None
     notes: str | None = Field(default=None, max_length=2000)
 
@@ -128,9 +140,14 @@ class SourceIn(_Body):
 class SourcePatch(_Body):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     enabled: bool | None = None
+    acknowledge_terms: bool = False
     schedule: Schedule | None = None
     clear_schedule: bool = False
     notes: str | None = Field(default=None, max_length=2000)
+
+
+class AlertIn(_Body):
+    text: str = Field(min_length=1, max_length=MAX_ALERT_BYTES)
 
 
 class Location(_Body):
@@ -283,22 +300,38 @@ class CloseIn(_Body):
     note: str | None = Field(default=None, max_length=2000)
 
 
-def _connector_check(capability: str, enabled: bool) -> None:
-    if enabled and capability in NETWORK_CAPABILITIES:
+def _connector_check(capability: str, enabled: bool, acknowledged: bool = False) -> None:
+    """Network sources stay off unless fetchable and the owner acknowledged the provider's terms (UC-07)."""
+    if enabled and capability in NETWORK_CAPABILITIES and not (capability in FETCHABLE and acknowledged):
         raise store.DomainError(409, CONNECTOR_BLOCK)
 
 
 def create_source(owner: int, body: SourceIn) -> dict:
-    _connector_check(body.capability, body.enabled)
-    terms = "not_required_manual" if body.capability == "manual_import" else "not_reviewed"
-    return store.create(owner, SOURCE, {**body.model_dump(), "terms_review": terms, "last_attempt_at": None,
-                                        "last_success_at": None, "last_status": "never_run", "last_error": None})
+    _connector_check(body.capability, body.enabled, body.acknowledge_terms)
+    if body.capability in BOARD_SOURCES and not body.board_id:
+        raise store.DomainError(422, f"{body.capability} sources need the employer's board_id")
+    if body.capability in SEARCH_SOURCES and not body.query:
+        raise store.DomainError(422, f"{body.capability} sources need a search query")
+    data = body.model_dump(exclude={"acknowledge_terms"})
+    if body.capability in SEARCH_SOURCES:
+        data["country"] = (body.country or "in").lower()
+    if body.capability == "manual_import":
+        terms, acknowledged_at = "not_required_manual", None
+    elif body.capability in FETCHABLE and body.acknowledge_terms:
+        terms, acknowledged_at = "acknowledged", store.now()
+    else:
+        terms, acknowledged_at = "not_reviewed", None
+    return store.create(owner, SOURCE, {**data, "terms_review": terms, "terms_acknowledged_at": acknowledged_at,
+                                        "last_attempt_at": None, "last_success_at": None,
+                                        "last_status": "never_run", "last_error": None})
 
 
 def patch_source(owner: int, source_id: str, expected, body: SourcePatch) -> dict:
     def transform(data):
+        if body.acknowledge_terms and data["capability"] in FETCHABLE and data.get("terms_review") != "acknowledged":
+            data["terms_review"], data["terms_acknowledged_at"] = "acknowledged", store.now()
         if body.enabled is not None:
-            _connector_check(data["capability"], body.enabled)
+            _connector_check(data["capability"], body.enabled, data.get("terms_review") == "acknowledged")
             data["enabled"] = body.enabled
         if body.name is not None:
             data["name"] = body.name
@@ -375,6 +408,11 @@ def _assign_group(owner: int, raw: dict, timestamp: str) -> dict:
 
 
 def record_run(owner: int, source_id: str, body: RunIn) -> dict:
+    """A pasted run: manual sources only."""
+    return _record_run(owner, source_id, body, method="manual_paste", network_requests=0)
+
+
+def _record_run(owner: int, source_id: str, body: RunIn, *, method: str, network_requests: int) -> dict:
     timestamp = _iso(now())
     fingerprint = hashlib.sha256(json.dumps({"source_id": source_id, **body.model_dump()}, sort_keys=True,
                                             ensure_ascii=False).encode("utf-8")).hexdigest()
@@ -385,7 +423,11 @@ def record_run(owner: int, source_id: str, body: RunIn) -> dict:
                 if run["data"]["request_fingerprint"] != fingerprint:
                     raise store.DomainError(409, "run_key already used with a different request")
                 return {**run, "replayed": True}
-        if source["data"]["capability"] != "manual_import":
+        capability = source["data"]["capability"]
+        if method == "network_fetch":
+            if capability not in FETCHABLE or source["data"].get("terms_review") != "acknowledged":
+                raise store.DomainError(409, CONNECTOR_BLOCK)
+        elif capability != "manual_import":
             raise store.DomainError(409, CONNECTOR_BLOCK)
         if not source["data"]["enabled"]:
             raise store.DomainError(409, "source_disabled")
@@ -397,11 +439,60 @@ def record_run(owner: int, source_id: str, body: RunIn) -> dict:
             **d, "last_attempt_at": timestamp, "last_status": body.outcome,
             "last_success_at": timestamp if body.outcome == "succeeded" else d["last_success_at"],
             "last_error": body.error_code if body.outcome == "failed" else None})
-        run = store.create(owner, RUN, {"run_key": body.run_key, "request_fingerprint": fingerprint, "source_id": source_id, "method": "manual_paste",
+        run = store.create(owner, RUN, {"run_key": body.run_key, "request_fingerprint": fingerprint, "source_id": source_id, "method": method,
                                         "status": body.outcome, "complete_snapshot": body.complete_snapshot,
                                         "error_code": body.error_code, "recorded_at": timestamp, "counts": counts,
-                                        "network_requests": 0})
+                                        "network_requests": network_requests})
         return {**run, "replayed": False}
+
+
+def fetch_source(owner: int, source_id: str) -> dict:
+    """UC-07: fetch an enabled, acknowledged source through its official API (outside any store transaction)."""
+    source = store.get(owner, SOURCE, source_id)
+    data = source["data"]
+    if data["capability"] not in FETCHABLE or data.get("terms_review") != "acknowledged":
+        raise store.DomainError(409, CONNECTOR_BLOCK)
+    if not data["enabled"]:
+        raise store.DomainError(409, "source_disabled")
+    run_key = f"fetch:{source_id}:{now().strftime('%Y%m%dT%H%M%S%fZ')}"
+    try:
+        result = discovery_adapters.fetch_listings(data, get=discovery_adapters.safe_get)
+        items = result["listings"][:MAX_LISTINGS_PER_RUN]
+        # Keep the run within the aggregate raw-text cap: each posting's stored text is shortened evenly.
+        share = max(500, (MAX_RUN_RAW_BYTES - 64 * 1024) // max(1, len(items)))
+        listings = []
+        for item in items:
+            raw = item["raw"]
+            while len(raw.encode("utf-8")) > share:
+                raw = raw[: max(1, len(raw) - max(1, (len(raw.encode("utf-8")) - share)))]
+            try:
+                listings.append(ListingIn(**{**item, "raw": raw}))
+            except ValidationError:
+                continue  # a posting the schema cannot hold is skipped, never guessed into shape
+        try:
+            body = RunIn(run_key=run_key, outcome="succeeded", complete_snapshot=result["complete_snapshot"],
+                         listings=listings)
+        except ValidationError:
+            body = RunIn(run_key=run_key, outcome="failed", error_code="listings_over_limit")
+    except discovery_fetch.FetchError as error:
+        body = RunIn(run_key=run_key, outcome="failed", error_code=error.code[:120])
+    return _record_run(owner, source_id, body, method="network_fetch", network_requests=1)
+
+
+def import_alert(owner: int, source_id: str, text: str) -> dict:
+    """UC-07: job-alert email (Naukri, iimjobs, LinkedIn) pasted by the owner -> listings on a manual source."""
+    parsed = discovery_adapters.parse_alert(text)
+    listings = []
+    for item in parsed["listings"]:
+        try:
+            listings.append(ListingIn(**item))
+        except ValidationError:
+            continue
+    body = RunIn(run_key=discovery_adapters.alert_run_key(text), outcome="succeeded", complete_snapshot=False,
+                 listings=listings[:MAX_LISTINGS_PER_RUN])
+    result = _record_run(owner, source_id, body, method="alert_email", network_requests=0)
+    return {**result, "alert": {"links_seen": parsed["links_seen"], "unparsed": parsed["unparsed"],
+                                "listings": len(listings)}}
 
 
 def _refresh(listing: ListingIn, fields: dict, digest: str, closure: dict | None, timestamp: str):
@@ -679,7 +770,7 @@ def coverage(owner: int) -> dict:
     sources = []
     for source in sorted(store.list_records(owner, SOURCE), key=lambda s: s["id"]):
         data = source["data"]
-        if data["capability"] in NETWORK_CAPABILITIES:
+        if data["capability"] in NETWORK_CAPABILITIES and data.get("terms_review") != "acknowledged":
             state = "disabled_pending_terms_review"
         elif not data["enabled"]:
             state = "disabled"
@@ -802,6 +893,16 @@ def build_router(current_user) -> APIRouter:
             return await run_in_threadpool(record_run, user.id, source_id, body)
         except store.DomainError as error:
             raise HTTPException(error.status, error.detail) from None
+
+    @router.post("/sources/{source_id}/fetch", status_code=201)
+    @_domain_errors
+    def post_fetch(source_id: str, user=Depends(current_user)) -> dict:
+        return fetch_source(user.id, source_id)
+
+    @router.post("/sources/{source_id}/alerts", status_code=201)
+    @_domain_errors
+    def post_alert(source_id: str, body: AlertIn, user=Depends(current_user)) -> dict:
+        return import_alert(user.id, source_id, body.text)
 
     @router.get("/intents")
     @_domain_errors

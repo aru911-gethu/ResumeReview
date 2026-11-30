@@ -4,18 +4,34 @@
 
 export const DISCOVERY = "/discovery"
 
-export const CAPABILITIES = ["manual_import", "greenhouse", "lever", "ashby", "career_page", "crawler", "other_board"] as const
+export const CAPABILITIES = ["manual_import", "freehire", "adzuna", "greenhouse", "lever", "ashby", "career_page", "crawler", "other_board"] as const
 export type Capability = (typeof CAPABILITIES)[number]
-export const NETWORK_CAPABILITIES: readonly Capability[] = ["greenhouse", "lever", "ashby", "career_page", "crawler", "other_board"]
+export const NETWORK_CAPABILITIES: readonly Capability[] = ["greenhouse", "lever", "ashby", "freehire", "adzuna", "career_page", "crawler", "other_board"]
+// UC-07: official read APIs the owner can switch on after acknowledging the provider's terms.
+export const FETCHABLE: readonly Capability[] = ["greenhouse", "lever", "ashby", "freehire", "adzuna"]
+export const BOARD_SOURCES: readonly Capability[] = ["greenhouse", "lever", "ashby"]
+export const SEARCH_SOURCES: readonly Capability[] = ["freehire", "adzuna"]
 export const CAPABILITY_LABEL: Record<Capability, string> = {
-  manual_import: "Manual paste",
-  greenhouse: "Greenhouse board",
-  lever: "Lever board",
-  ashby: "Ashby board",
+  manual_import: "Manual paste / job-alert emails",
+  freehire: "freehire search (many ATS boards)",
+  adzuna: "Adzuna search (needs a free API key)",
+  greenhouse: "Greenhouse board (one employer)",
+  lever: "Lever board (one employer)",
+  ashby: "Ashby board (one employer)",
   career_page: "Career page fetch",
   crawler: "Crawler",
   other_board: "Other job board",
 }
+export const TERMS_URL: Partial<Record<Capability, string>> = {
+  greenhouse: "https://developers.greenhouse.io/job-board.html",
+  lever: "https://github.com/lever/postings-api",
+  ashby: "https://developers.ashbyhq.com/docs/public-job-posting-api",
+  freehire: "https://freehire.me",
+  adzuna: "https://developer.adzuna.com/docs/terms_of_service",
+}
+export const isFetchable = (c: string) => (FETCHABLE as readonly string[]).includes(c)
+export const isBoard = (c: string) => (BOARD_SOURCES as readonly string[]).includes(c)
+export const isSearch = (c: string) => (SEARCH_SOURCES as readonly string[]).includes(c)
 
 export const EMPLOYMENT_TYPES = ["full_time", "part_time", "contract", "temporary", "internship"] as const
 export type EmploymentType = (typeof EMPLOYMENT_TYPES)[number]
@@ -59,17 +75,24 @@ export interface SourceForm {
   capability: Capability
   employer: string
   board_id: string
+  query?: string
+  country?: string
+  acknowledge_terms?: boolean
   enabled: boolean
   interval_hours: string
   notes: string
 }
 
-export const emptySource = (): SourceForm => ({ name: "", capability: "manual_import", employer: "", board_id: "", enabled: true, interval_hours: "", notes: "" })
+export const emptySource = (): SourceForm => ({ name: "", capability: "manual_import", employer: "", board_id: "", query: "", country: "in", acknowledge_terms: false, enabled: true, interval_hours: "", notes: "" })
 
 export function sourceProblems(f: SourceForm): string[] {
   const out: string[] = []
   if (!f.name.trim()) out.push("Name is required.")
-  if (f.enabled && isNetwork(f.capability)) out.push("Network connectors cannot be enabled until a terms and board review exists.")
+  if (f.enabled && isNetwork(f.capability) && !isFetchable(f.capability)) out.push("This connector type stays off: it has not been reviewed.")
+  if (f.enabled && isFetchable(f.capability) && !f.acknowledge_terms) out.push("Tick that you have read the provider's terms to switch this source on.")
+  if (isBoard(f.capability) && !f.board_id.trim()) out.push("Board ID is required: the employer's name on that board, e.g. the part after /boards/ or /postings/ in its job URL.")
+  if (isSearch(f.capability) && !(f.query ?? "").trim()) out.push("Search words are required, e.g. program manager.")
+  if (isSearch(f.capability) && !/^[A-Za-z]{2}$/.test((f.country ?? "").trim())) out.push("Country must be a two-letter code, e.g. in.")
   const h = num(f.interval_hours)
   if (h !== null && !(Number.isInteger(h) && h >= 1 && h <= 720)) out.push("Reminder interval must be a whole number of hours from 1 to 720.")
   return out
@@ -82,7 +105,11 @@ export function sourceBody(f: SourceForm): Record<string, unknown> {
     capability: f.capability,
     employer: blank(f.employer),
     board_id: blank(f.board_id),
-    enabled: isNetwork(f.capability) ? false : f.enabled,
+    query: isSearch(f.capability) ? blank(f.query ?? "") : null,
+    country: isSearch(f.capability) ? (f.country ?? "in").trim().toLowerCase() || "in" : null,
+    acknowledge_terms: isFetchable(f.capability) && f.acknowledge_terms === true,
+    // A network source is only ever sent enabled when it is fetchable and its terms were acknowledged.
+    enabled: isNetwork(f.capability) ? isFetchable(f.capability) && f.acknowledge_terms === true && f.enabled : f.enabled,
     schedule: h === null ? null : { interval_hours: h },
     notes: blank(f.notes),
   }
@@ -340,7 +367,7 @@ export function exclusionText(code: string): string {
 
 export function coverageStateText(state: string): string {
   switch (state) {
-    case "disabled_pending_terms_review": return "off — connector pending terms and board review"
+    case "disabled_pending_terms_review": return "off — switch on after reading the provider's terms"
     case "disabled": return "disabled by you"
     case "never_checked": return "never checked"
     case "succeeded": return "last check succeeded"

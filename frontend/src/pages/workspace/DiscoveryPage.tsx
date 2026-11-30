@@ -6,7 +6,7 @@ import { arr, obj, shortId, str, when, ws, WsError, type WsRecord } from "@/lib/
 import {
   CAPABILITIES, CAPABILITY_LABEL, DISCOVERY, EMPLOYMENT_TYPES, PAY_PERIODS, REMOTE_MODES, SPONSORSHIP, WEIGHT_KEYS,
   coverageStateText, emptyIntent, emptyListing, emptySource, exclusionText, intentBody, intentFormFrom, intentProblems,
-  isNetwork, listingProblems, newRunKey, runBody, runProblems, sourceBody, sourceProblems,
+  TERMS_URL, isBoard, isFetchable, isNetwork, isSearch, listingProblems, newRunKey, runBody, runProblems, sourceBody, sourceProblems,
   type Capability, type IntentForm, type ListingForm, type RunForm, type SourceForm,
 } from "@/lib/discovery"
 import { Btn, Empty, ErrorNotice, Field, Loading, Notice, PageHeader, RecordMeta, StatusTag } from "@/components/workspace/ui"
@@ -64,16 +64,25 @@ function CapabilityList() {
       {on !== true && why ? <span className="ws-min"> — {why}</span> : null}
     </li>
   )
+  const fetchable = arr(c.fetchable_sources).map(String)
+  const available = (name: string, what: string) => (
+    <li key={name}>
+      <StatusTag status="enabled" label="available" /> {what}
+      <span className="ws-min"> — off until you switch a source on and confirm the provider's terms</span>
+    </li>
+  )
   return (
     <ul className="ws-plain">
       {row(c.manual_import, "Manual paste import")}
-      {row(c.ats_adapters, "ATS board adapters (Greenhouse, Lever, Ashby)", reason)}
-      {row(c.career_page_fetch, "Career page fetch", reason)}
-      {row(c.ff_crawler, "Crawler", reason)}
-      {row(c.other_boards, "Other job boards", reason)}
+      {c.alert_email_import === true && <li><StatusTag status="enabled" label="on" /> Job-alert email import (Naukri, iimjobs, LinkedIn alerts you paste)</li>}
+      {fetchable.includes("freehire") && available("freehire", "freehire search (official API, many ATS boards)")}
+      {fetchable.includes("adzuna") && available("adzuna", "Adzuna search (official API; needs your free key)")}
+      {fetchable.includes("greenhouse") ? available("ats", "Employer boards: Greenhouse, Lever, Ashby (official APIs)") : row(c.ats_adapters, "ATS board adapters (Greenhouse, Lever, Ashby)", reason)}
+      {row(c.career_page_fetch, "Career page fetch", "not reviewed")}
+      {row(c.ff_crawler, "Crawler", "not used: no scraping")}
+      {row(c.other_boards, "Other job boards", "not reviewed")}
       {row(c.model_ranking, "Model ranking", label(str(c.model_reason)))}
       {row(c.automatic_apply, "Automatic apply", "never offered")}
-      <li><span className="ws-mono">{String(c.network_requests ?? "not reported")}</span> network requests made by discovery</li>
     </ul>
   )
 }
@@ -218,28 +227,42 @@ function SourcesView() {
         <h2 id="ds-list" className="ws-h2">Registered sources</h2>
         {!form && <Btn onClick={() => setForm(emptySource())}>Register a source</Btn>}
       </div>
-      <Notice tone="blocked" title="Network connectors are off">
-        ATS boards, career-page fetch, crawlers and other boards can be registered so coverage gaps are visible, but they cannot be enabled until a terms and board review exists. Use manual paste for every source today.
+      <Notice tone="info" title="How sources reach jobs">
+        freehire, Adzuna, Greenhouse, Lever and Ashby are official read APIs: each stays off until you switch it on and confirm you have read the provider's terms. Nothing is scraped and no proxies are used. Naukri, iimjobs and LinkedIn have no public API: import their job-alert emails into a manual source instead. Career-page fetch, crawlers and other boards stay off.
       </Notice>
       {form && (
         <form className="ws-form ws-section" onSubmit={(e) => { e.preventDefault(); void create() }}>
           <div className="ws-grid-2">
             <Field label="Name" required>{(i) => <input id={i} className="ws-input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />}</Field>
-            <Field label="Type" hint={isNetwork(form.capability) ? "Registration only — this connector stays off." : "You paste listings from this source yourself."}>
+            <Field label="Type" hint={isFetchable(form.capability) ? "Fetched from the provider's official API once you switch it on." : isNetwork(form.capability) ? "Registration only — this connector stays off." : "You paste listings or job-alert emails yourself."}>
               {(i, d) => (
-                <select id={i} aria-describedby={d} className="ws-input" value={form.capability} onChange={(e) => { const c = e.target.value as Capability; setForm({ ...form, capability: c, enabled: isNetwork(c) ? false : form.enabled }) }}>
-                  {CAPABILITIES.map((c) => <option key={c} value={c}>{CAPABILITY_LABEL[c]}{isNetwork(c) ? " (off — pending review)" : ""}</option>)}
+                <select id={i} aria-describedby={d} className="ws-input" value={form.capability} onChange={(e) => { const c = e.target.value as Capability; setForm({ ...form, capability: c, enabled: isNetwork(c) ? false : form.enabled, acknowledge_terms: false }) }}>
+                  {CAPABILITIES.map((c) => <option key={c} value={c}>{CAPABILITY_LABEL[c]}{isNetwork(c) && !isFetchable(c) ? " (not available)" : ""}</option>)}
                 </select>
               )}
             </Field>
-            <Field label="Employer" hint="Optional; for an employer's own careers source.">{(i, d) => <input id={i} aria-describedby={d} className="ws-input" value={form.employer} onChange={(e) => setForm({ ...form, employer: e.target.value })} />}</Field>
-            <Field label="Board ID" hint="Optional identifier as the source names it.">{(i, d) => <input id={i} aria-describedby={d} className="ws-input" value={form.board_id} onChange={(e) => setForm({ ...form, board_id: e.target.value })} />}</Field>
+            <Field label="Employer" hint="Optional; shown as the employer for every listing from this source.">{(i, d) => <input id={i} aria-describedby={d} className="ws-input" value={form.employer} onChange={(e) => setForm({ ...form, employer: e.target.value })} />}</Field>
+            {(isBoard(form.capability) || !isNetwork(form.capability)) && (
+              <Field label="Board ID" required={isBoard(form.capability)} hint={isBoard(form.capability) ? "The employer's name on the board, e.g. paytm in jobs.lever.co/paytm." : "Optional identifier as the source names it."}>{(i, d) => <input id={i} aria-describedby={d} className="ws-input" value={form.board_id} onChange={(e) => setForm({ ...form, board_id: e.target.value })} />}</Field>
+            )}
+            {isSearch(form.capability) && (
+              <>
+                <Field label="Search words" required hint="e.g. program manager">{(i, d) => <input id={i} aria-describedby={d} className="ws-input" value={form.query ?? ""} onChange={(e) => setForm({ ...form, query: e.target.value })} />}</Field>
+                <Field label="Country" hint="Two-letter code; in = India.">{(i, d) => <input id={i} aria-describedby={d} className="ws-input" value={form.country ?? "in"} onChange={(e) => setForm({ ...form, country: e.target.value })} />}</Field>
+              </>
+            )}
             <Field label="Reminder interval (hours)" hint="Optional, 1–720. Creates in-app reminders only.">{(i, d) => <input id={i} aria-describedby={d} className="ws-input" inputMode="numeric" value={form.interval_hours} onChange={(e) => setForm({ ...form, interval_hours: e.target.value })} />}</Field>
           </div>
           <Field label="Notes">{(i) => <textarea id={i} className="ws-input ws-textarea" rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />}</Field>
+          {isFetchable(form.capability) && (
+            <label className="ws-check">
+              <input type="checkbox" checked={form.acknowledge_terms === true} onChange={(e) => setForm({ ...form, acknowledge_terms: e.target.checked, enabled: e.target.checked && form.enabled })} />
+              I have read the provider's <a href={TERMS_URL[form.capability]} target="_blank" rel="noreferrer">terms</a> and use this for my own job search
+            </label>
+          )}
           <label className="ws-check">
-            <input type="checkbox" checked={form.enabled} disabled={isNetwork(form.capability)} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
-            Enabled {isNetwork(form.capability) ? "(unavailable for network connectors)" : "— you can record checks for this source"}
+            <input type="checkbox" checked={form.enabled} disabled={isNetwork(form.capability) && !(isFetchable(form.capability) && form.acknowledge_terms)} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
+            Switched on {isNetwork(form.capability) && !isFetchable(form.capability) ? "(unavailable for this connector)" : isFetchable(form.capability) ? "— fetch only when you press Fetch now" : "— you can record checks for this source"}
           </label>
           {problems.length > 0 && <ul className="ws-issues">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
           {error && <Notice tone="error" title="Source not saved — your entries are kept">{error.message}</Notice>}
@@ -259,12 +282,47 @@ function SourcesView() {
 
 function SourceCard({ source, onChanged }: { source: Rec; onChanged: () => void }) {
   const d = source.data
-  const network = isNetwork(str(d.capability))
+  const capability = str(d.capability)
+  const fetchable = isFetchable(capability)
+  const network = isNetwork(capability) && !fetchable
+  const acknowledged = str(d.terms_review) === "acknowledged"
   const schedule = obj(d.schedule)
   const [hoursText, setHoursText] = useState("")
   const [error, setError] = useState<WsError | null>(null)
   const [busy, setBusy] = useState(false)
+  const [ack, setAck] = useState(false)
+  const [outcome, setOutcome] = useState<string | null>(null)
+  const [alertText, setAlertText] = useState<string | null>(null)
   const hours = Number(hoursText)
+
+  async function fetchNow() {
+    setBusy(true); setError(null); setOutcome(null)
+    try {
+      const run = await ws.post<Obj>(`${DISCOVERY}/sources/${encodeURIComponent(source.id)}/fetch`, {})
+      const data = obj(run.data), counts = obj(data.counts)
+      setOutcome(str(data.status) === "failed"
+        ? `Fetch failed (${str(data.error_code)}). Nothing was closed; existing listings stay as they were.`
+        : `Fetched ${String(counts.imported ?? 0)} listings: ${String(counts.new ?? 0)} new, ${String(counts.new_version ?? 0)} changed, ${String(counts.closed_count ?? 0)} closed.`)
+      onChanged()
+    } catch (err) {
+      setError(toErr(err))
+    } finally { setBusy(false) }
+  }
+
+  async function importAlert() {
+    if (!alertText?.trim()) return
+    setBusy(true); setError(null); setOutcome(null)
+    try {
+      const run = await ws.post<Obj>(`${DISCOVERY}/sources/${encodeURIComponent(source.id)}/alerts`, { text: alertText })
+      const a = obj(run.alert), counts = obj(obj(run.data).counts)
+      setOutcome(run.replayed === true ? "This email was already imported." :
+        `Found ${String(a.listings ?? 0)} jobs in ${String(a.links_seen ?? 0)} job links (${String(counts.new ?? 0)} new).${Number(a.unparsed ?? 0) > 0 ? ` ${String(a.unparsed)} links had no readable title.` : ""}`)
+      setAlertText(null)
+      onChanged()
+    } catch (err) {
+      setError(toErr(err))
+    } finally { setBusy(false) }
+  }
 
   async function patch(body: Obj) {
     setBusy(true)
@@ -285,30 +343,53 @@ function SourceCard({ source, onChanged }: { source: Rec; onChanged: () => void 
       <div className="ws-cand-head">
         <p className="ws-h3">{str(d.name)}{str(d.employer) && <span className="ws-min"> · {str(d.employer)}</span>}</p>
         <span className="ws-row">
-          <StatusTag status={network || d.enabled !== true ? "disabled" : "enabled"} label={network ? "connector off" : d.enabled === true ? "enabled" : "disabled"} />
+          <StatusTag status={network || d.enabled !== true ? "disabled" : "enabled"} label={network ? "connector off" : d.enabled === true ? "on" : "off"} />
           <StatusTag status={str(d.last_status) === "succeeded" ? "validated" : str(d.last_status) === "failed" ? "failed" : "unassessed"} label={label(str(d.last_status, "never_run"))} />
         </span>
       </div>
       <p className="ws-meta">
         {CAPABILITY_LABEL[str(d.capability) as Capability] ?? str(d.capability)} · terms review {label(str(d.terms_review))}
-        {str(d.board_id) && <> · board <span className="ws-mono">{str(d.board_id)}</span></>} · last attempt {d.last_attempt_at ? when(str(d.last_attempt_at)) : "never"}
+        {str(d.board_id) && <> · board <span className="ws-mono">{str(d.board_id)}</span></>}
+        {str(d.query) && <> · search “{str(d.query)}” in {str(d.country).toUpperCase()}</>} · last attempt {d.last_attempt_at ? when(str(d.last_attempt_at)) : "never"}
         {str(d.last_error) && <> · last error <span className="ws-mono">{str(d.last_error)}</span></>}
       </p>
       {str(d.notes) && <p className="ws-prose">{str(d.notes)}</p>}
       <RecordMeta record={source} />
       <div className="ws-row">
         {network ? (
-          <span className="ws-hint">Cannot be enabled: connector disabled pending terms and board review.</span>
+          <span className="ws-hint">Cannot be switched on: this connector type has not been reviewed.</span>
+        ) : fetchable && !acknowledged && d.enabled !== true ? (
+          <>
+            <label className="ws-check">
+              <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} />
+              I have read the <a href={TERMS_URL[capability as Capability]} target="_blank" rel="noreferrer">terms</a>
+            </label>
+            <Btn variant="quiet" disabled={busy || !ack} onClick={() => void patch({ enabled: true, acknowledge_terms: true })}>Switch on</Btn>
+          </>
         ) : (
-          <Btn variant="quiet" disabled={busy} onClick={() => void patch({ enabled: d.enabled !== true })}>{d.enabled === true ? "Disable" : "Enable"}</Btn>
+          <Btn variant="quiet" disabled={busy} onClick={() => void patch({ enabled: d.enabled !== true })}>{d.enabled === true ? "Switch off" : "Switch on"}</Btn>
         )}
-        {!network && d.enabled === true && <a className="ws-btn ws-btn--ghost" href={href("opportunities", "discovery", "import")}>Paste listings</a>}
+        {fetchable && d.enabled === true && <Btn disabled={busy} onClick={() => void fetchNow()}>{busy ? "Fetching…" : "Fetch now"}</Btn>}
+        {!isNetwork(capability) && d.enabled === true && <a className="ws-btn ws-btn--ghost" href={href("opportunities", "discovery", "import")}>Paste listings</a>}
+        {!isNetwork(capability) && d.enabled === true && alertText === null && <Btn variant="ghost" onClick={() => setAlertText("")}>Import job-alert email</Btn>}
         <span className="ws-min">{typeof schedule.interval_hours === "number" ? `Reminder every ${schedule.interval_hours} h` : "No reminder"}</span>
         <label className="ws-sr" htmlFor={`int-${source.id}`}>Reminder interval in hours</label>
         <input id={`int-${source.id}`} className="ws-input ws-input--inline" inputMode="numeric" placeholder="hours" value={hoursText} onChange={(e) => setHoursText(e.target.value)} />
         <Btn variant="ghost" disabled={busy || !(Number.isInteger(hours) && hours >= 1 && hours <= 720)} onClick={() => void patch({ schedule: { interval_hours: hours } })}>Set reminder</Btn>
         {typeof schedule.interval_hours === "number" && <Btn variant="ghost" disabled={busy} onClick={() => void patch({ clear_schedule: true })}>Clear reminder</Btn>}
       </div>
+      {alertText !== null && (
+        <div className="ws-section">
+          <Field label="Job-alert email" hint="Paste a Naukri, iimjobs or LinkedIn job-alert email (the text, the HTML, or the whole .eml). Only your pasted email is read; nothing is fetched from those sites.">
+            {(i, dsc) => <textarea id={i} aria-describedby={dsc} className="ws-input ws-textarea" rows={8} value={alertText} onChange={(e) => setAlertText(e.target.value)} />}
+          </Field>
+          <div className="ws-row">
+            <Btn disabled={busy || !alertText.trim()} onClick={() => void importAlert()}>Import jobs from this email</Btn>
+            <Btn variant="ghost" onClick={() => setAlertText(null)}>Cancel</Btn>
+          </div>
+        </div>
+      )}
+      {outcome && <p className="ws-hint" role="status">{outcome}</p>}
       {error && <Notice tone={error.isConflict ? "warn" : "error"} title={error.isConflict ? "Source changed elsewhere — reload and retry" : "Not saved"}>{error.message}</Notice>}
     </li>
   )
