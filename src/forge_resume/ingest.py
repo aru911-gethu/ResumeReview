@@ -66,5 +66,5 @@ def posting_guard(text: str) -> tuple[str, list[str]]:
 def extract_requirements(jd_text: str) -> list[Requirement]:
     cleaned, _flags = posting_guard(jd_text)
     user = f"<job_description>\n{cleaned}\n</job_description>"
-    result = llm.call_json(SYSTEM_PROMPT, user, RequirementList)
+    result = llm.ask(SYSTEM_PROMPT, user, RequirementList, purpose="requirements")
     return result.requirements

@@ -46,7 +46,7 @@ _FACT_KINDS = (
 
 def extract_work(chat_text: str, source: str = "chat") -> list[WorkItem]:
     user = f"<chat>\n{chat_text}\n</chat>"
-    return llm.call_json(SYSTEM_PROMPT, user, WorkItems).items
+    return llm.ask(SYSTEM_PROMPT, user, WorkItems, purpose="work_import").items
 
 
 def ingest_work(g: nx.DiGraph, items: list[WorkItem], source: str) -> dict[str, int]:

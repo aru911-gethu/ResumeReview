@@ -81,7 +81,7 @@ def refine(
     user_id: int | str = "default",
 ) -> Refinement:
     user = _user_message(units, requirements, profile, request, history)
-    answer = llm.call_json(SYSTEM_PROMPT, user, RefineAnswer)
+    answer = llm.ask(SYSTEM_PROMPT, user, RefineAnswer, purpose="refine")
 
     if answer.declined:
         return Refinement(reply=answer.reply, declined=True, edits=[])

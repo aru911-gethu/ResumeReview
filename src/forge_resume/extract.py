@@ -23,4 +23,4 @@ SYSTEM_PROMPT = (
 
 def extract_profile(resume_text: str) -> Profile:
     user = f"<resume>\n{resume_text}\n</resume>"
-    return llm.call_json(SYSTEM_PROMPT, user, Profile)
+    return llm.ask(SYSTEM_PROMPT, user, Profile, purpose="profile_import")

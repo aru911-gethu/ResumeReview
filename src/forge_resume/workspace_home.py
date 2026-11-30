@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 
-from . import workspace_store as store
+from . import workspace_ai, workspace_store as store
 
 KINDS = {"evidence": "evidence", "opportunities": "opportunity", "resumes": "resume", "applications": "application", "sessions": "session", "concepts": "concept", "practice": "practice", "bridge": "bridge"}
 
@@ -80,6 +80,7 @@ def build_router(current_user):
         return {"counts": counts, "pending_evidence_review": approvals, "pending_approvals": approvals, "next_actions": actions,
                 "pending_role_confirmations": unconfirmed, "undecided_sections": undecided,
                 "sections_needing_resolution": resolve,
+                "ai": workspace_ai.ai_state(user.id),  # UC-05: "enabled" or the block code
                 "status": "local_manual_workspace", "provider": "blocked_egress_not_configured",
                 "renderer": capabilities()["renderer"]}
 

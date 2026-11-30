@@ -94,7 +94,7 @@ def tailor(profile: Profile, requirements: list[Requirement], user_id: int | str
             + "\n".join(f"- {t}" for t in evidence)
             + "\n</evidence>"
         )
-    tailored = llm.call_json(SYSTEM_PROMPT, user, TailoredResume)
+    tailored = llm.ask(SYSTEM_PROMPT, user, TailoredResume, purpose="tailor")
 
     valid = {r.n for r in requirements}
 

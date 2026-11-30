@@ -57,7 +57,7 @@ def suggest_versions(
     else:
         parts.append("Give 2-3 more truthful alternative phrasings of this line.")
     user = "\n".join(p for p in parts if p)
-    result = llm.call_json(_FACT_GUARD, user, LineVersions)
+    result = llm.ask(_FACT_GUARD, user, LineVersions, purpose="suggest")
     return [v.strip() for v in result.versions if v.strip()][:3]
 
 

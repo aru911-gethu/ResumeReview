@@ -31,4 +31,4 @@ SYSTEM_PROMPT = (
 def interview_prep(job: jobs.Job, profile: Profile) -> InterviewPrep:
     lines = "\n".join(f"{r.n}. [{r.kind}] {r.text}" for r in job.requirements)
     user = f"<profile>\n{profile.model_dump_json()}\n</profile>\n<requirements>\n{lines}\n</requirements>"
-    return llm.call_json(SYSTEM_PROMPT, user, InterviewPrep)
+    return llm.ask(SYSTEM_PROMPT, user, InterviewPrep, purpose="interview")

@@ -35,7 +35,7 @@ SYSTEM_PROMPT = (
 
 def company_research(company: str, extra_context: str = "") -> CompanyResearch:
     user = f"<company>\n{company}\n</company>\n<context>\n{extra_context}\n</context>"
-    return llm.call_json(SYSTEM_PROMPT, user, CompanyResearch)
+    return llm.ask(SYSTEM_PROMPT, user, CompanyResearch, purpose="research")
 
 
 def init_db() -> None:

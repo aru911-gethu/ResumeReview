@@ -58,7 +58,7 @@ SYSTEM_PROMPT = (
 def score_fit(profile: Profile, requirements: list[Requirement]) -> Answers:
     lines = "\n".join(f"{r.n}. [{r.kind}] {r.text}" for r in requirements)
     user = f"<profile>\n{profile.model_dump_json()}\n</profile>\n<requirements>\n{lines}\n</requirements>"
-    return llm.call_json(SYSTEM_PROMPT, user, Answers)
+    return llm.ask(SYSTEM_PROMPT, user, Answers, purpose="fit")
 
 
 def _covered_weight(kind: str) -> float:

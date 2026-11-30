@@ -79,6 +79,22 @@ async def _workspace_error(request: Request, error: workspace_store.DomainError)
     return JSONResponse(status_code=error.status, content={"detail": error.detail})
 
 
+_EGRESS_MESSAGES = {
+    "blocked_egress_not_configured": "AI is not set up. Turn it on in Settings → AI use, with your own API key or backend.",
+    "blocked_egress_revoked": "AI use was switched off in Settings → AI use. Turn it on again to continue.",
+    "blocked_data_class_not_permitted": "This AI task is not allowed by your AI use settings (task or data type not granted).",
+    "blocked_budget": "Today's AI budget is used up. Raise the daily cap in Settings → AI use, or try again tomorrow.",
+}
+
+
+@app.exception_handler(llm.EgressBlocked)
+async def _egress_blocked(request: Request, error: llm.EgressBlocked):
+    # UC-05: nothing left the machine. A clear 403 with the code instead of a 500.
+    from fastapi.responses import JSONResponse
+    return JSONResponse(status_code=403, content={"detail": error.code,
+                                                  "message": _EGRESS_MESSAGES.get(error.code, "AI call blocked.")})
+
+
 @app.exception_handler(RequestValidationError)
 async def _validation_error(request: Request, error: RequestValidationError):
     # FastAPI's default validation body includes rejected input. Never reflect credentials.
@@ -144,6 +160,7 @@ async def current_user(forge_session: str | None = Cookie(default=None)) -> Asyn
     if backend == "subscription" and user.role != "admin":
         backend = "api"
     llm.set_context(backend, key, model)
+    llm.set_owner(user.id)
     try:
         yield user
     finally:
@@ -265,6 +282,8 @@ def suggest_review_versions(review_id: str, body: SuggestIn, user: auth.User = D
         versions = reviews.suggest_versions(doc, body.index, body.mode, body.answer)
     except ValueError as err:
         raise HTTPException(400, str(err))
+    except llm.EgressBlocked:
+        raise  # 403 with its code (UC-05 handler)
     except RuntimeError:
         raise HTTPException(400, "No model configured — set your API key or backend in Settings.")
     return {"versions": versions}
