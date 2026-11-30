@@ -17,20 +17,39 @@ ai-job-search. Runs as a Docker app you can point your own domain at.
 
 ## Requirements
 
-Python 3.12 and [uv](https://docs.astral.sh/uv/). Docker (optional, for the container/deploy).
+Python 3.12 and [uv](https://docs.astral.sh/uv/). Node.js and npm are also required to build the React UI.
+Docker is optional for the container/deploy.
 
 ## Quick start
 
 ```bash
 uv sync                      # create the venv, install deps
-uv run forge serve --reload  # web app at http://127.0.0.1:8000/health
+uv run forge serve --reload  # web app at http://127.0.0.1:8000/
 uv run pytest                # run the tests
 ```
 
-Or in Docker:
+### Build the React UI locally
+
+From the repository root, install the frontend dependencies and build the UI:
 
 ```bash
-docker compose up --build    # http://127.0.0.1:8000/health
+cd frontend
+npm ci
+npm run build
+cd ..
+uv run forge serve --reload
+```
+
+Open http://127.0.0.1:8000/ for the app (`/health` is the health check).
+The build writes to `src/forge_resume/web_dist/`, which is generated and gitignored.
+Rebuild after frontend changes and restart the Python server to load the updated assets.
+If `web_dist/index.html` is absent when the server starts, it serves the legacy UI from
+`src/forge_resume/web/` instead. The Dockerfile does not run the frontend build.
+
+### Docker
+
+```bash
+docker compose up --build    # http://127.0.0.1:8000/
 ```
 
 ## Commands
