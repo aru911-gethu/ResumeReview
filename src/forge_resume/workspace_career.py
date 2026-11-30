@@ -525,7 +525,8 @@ def _checked_sections(owner: int, existing: list[dict], proposed: list[SectionPa
             if key in original:
                 section[key] = original[key]
         if "needs_resolution" in original:
-            section["needs_resolution"] = False  # the user has now made an explicit decision
+            # A sent decision resolves it; a restore to an undecided revision (decision None) keeps it open.
+            section["needs_resolution"] = False if patch.decision is not None else original["needs_resolution"]
         sections.append(section)
     return sections
 

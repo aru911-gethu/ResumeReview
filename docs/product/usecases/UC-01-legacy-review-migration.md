@@ -82,9 +82,10 @@ Vercel format `{"st": {idx: {...}}}`: `{"c": True}` alone → `rec` text, resolu
 `c` False or absent with no other keys → original, `inferred_from_legacy_flag`; any of `alt`, `v`, `n` present →
 `needs_resolution` (ambiguous variant semantics). A non-dict entry → `corrupt_choice`.
 
-No decisions (`None`) → original, resolution `no_legacy_decision`. Unrecognised decisions shape → issue
+No decisions (`None`), or no entry for an item → original, resolution `no_legacy_decision`, `choice.text` `None`. Unrecognised decisions shape → issue
 `corrupt_decisions` (item_index `None`) and every anchored section `needs_resolution`.
 
 ## Resume Studio must keep the new data
 `workspace_career._checked_sections` (PATCH) must carry `alternatives` and `legacy` forward unchanged, and set
-`needs_resolution` to False once the user sends a decision. Records without these keys keep working.
+`needs_resolution` to False once the user sends a decision. A history restore to an undecided revision (decision
+`None`) keeps `needs_resolution` as it was. Records without these keys keep exactly their six keys.

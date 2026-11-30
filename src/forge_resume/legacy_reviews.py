@@ -188,8 +188,8 @@ def _vercel_choice(item: dict, index: int, raw, original: str, issues: list[dict
 
 def _choices(decisions, anchored: dict[int, tuple[dict, str]], issues: list[dict]) -> dict[int, dict]:
     """Map anchored item index -> choice record. `anchored` maps index -> (item, original_text)."""
-    none = {index: {"raw": None, "resolution": "no_legacy_decision", "text": original}
-            for index, (_item, original) in anchored.items()}
+    # No legacy choice means no chosen text; the section still shows its original line.
+    none = {index: {"raw": None, "resolution": "no_legacy_decision", "text": None} for index in anchored}
     if decisions is None:
         return none
     if isinstance(decisions, dict) and isinstance(decisions.get("choices"), dict):

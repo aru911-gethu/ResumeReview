@@ -191,7 +191,7 @@ def test_vercel_flags_only_resolve_when_unambiguous():
 def test_no_decisions_and_unrecognised_decisions():
     by_id = sections_by_id(plan(make_doc(None))["resume"])
     assert by_id["rv-0"]["selected_text"] == by_id["rv-0"]["original_text"]
-    assert by_id["rv-0"]["legacy"]["choice"]["resolution"] == "no_legacy_decision"
+    assert by_id["rv-0"]["legacy"]["choice"] == {"raw": None, "resolution": "no_legacy_decision", "text": None}
     assert by_id["rv-0"]["needs_resolution"] is False
     result = plan(make_doc(["not", "a", "dict"]))
     assert ("corrupt_decisions", None) in issue_set(result["issues"])
@@ -204,6 +204,7 @@ def test_no_decisions_and_unrecognised_decisions():
 def test_opportunity_and_resume_records_are_unconfirmed_and_unreviewed():
     result = plan(make_doc(), name="acme.json")
     opp, resume = result["opportunity"], result["resume"]
+    assert opp["title"] == "Senior PM" and opp["company"] == "Acme"   # added after the UC-01 experiment
     assert opp["status"] == "unconfirmed" and opp["confirmation"] is None and opp["requirements"] == []
     assert opp["lens"] == "technical-product-manager"
     assert opp["jd"]["text"] == make_doc()["job"]["jd"]
