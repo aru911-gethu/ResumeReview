@@ -248,6 +248,24 @@ function OpportunityDetail({ id, onChanged }: { id: string; onChanged: () => voi
       <h2 id="op-title" className="ws-h2">{str(d.title, "Untitled role")}</h2>
       <p className="ws-sub">{str(d.company)}{str(d.url) && <> · <span className="ws-mono">{str(d.url)}</span> (not fetched)</>}</p>
       <RecordMeta record={r} />
+      {(() => {
+        // UC-01/UC-04: roles brought over from an earlier review or the proofcv tracker.
+        const legacy = d.legacy && typeof d.legacy === "object" ? obj(d.legacy) : null
+        if (!legacy) return null
+        const history = arr(legacy.history).map(obj)
+        return (
+          <Notice tone="info" title={history.length ? "From your earlier tracker" : "Brought over from your earlier review"}>
+            {history.length > 0 && (
+              <ol className="ws-plain">
+                {history.map((h, k) => <li key={k}>{when(str(h.ts))}: {str(h.status).replace(/_/g, " ")}{str(h.source) && <span className="ws-meta"> · {str(h.source)}</span>}</li>)}
+              </ol>
+            )}
+            {str(legacy.applied_at) && <p>Marked applied on {str(legacy.applied_at)} in the earlier tracker. No application record exists here yet because no released résumé is linked.</p>}
+            {!str(obj(d.jd).text).trim() && <p>No job description was saved. Paste it before confirming the requirements.</p>}
+            {!str(d.lens) && <p>No role lens could be read from the title; choose one when you confirm.</p>}
+          </Notice>
+        )
+      })()}
       {Object.keys(discoveryOrigin).length > 0 && <section className="ws-section" aria-labelledby="op-listing-snapshot">
         <h3 id="op-listing-snapshot" className="ws-h3">Saved Discovery listing snapshot</h3>
         <p className="ws-hint">These are the structured fields saved when you created this role from a pasted listing. They are not a live employer check; confirm current details before a new package.</p>

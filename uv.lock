@@ -264,6 +264,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "networkx" },
     { name = "pydantic-settings" },
+    { name = "pyyaml" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
@@ -280,6 +281,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
     { name = "networkx", specifier = ">=3.2" },
     { name = "pydantic-settings", specifier = ">=2.4" },
+    { name = "pyyaml", specifier = ">=6" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
 ]
 

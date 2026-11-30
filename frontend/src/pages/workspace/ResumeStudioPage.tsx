@@ -187,6 +187,7 @@ interface NewSection {
 function NewResume({ opportunityId }: { opportunityId?: string }) {
   const opps = useResource<Rec[]>("/opportunities")
   const evidence = useResource<Rec[]>("/evidence")
+  const masters = useResource<Rec[]>("/masters")
   const [opp, setOpp] = useState(opportunityId ?? "")
   const [title, setTitle] = useState("Resume")
   const [sections, setSections] = useState<NewSection[]>([{ heading: "", original_text: "", fact_ids: [] }])
@@ -199,6 +200,15 @@ function NewResume({ opportunityId }: { opportunityId?: string }) {
   const approved = (evidence.data ?? []).filter((e) => recordStatus(e.data) === "approved")
   const set = (i: number, patch: Partial<NewSection>) => setSections(sections.map((s, j) => (j === i ? { ...s, ...patch } : s)))
   const valid = opp && title.trim() && sections.length > 0 && sections.every((s) => s.original_text.trim())
+
+  // UC-04: pre-fill from a master résumé brought over from proofcv; the text stays exactly as stored.
+  const startFromMaster = (id: string) => {
+    const m = (masters.data ?? []).find((x) => x.id === id)
+    if (!m) return
+    if (dirty && !window.confirm("Replace the sections you've entered with this master résumé?")) return
+    const parsed = arr(m.data.sections).map(obj).map((s) => ({ heading: str(s.heading), original_text: str(s.original_text), fact_ids: [] as string[] }))
+    if (parsed.length > 0) setSections(parsed)
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
@@ -235,6 +245,18 @@ function NewResume({ opportunityId }: { opportunityId?: string }) {
             </select>
           )}
         </Field>
+        {(masters.data ?? []).length > 0 && (
+          <Field label="Start from a master résumé" hint="Fills the sections below with that master's text, unchanged. You can still edit, add or remove sections.">
+            {(i, d) => (
+              <select id={i} aria-describedby={d} className="ws-input" defaultValue="" onChange={(e) => { startFromMaster(e.target.value); e.target.value = "" }}>
+                <option value="">Choose a master…</option>
+                {(masters.data ?? []).map((m) => (
+                  <option key={m.id} value={m.id}>{str(m.data.name)} ({arr(m.data.sections).length} sections)</option>
+                ))}
+              </select>
+            )}
+          </Field>
+        )}
         <Field label="Document title" required hint={TITLE_HINT}>{(i, d) => <input id={i} aria-describedby={d} className="ws-input" list="ws-titles" value={title} onChange={(e) => setTitle(e.target.value)} required />}</Field>
         <datalist id="ws-titles">{STANDARD_TITLES.map((t) => <option key={t} value={t} />)}</datalist>
         <HeadingOptions id="ws-headings" />

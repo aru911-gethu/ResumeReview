@@ -8,10 +8,10 @@ proofcv and the Vercel app (yours). This audit checks each planned item against 
 ## A. Your own data never brought into the workspace
 | Source | What exists | State |
 |---|---|---|
-| proofcv `work_repo/cards` | 16 work cards | **Not migrated**: your richest evidence (mechanism, outcome, metrics) |
-| proofcv `work_repo/bullets.jsonl` | 85-line bullet bank | **Not migrated** |
-| proofcv `data/state/tracker.jsonl` | 21 application entries | **Not migrated** to Applications (AP) |
-| proofcv `assets/resume_master/` | base + 3 role masters (Product, Program, Solution Architect) | **Not used**: Resume Studio drafts start from pasted text |
+| proofcv `work_repo/cards` | 16 work cards | **Done (UC-04)**: 16 staged private facts, public parts only; all 16 `## Private` sections stayed in proofcv |
+| proofcv `work_repo/bullets.jsonl` | 85-line bullet bank | **Done (UC-04)**: 85 staged facts (proofcv "approved" kept as a note) |
+| proofcv `data/state/tracker.jsonl` | 21 log rows = 6 real jobs + Acme test rows | **Done (UC-04)**: 6 unconfirmed roles with status history; Acme excluded; salary not copied |
+| proofcv `assets/resume_master/` | base + 3 role masters (Product, Program, Solution Architect) | **Done (UC-04)**: 4 master résumés; "Start from a master résumé" in Resume Studio |
 | forge profile, 3 reviews | — | Done (UC-01, UC-02) |
 
 ## B. Planned features from the repos, not built anywhere

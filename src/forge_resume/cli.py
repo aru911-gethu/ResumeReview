@@ -35,9 +35,23 @@ def main() -> None:
     migrate_profile.add_argument("--owner", type=int, required=True, help="Workspace owner id that receives the records.")
     migrate_profile.add_argument("--dry-run", action="store_true", help="Report what would happen; write nothing.")
 
+    migrate_proofcv = sub.add_parser("migrate-proofcv",
+                                     help="Bring proofcv cards, bullets, tracker and master résumés into the workspace (UC-04).")
+    migrate_proofcv.add_argument("--path", required=True, help="proofcv checkout folder.")
+    migrate_proofcv.add_argument("--owner", type=int, required=True, help="Workspace owner id that receives the records.")
+    migrate_proofcv.add_argument("--exclude-company", action="append", default=[], help="Tracker company to leave out (repeatable).")
+    migrate_proofcv.add_argument("--dry-run", action="store_true", help="Report what would happen; write nothing.")
+
     args = parser.parse_args()
 
-    if args.command == "migrate-profile":
+    if args.command == "migrate-proofcv":
+        import json
+
+        from . import legacy_proofcv
+        report = legacy_proofcv.migrate_proofcv(args.owner, args.path, dry_run=args.dry_run,
+                                                exclude_companies=args.exclude_company)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    elif args.command == "migrate-profile":
         import json
 
         from . import legacy_profile

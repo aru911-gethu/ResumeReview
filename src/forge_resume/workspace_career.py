@@ -1011,6 +1011,12 @@ def build_router(current_user) -> APIRouter:
     def list_resumes(user=Depends(current_user)) -> list[dict]:
         return [_resume_view(user.id, r) for r in store.list_records(user.id, RESUME)]
 
+    @router.get("/masters")
+    @_domain_errors
+    def list_masters(user=Depends(current_user)) -> list[dict]:
+        """Master résumés brought over from proofcv (UC-04); a new draft can start from one."""
+        return store.list_records(user.id, "master_resume")
+
     @router.post("/resumes", status_code=201)
     @_domain_errors
     def create_resume(body: ResumeIn, response: Response, user=Depends(current_user)) -> dict:
