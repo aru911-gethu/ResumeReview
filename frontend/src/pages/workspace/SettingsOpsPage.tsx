@@ -3,7 +3,7 @@ import { useResource } from "@/hooks/useResource"
 import { legacyHref } from "@/hooks/useHashRoute"
 import { arr, obj, str, when, ws, WsError, type WsRecord } from "@/lib/workspace"
 import { egressFrom, featuresFrom, lensesFrom, rendererFrom } from "@/lib/capabilities"
-import { Btn, Empty, ErrorNotice, Loading, Notice, PageHeader, StatusTag } from "@/components/workspace/ui"
+import { Btn, Empty, ErrorNotice, Field, Loading, Notice, PageHeader, StatusTag } from "@/components/workspace/ui"
 
 type Rec = WsRecord<Record<string, unknown>>
 
@@ -23,6 +23,129 @@ function Tree({ value, path = "" }: { value: unknown; path?: string }) {
         </div>
       ))}
     </dl>
+  )
+}
+
+// UC-05: owner consent for AI. Plain-language labels for the server's purpose and data-class ids.
+const PURPOSE_LABEL: Record<string, string> = {
+  requirements: "Pull requirements out of a pasted job description",
+  fit: "Score how well your evidence fits a role",
+  tailor: "Draft tailored résumé wording",
+  refine: "Refine résumé wording by chat",
+  suggest: "Suggest more versions of a résumé line",
+  profile_import: "Read a pasted résumé into your profile",
+  work_import: "Read a pasted chat into work facts",
+  research: "Write a company brief (model knowledge, not live news)",
+  interview: "Prepare interview stories and questions",
+}
+const CLASS_LABEL: Record<string, string> = {
+  jd_public: "Job descriptions (public)",
+  career_private: "Your career facts and résumé text (private)",
+  career_public_wording: "Approved public wording",
+  course_private: "Course and learning material",
+  answers: "Your practice answers",
+}
+const BLOCK_TEXT: Record<string, string> = {
+  enabled: "AI is on within the limits below.",
+  blocked_egress_not_configured: "AI is off: no grant yet, or no API key / backend configured.",
+  blocked_egress_revoked: "AI is switched off (revoked).",
+}
+
+interface Draft { enabled: boolean; purposes: string[]; data_classes: string[]; daily_request_cap: number; daily_token_cap: number }
+
+function AiUse() {
+  const ai = useResource<Record<string, unknown>>("/ai")
+  const summary = useResource<Record<string, unknown>>("/summary")
+  const [draft, setDraft] = useState<Draft | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<WsError | null>(null)
+  const [saved, setSaved] = useState(false)
+  if (ai.loading && !ai.data) return <Loading what="AI use settings" />
+  if (ai.error && !ai.data) return <ErrorNotice error={ai.error} what="AI use settings" onRetry={() => void ai.reload()} />
+  if (!ai.data) return null
+  const d = ai.data
+  const grant = d.grant ? (d.grant as Rec) : null
+  const g = grant ? obj(grant.data) : {}
+  const purposes = obj(d.purposes)
+  const classes = arr(d.data_classes).map(String)
+  const usage = obj(d.usage_today)
+  const provider = obj(d.provider)
+  const state = str(obj(summary.data).ai) || (grant ? "" : "blocked_egress_not_configured")
+  const current: Draft = draft ?? {
+    enabled: g.enabled === true,
+    purposes: arr(g.purposes).map(String),
+    data_classes: arr(g.data_classes).map(String),
+    daily_request_cap: typeof g.daily_request_cap === "number" ? g.daily_request_cap : 50,
+    daily_token_cap: typeof g.daily_token_cap === "number" ? g.daily_token_cap : 200_000,
+  }
+  const edit = (patch: Partial<Draft>) => { setSaved(false); setDraft({ ...current, ...patch }) }
+  const toggle = (list: string[], value: string, on: boolean) => (on ? [...new Set([...list, value])] : list.filter((x) => x !== value))
+  const missing = (p: string) => arr(purposes[p]).map(String).filter((c) => !current.data_classes.includes(c))
+
+  async function save(enabled: boolean) {
+    setBusy(true); setError(null)
+    try {
+      await ws.put<Rec>("/ai", { ...current, enabled }, grant ? grant.revision : (undefined as unknown as number))
+      setDraft(null); setSaved(true)
+      await Promise.all([ai.reload(), summary.reload()])
+    } catch (err) {
+      setError(err instanceof WsError ? err : new WsError(String(err), 0, null))
+    } finally { setBusy(false) }
+  }
+  async function revoke() {
+    if (!grant || !window.confirm("Switch AI off now? Calls already running finish; new ones are blocked.")) return
+    setBusy(true); setError(null)
+    try {
+      await ws.post<Rec>("/ai/revoke", {}, grant.revision)
+      setDraft(null); await Promise.all([ai.reload(), summary.reload()])
+    } catch (err) {
+      setError(err instanceof WsError ? err : new WsError(String(err), 0, null))
+    } finally { setBusy(false) }
+  }
+
+  return (
+    <section className="ws-section" aria-labelledby="st-ai">
+      <h2 id="st-ai" className="ws-h2">AI use</h2>
+      <ul className="ws-health">
+        <li><StatusTag status={state === "enabled" ? "enabled" : "disabled"} label={state === "enabled" ? "on" : "off"} /> {BLOCK_TEXT[state] ?? state.replace(/_/g, " ")}</li>
+        <li><StatusTag status={provider.configured === true ? "enabled" : "disabled"} label={provider.configured === true ? "configured" : "not configured"} /> Provider: {str(provider.backend) === "subscription" ? "Claude subscription (admin)" : "your Anthropic API key"}</li>
+        <li>Used today: {String(usage.requests ?? 0)} of {current.daily_request_cap} calls · {Number(usage.tokens ?? 0).toLocaleString()} of {current.daily_token_cap.toLocaleString()} tokens</li>
+      </ul>
+      <p className="ws-hint">Nothing is sent unless the task and every kind of data it needs are ticked here. Each call is logged without its text. Revoking takes effect on the next call.</p>
+      <fieldset className="ws-fieldset">
+        <legend className="ws-label">Tasks AI may do</legend>
+        {Object.keys(purposes).map((p) => {
+          const need = missing(p)
+          const on = current.purposes.includes(p)
+          return (
+            <label key={p} className="ws-check">
+              <input type="checkbox" checked={on} onChange={(e) => edit({ purposes: toggle(current.purposes, p, e.target.checked) })} />
+              {PURPOSE_LABEL[p] ?? p}
+              {on && need.length > 0 && <span className="ws-min"> · also needs: {need.map((c) => CLASS_LABEL[c] ?? c).join(", ")}</span>}
+            </label>
+          )
+        })}
+      </fieldset>
+      <fieldset className="ws-fieldset">
+        <legend className="ws-label">Data AI may receive</legend>
+        {classes.map((c) => (
+          <label key={c} className="ws-check">
+            <input type="checkbox" checked={current.data_classes.includes(c)} onChange={(e) => edit({ data_classes: toggle(current.data_classes, c, e.target.checked) })} />
+            {CLASS_LABEL[c] ?? c}
+          </label>
+        ))}
+      </fieldset>
+      <div className="ws-row">
+        <Field label="Calls per day" hint="1 to 1,000">{(i, dsc) => <input id={i} aria-describedby={dsc} type="number" min={1} max={1000} className="ws-input" value={current.daily_request_cap} onChange={(e) => edit({ daily_request_cap: Number(e.target.value) })} />}</Field>
+        <Field label="Tokens per day" hint="1,000 to 2,000,000; each call reserves its full size first">{(i, dsc) => <input id={i} aria-describedby={dsc} type="number" min={1000} max={2000000} step={1000} className="ws-input" value={current.daily_token_cap} onChange={(e) => edit({ daily_token_cap: Number(e.target.value) })} />}</Field>
+      </div>
+      {error && <Notice tone="error" title="Not saved — your choices are still here">{error.message}</Notice>}
+      {saved && <p className="ws-hint" role="status">Saved.</p>}
+      <div className="ws-row">
+        <Btn disabled={busy || current.purposes.length === 0} onClick={() => void save(true)}>{state === "enabled" ? "Save" : "Turn AI on with these limits"}</Btn>
+        {grant && g.enabled === true && <Btn variant="danger" disabled={busy} onClick={() => void revoke()}>Switch AI off</Btn>}
+      </div>
+    </section>
   )
 }
 
@@ -53,8 +176,10 @@ export function SettingsOpsPage({ id }: { id?: string }) {
             <li><StatusTag status={renderer.available ? "validated" : "unavailable"} label={renderer.available ? "reachable" : "unavailable"} /> PDF renderer — {renderer.reason}</li>
           </ul>
         )}
-        <p className="ws-hint">Enabling egress or a provider is not available from the UI; it needs an explicit, reviewed server configuration.</p>
+        <p className="ws-hint">The provider (your API key or the admin subscription) is set in <a href={legacyHref("settings")}>model settings</a>. What AI may do is set below.</p>
       </section>
+
+      <AiUse />
 
       {caps.data && (
         <section className="ws-section" aria-labelledby="st-lens">
