@@ -23,9 +23,21 @@ def main() -> None:
     serve.add_argument("--port", type=int, default=settings.port)
     serve.add_argument("--reload", action="store_true", help="Auto-reload on code changes (dev).")
 
+    migrate = sub.add_parser("migrate-reviews",
+                             help="Migrate one legacy user's review files into Resume Studio drafts (UC-01).")
+    migrate.add_argument("--legacy-user", type=int, required=True, help="Legacy user id (folder data/reviews/<id>).")
+    migrate.add_argument("--owner", type=int, required=True, help="Workspace owner id that receives the records.")
+    migrate.add_argument("--dry-run", action="store_true", help="Report what would happen; write nothing.")
+
     args = parser.parse_args()
 
-    if args.command == "bootstrap":
+    if args.command == "migrate-reviews":
+        import json
+
+        from . import legacy_reviews
+        report = legacy_reviews.migrate_reviews(args.owner, args.legacy_user, dry_run=args.dry_run)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    elif args.command == "bootstrap":
         from . import auth
         if auth.count_users():
             parser.error("owner already exists; no second bootstrap allowed")

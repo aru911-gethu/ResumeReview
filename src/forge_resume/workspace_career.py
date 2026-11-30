@@ -515,11 +515,18 @@ def _checked_sections(owner: int, existing: list[dict], proposed: list[SectionPa
             raise store.DomainError(422, f"section {patch.id} original_text is immutable")
         if patch.decision in UNCHANGED_DECISIONS and patch.selected_text != original["original_text"]:
             raise store.DomainError(422, f"section {patch.id} {patch.decision} must select the original text")
-        sections.append({"id": patch.id, "heading": patch.heading,
-                         "original_text": original["original_text"],
-                         "selected_text": patch.selected_text,
-                         "fact_ids": _check_fact_ids(owner, patch.fact_ids),
-                         "decision": patch.decision})
+        section = {"id": patch.id, "heading": patch.heading,
+                   "original_text": original["original_text"],
+                   "selected_text": patch.selected_text,
+                   "fact_ids": _check_fact_ids(owner, patch.fact_ids),
+                   "decision": patch.decision}
+        # Migrated drafts (UC-01) carry stored alternatives and legacy provenance; a PATCH keeps them.
+        for key in ("alternatives", "legacy"):
+            if key in original:
+                section[key] = original[key]
+        if "needs_resolution" in original:
+            section["needs_resolution"] = False  # the user has now made an explicit decision
+        sections.append(section)
     return sections
 
 
