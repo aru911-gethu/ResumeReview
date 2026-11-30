@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { apiGet, apiPost, downloadFinalize } from "@/lib/api"
+import { apiGet, apiPost } from "@/lib/api"
 import type { Job, Unit, RefineResult } from "@/lib/types"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
@@ -109,13 +109,12 @@ export function JobPage({ id }: { id: number }) {
         >
           {busy === "tailor" ? "Tailoring…" : "Tailor"}
         </Button>
-        <Button
-          variant="outline"
-          disabled={busy !== null || !units.length}
-          onClick={() => void run("finalize", () => downloadFinalize(id))}
-        >
-          Finalize .docx
+        <Button variant="outline" disabled aria-describedby="legacy-finalize-note" title="Legacy finalize is disabled">
+          Finalize .docx (disabled)
         </Button>
+        <span id="legacy-finalize-note" className="self-center text-xs text-muted-foreground">
+          Legacy finalize is not the release path. Release validated PDFs from Resume Studio.
+        </span>
         <Button
           variant="outline"
           disabled={busy !== null}

@@ -1,0 +1,582 @@
+import { useEffect, useMemo, useRef, useState } from "react"
+import { useResource } from "@/hooks/useResource"
+import { useUnsaved } from "@/hooks/useUnsaved"
+import { href, navigate } from "@/hooks/useHashRoute"
+import { arr, obj, str, when, ws, WS, WsError, type WsRecord } from "@/lib/workspace"
+import { sliceLines } from "@/lib/source"
+import { NOTE_TYPES, noteTypeLabel, noteBody, type NoteType, type NoteCitation } from "@/lib/learning-notes"
+import { egressFrom } from "@/lib/capabilities"
+import { SourceView, type SpanRef } from "@/components/workspace/SourceView"
+import { Btn, Drawer, Empty, ErrorNotice, Field, Loading, Notice, PageHeader, RecordMeta, Segmented, StatusTag } from "@/components/workspace/ui"
+
+type Rec = WsRecord<Record<string, unknown>>
+
+export interface SessionSource {
+  role: "transcript" | "code"
+  text: string
+  sha256?: string
+  line_count?: number
+  source_id?: string
+  revoked: boolean
+}
+
+export function sessionSources(rec: unknown): { transcript?: SessionSource; code?: SessionSource } {
+  const out: { transcript?: SessionSource; code?: SessionSource } = {}
+  for (const raw of arr(obj(obj(rec).derived).sources)) {
+    const src = obj(raw)
+    const role = str(src.role)
+    if (role === "transcript" || role === "code") {
+      out[role] = {
+        role,
+        text: str(src.text),
+        sha256: str(src.sha256) || undefined,
+        line_count: typeof src.line_count === "number" ? src.line_count : undefined,
+        source_id: str(src.source_id) || undefined,
+        revoked: src.revoked === true,
+      }
+    }
+  }
+  return out
+}
+
+export function conceptSpan(data: Record<string, unknown>): { source: "transcript" | "code"; start: number; end: number } | null {
+  const span = obj(data.span)
+  const lines = arr<number>(span.lines)
+  if (lines.length !== 2) return null
+  return { source: str(span.source) === "code" ? "code" : "transcript", start: Number(lines[0]), end: Number(lines[1]) }
+}
+
+export function LearningStudioPage({ id }: { id?: string }) {
+  const list = useResource<Rec[]>("/sessions")
+  const [creating, setCreating] = useState(false)
+  return (
+    <>
+      <PageHeader
+        eyebrow="Learning Studio"
+        title="Sessions, sources and concepts"
+        lede="Transcripts and code are kept as immutable versions and never executed. A concept here records exposure to a cited span — not mastery."
+        actions={!creating && <Btn onClick={() => setCreating(true)}>Add session</Btn>}
+      />
+      {creating && <SessionForm onCancel={() => setCreating(false)} onCreated={(r) => { setCreating(false); void list.reload(); navigate(href("learning", r.id)) }} />}
+      <div className="ws-split">
+        <section className="ws-split-list" aria-labelledby="ls-list">
+          <h2 id="ls-list" className="ws-h3">Sessions</h2>
+          {list.loading && !list.data && <Loading what="sessions" />}
+          {list.error && <ErrorNotice error={list.error} what="sessions" onRetry={() => void list.reload()} />}
+          {list.data?.length === 0 && <Empty title="No sessions">Paste a course transcript and, optionally, the code it discusses.</Empty>}
+          <ul className="ws-index">
+            {list.data?.map((r) => (
+              <li key={r.id}>
+                <a href={href("learning", r.id)} className="ws-index-item" aria-current={r.id === id ? "true" : undefined}>
+                  <span className="ws-index-title">{str(r.data.title, "Untitled session")}</span>
+                  <span className="ws-index-meta">{str(r.data.source_label)} · {str(r.data.publication, "private")}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
+        <div className="ws-split-detail">{id ? <SessionDetail key={id} id={id} /> : <ConceptIndex />}</div>
+      </div>
+    </>
+  )
+}
+
+function SessionForm({ onCancel, onCreated }: { onCancel: () => void; onCreated: (r: Rec) => void }) {
+  const [f, setF] = useState({ title: "", text: "", code: "", code_version: "", source_label: "", publication: "private" as "private" | "public" })
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<WsError | null>(null)
+  const dirty = !!(f.title || f.text || f.code || f.code_version || f.source_label)
+  useUnsaved(dirty)
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    setBusy(true)
+    setError(null)
+    const body: Record<string, unknown> = { title: f.title.trim(), text: f.text, publication: f.publication }
+    if (f.code) body.code = f.code
+    if (f.code && f.code_version.trim()) body.code_version = f.code_version.trim()
+    if (f.source_label.trim()) body.source_label = f.source_label.trim()
+    try {
+      onCreated(await ws.post<Rec>("/sessions", body))
+    } catch (err) {
+      setError(err instanceof WsError ? err : new WsError(String(err), 0, null))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form className="ws-form ws-section" onSubmit={submit}>
+      <h2 className="ws-h2">New learning session</h2>
+      <div className="ws-grid-2">
+        <Field label="Title" required>{(i) => <input id={i} className="ws-input" value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} required />}</Field>
+        <Field label="Source label" hint="Course and lesson name, as you know it.">{(i, d) => <input id={i} aria-describedby={d} className="ws-input" value={f.source_label} onChange={(e) => setF({ ...f, source_label: e.target.value })} />}</Field>
+      </div>
+      <Field label="Transcript or notes" required>{(i) => <textarea id={i} className="ws-input ws-textarea" rows={10} value={f.text} onChange={(e) => setF({ ...f, text: e.target.value })} required />}</Field>
+      <Field label="Code (optional)" hint="Stored as text for reading. It is never run.">{(i, d) => <textarea id={i} aria-describedby={d} className="ws-input ws-textarea ws-mono" rows={8} value={f.code} onChange={(e) => setF({ ...f, code: e.target.value })} spellCheck={false} />}</Field>
+      <Field label="Code version or commit" hint="Optional; leave blank if unknown. Recorded as supplied, not verified. This does not select or read a local repository.">{(i, d) => <input id={i} aria-describedby={d} className="ws-input" value={f.code_version} onChange={(e) => setF({ ...f, code_version: e.target.value })} disabled={!f.code} maxLength={200} />}</Field>
+      <Notice tone="info" title="Intake before walkthrough">One pasted transcript or notes source{f.code ? " and one code text source" : ""}. No files, archives or URLs are read, and no code runs. Missing references remain unresolved; private content stays local. Review the saved source and unknowns before recording concepts.</Notice>
+      <fieldset className="ws-fieldset">
+        <legend className="ws-label">Publication</legend>
+        <Segmented label="Publication" value={f.publication} onChange={(v) => setF({ ...f, publication: v })} options={[{ value: "private", label: "Private" }, { value: "public", label: "Public (exportable)" }]} />
+      </fieldset>
+      {error && <Notice tone="error" title="Not saved — your text is still here">{error.message}</Notice>}
+      <div className="ws-row">
+        <Btn type="submit" disabled={busy || !f.title.trim() || !f.text.trim()}>{busy ? "Saving…" : "Save session"}</Btn>
+        <Btn variant="ghost" onClick={() => (!dirty || window.confirm("Discard this session?")) && onCancel()}>Cancel</Btn>
+      </div>
+    </form>
+  )
+}
+
+function SessionDetail({ id }: { id: string }) {
+  const rec = useResource<Rec & { derived?: unknown }>(`/sessions/${encodeURIComponent(id)}`)
+  const concepts = useResource<Rec[]>(`/concepts?session_id=${encodeURIComponent(id)}`)
+  const caps = useResource<Record<string, unknown>>("/capabilities")
+  const [tab, setTab] = useState<"transcript" | "code">("transcript")
+  const [selection, setSelection] = useState<(NoteCitation & { range: SpanRef }) | null>(null)
+  const [concept, setConcept] = useState({ name: "", skill_id: "" })
+  const [note, setNote] = useState("")
+  const [noteType, setNoteType] = useState<NoteType>("note")
+  const [noteTitle, setNoteTitle] = useState("")
+  const [notePublication, setNotePublication] = useState<"private" | "public">("private")
+  const [noteCitation, setNoteCitation] = useState<NoteCitation | null>(null)
+  const [version, setVersion] = useState<{ text: string; code: string; code_version: string } | null>(null)
+  const [error, setError] = useState<WsError | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [exported, setExported] = useState<{ revision: number; text: string } | null>(null)
+  const [previewCleared, setPreviewCleared] = useState(false)
+  const exportRequest = useRef(0)
+  const exportPreview = useRef<HTMLPreElement>(null)
+  const previewStatus = useRef<HTMLParagraphElement>(null)
+  const restorePreviewFocus = useRef(false)
+  // A visible export is a snapshot, not a durable permission grant. Another tab may
+  // revoke the source or make the session private while this view is out of focus.
+  useEffect(() => {
+    const refreshOnReturn = () => {
+      if (document.activeElement === exportPreview.current) restorePreviewFocus.current = true
+      exportRequest.current += 1
+      setExported(null)
+      setPreviewCleared(true)
+      if (!document.hidden) {
+        void rec.reload()
+        if (restorePreviewFocus.current) {
+          previewStatus.current?.focus()
+          restorePreviewFocus.current = false
+        }
+      }
+    }
+    document.addEventListener("visibilitychange", refreshOnReturn)
+    window.addEventListener("focus", refreshOnReturn)
+    return () => {
+      document.removeEventListener("visibilitychange", refreshOnReturn)
+      window.removeEventListener("focus", refreshOnReturn)
+      exportRequest.current += 1
+    }
+  }, [rec.reload])
+  const [drawer, setDrawer] = useState<{ start: number; end: number; source: "transcript" | "code" } | null>(null)
+  useUnsaved(!!note || !!noteTitle || !!noteCitation || notePublication === "public" || !!concept.name || version !== null)
+
+  const mine = useMemo(() => concepts.data ?? [], [concepts.data])
+
+  if (rec.loading && !rec.data) return <Loading what="the session" />
+  if (rec.error && !rec.data) return <ErrorNotice error={rec.error} what="this session" onRetry={() => void rec.reload()} />
+  if (!rec.data) return null
+  const r = rec.data
+  const d = r.data
+  const derived = obj(r.derived)
+  const analysis = obj(derived.analysis)
+  const sources = sessionSources(r)
+  const active = sources[tab]
+  const activeText = active?.text ?? ""
+  const selectionIsCurrent = !!selection && selection.source === tab && selection.source_id === active?.source_id &&
+    selection.sha256 === active?.sha256 && selection.session_version === Number(d.current_version) && !active?.revoked
+  const span = selectionIsCurrent ? selection.range : null
+  const quote = selectionIsCurrent ? selection.quote : ""
+
+  function selectSourceLines(range: SpanRef, role: "transcript" | "code" = tab) {
+    const selectedSource = sources[role]
+    if (!selectedSource?.source_id || !selectedSource.sha256 || selectedSource.revoked) {
+      setSelection(null)
+      return
+    }
+    const selectedQuote = sliceLines(selectedSource.text, range.start, range.end)
+    if (!selectedQuote.trim()) { setSelection(null); return }
+    setSelection({ source: role, source_id: selectedSource.source_id, sha256: selectedSource.sha256,
+      session_version: Number(d.current_version), start: range.start, end: range.end, quote: selectedQuote, range })
+  }
+  const notes = arr(derived.notes).map(obj)
+  const references = arr(analysis.references).map(obj)
+  const openRefs = references.filter((x) => str(x.state) !== "supported")
+  const unknowns = arr(analysis.unknowns).map(String)
+  const walkthrough = obj(analysis.generated_walkthrough)
+  const versions = arr(d.versions).map(obj)
+  const egress = egressFrom(caps.data)
+  const isPublic = str(d.publication) === "public"
+  const revocation = obj(d.revocation)
+  const sessionRevoked = Object.keys(revocation).length > 0
+  const revokedSources = arr(d.revoked_sources).map(obj)
+  const revokedSourceIds = new Set(revokedSources.map((source) => str(source.source_id)))
+  const anyRevoked = sessionRevoked || !!sources.transcript?.revoked || !!sources.code?.revoked
+  const activeUsable = !!active && !active.revoked
+  const noteCitationSource = noteCitation ? sources[noteCitation.source] : undefined
+  const noteCitationCurrent = !noteCitation || (!!noteCitationSource && !noteCitationSource.revoked &&
+    noteCitation.source_id === noteCitationSource.source_id && noteCitation.sha256 === noteCitationSource.sha256 &&
+    noteCitation.session_version === Number(d.current_version))
+
+  async function run(fn: () => Promise<unknown>) {
+    exportRequest.current += 1
+    setExported(null)
+    setPreviewCleared(false)
+    setBusy(true)
+    setError(null)
+    try {
+      await fn()
+      return true
+    } catch (err) {
+      const nextError = err instanceof WsError ? err : new WsError(String(err), 0, null)
+      setError(nextError)
+      if (nextError.isConflict || (nextError.status === 409 && nextError.message.includes("citation identity changed"))) void rec.reload()
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function addConcept() {
+    if (!span || !selectionIsCurrent || !selection) return
+    const body: Record<string, unknown> = { name: concept.name.trim(), session_id: id, source: selection.source,
+      source_start: span.start, source_end: span.end, quote, source_id: selection.source_id,
+      source_sha256: selection.sha256, session_version: selection.session_version }
+    if (concept.skill_id.trim()) body.skill_id = concept.skill_id.trim()
+    if (await run(() => ws.post("/concepts", body))) {
+      setConcept({ name: "", skill_id: "" })
+      setSelection(null)
+      void concepts.reload()
+    }
+  }
+
+  async function addNote() {
+    const body = noteBody(note, noteType, noteTitle, notePublication, noteCitation)
+    if (await run(() => ws.post(`/sessions/${encodeURIComponent(id)}/notes`, body, r.revision))) {
+      setNote("")
+      setNoteTitle("")
+      setNoteType("note")
+      setNotePublication("private")
+      setNoteCitation(null)
+      await rec.reload()
+    }
+  }
+
+  async function addVersion() {
+    if (!version) return
+    const body: Record<string, unknown> = { text: version.text }
+    if (version.code) body.code = version.code
+    if (version.code && version.code_version.trim()) body.code_version = version.code_version.trim()
+    if (await run(() => ws.post(`/sessions/${encodeURIComponent(id)}/versions`, body, r.revision))) {
+      setVersion(null)
+      setSelection(null)
+      void rec.reload()
+    }
+  }
+
+  async function setPublication(publication: "private" | "public") {
+    if (publication === "public" && !window.confirm("Make this session public? Its study pack becomes exportable.")) return
+    if (await run(() => ws.post(`/sessions/${encodeURIComponent(id)}/publication`, { publication }, r.revision))) void rec.reload()
+  }
+
+  async function doExport() {
+    await run(async () => {
+      const requestId = exportRequest.current
+      const res = await fetch(`${WS}/sessions/${encodeURIComponent(id)}/export`, { credentials: "same-origin", mode: "same-origin", headers: { "If-Match": `"${r.revision}"` } })
+      const body = await res.text()
+      if (!res.ok) {
+        let detail = body
+        try { detail = str(JSON.parse(body).detail, body) } catch { /* plain text */ }
+        throw new WsError(detail || `HTTP ${res.status}`, res.status, null)
+      }
+      if (exportRequest.current === requestId) { setExported({ revision: r.revision, text: body }); setPreviewCleared(false) }
+    })
+  }
+
+  return (
+    <article className="ws-detail" aria-labelledby="ls-title">
+      <p className="ws-eyebrow"><StatusTag status={isPublic ? "public" : "private"} /> {str(d.source_label)} · version {str(d.current_version, "1")}</p>
+      <h2 id="ls-title" className="ws-h2">{str(d.title, "Untitled session")}</h2>
+      <RecordMeta record={r} />
+      {rec.error && <ErrorNotice error={rec.error} what="the current session permissions" onRetry={() => void rec.reload()} />}
+      {sessionRevoked && (
+        <Notice tone="blocked" title="Session revoked">
+          <p>Revoked {when(str(revocation.at))}{str(revocation.reason) && ` — “${str(revocation.reason)}”`}. Source text, quotes, analysis and export are withheld; dependent concepts and questions no longer count toward assessment or bridge notes. Stored history is kept for audit.</p>
+        </Notice>
+      )}
+      {!sessionRevoked && revokedSources.map((x) => (
+        <Notice key={str(x.source_id)} tone="blocked" title="A source in this session was revoked">
+          <p><span className="ws-mono">{str(x.source_id).slice(0, 12)}</span> revoked {when(str(x.at))}{str(x.reason) && ` — “${str(x.reason)}”`}. Its text and quotes are withheld and export is blocked.</p>
+        </Notice>
+      ))}
+      <section className="ws-section" aria-labelledby="ls-intake">
+        <h3 id="ls-intake" className="ws-h3">Source intake summary</h3>
+        <p className="ws-hint">Only the sources listed here were saved for this version. Static scanning is not a generated lesson, a claim of complete parsing, or permission for external processing.</p>
+        <ul className="ws-plain">
+          {(["transcript", "code"] as const).map((role) => {
+            const saved = sources[role]
+            return <li key={role}>{role}: {saved ? saved.revoked ? "revoked, withheld (source metadata hidden)" : `accepted as text · ${saved.line_count ?? "unknown"} lines · SHA-256 ${saved.sha256 ?? "unknown"}` : "not supplied"}</li>
+          })}
+        </ul>
+        <p className="ws-hint">Code version: {sources.code && !sources.code.revoked ? str(obj(versions[versions.length - 1]).code_version, "unknown (not verified)") : sources.code?.revoked ? "withheld (source revoked)" : "not applicable; no code supplied"}. {str(analysis.status) === "withheld_source_revoked" ? "Analysis withheld because a source was revoked; reference counts cannot be shown." : `${openRefs.length} unresolved reference${openRefs.length === 1 ? "" : "s"}; see below.`} Permission: {anyRevoked ? "export blocked by revocation" : isPublic ? "public study-pack export selected" : "private, no export"}. External model processing stays off.</p>
+      </section>
+      {!sources.transcript && <Notice tone="error" title="Transcript not returned">The service did not return this session's source text, so spans cannot be cited.</Notice>}
+      {!sources.code && <Notice tone="info" title="No code supplied">References to code stay unresolved until you add code in a new version.</Notice>}
+      {unknowns.length > 0 && (
+        <details className="ws-details">
+          <summary>Unknowns ({unknowns.length})</summary>
+          <ul className="ws-plain">{unknowns.map((u, i) => <li key={i}>{u}</li>)}</ul>
+        </details>
+      )}
+      {openRefs.length > 0 && (
+        <Notice tone="warn" title={`${openRefs.length} teacher reference${openRefs.length === 1 ? "" : "s"} not resolved`}>
+          <ul className="ws-plain">
+            {openRefs.map((x) => (
+              <li key={str(x.id)}>
+                <StatusTag status={str(x.state)} /> line {str(x.line)}: “{str(x.phrase)}” — {str(x.reason)}{" "}
+                <Btn variant="ghost" onClick={() => { setTab("transcript"); selectSourceLines({ start: Number(x.line), end: Number(x.line) }, "transcript") }}>Show transcript line</Btn>
+                {arr(x.candidates).length > 0 && <ul className="ws-plain" aria-label="Possible code locations, not verified matches">
+                   {arr(x.candidates).slice(0, 20).map((candidate, index) => {
+                     const c = obj(candidate)
+                     const line = Number(c.line)
+                     return <li key={`${str(x.id)}-${index}`}>
+                       <StatusTag status="inferred" label="possible match, inferred" /> {str(c.symbol)} · code line {str(c.line)}
+                       {sources.code && !sources.code.revoked && Number.isInteger(line) && line > 0 && line <= (sources.code.line_count ?? 0) &&
+                         <Btn variant="ghost" onClick={() => { setTab("code"); selectSourceLines({ start: line, end: line }, "code") }}>Show code line {line}</Btn>}
+                     </li>
+                   })}
+                   {arr(x.candidates).length > 20 && <li>Showing the first 20 of {arr(x.candidates).length} inferred locations. Narrow the source in a new version; no match is confirmed.</li>}
+                 </ul>}
+              </li>
+            ))}
+          </ul>
+        </Notice>
+      )}
+      <div className="ws-row">
+        <Btn variant="quiet" disabled title="Walkthrough generation needs a configured tutor provider">Generate walkthrough</Btn>
+        <span className="ws-hint">
+          Unavailable — {str(walkthrough.reason) || (egress === false ? "external model processing is off" : "no tutor provider configured")}.
+        </span>
+      </div>
+
+      <Segmented label="Source" value={tab} onChange={(v) => { setTab(v); setSelection(null) }} options={[{ value: "transcript", label: "Transcript" }, { value: "code", label: "Code", disabled: !sources.code, note: sources.code ? undefined : "none" }]} />
+      {active && active.revoked && <Notice tone="blocked" title={`${tab === "code" ? "Code" : "Transcript"} withheld`}>This source was revoked, so its text is not shown and no new spans can be cited from it.</Notice>}
+      {activeUsable && <SourceView text={activeText} expectedHash={active.sha256} label={tab === "code" ? "Code (static, never run)" : "Transcript"} highlight={span ?? undefined} onSelectRange={selectSourceLines} />}
+
+      <section className="ws-section" aria-labelledby="ls-concept">
+        <h3 id="ls-concept" className="ws-h3">Record a concept from the selected lines</h3>
+        {!activeUsable || sessionRevoked ? (
+          <p className="ws-hint">Not available — this source is revoked or missing.</p>
+        ) : !span ? (
+          <p className="ws-hint">Enter start and end line numbers above, or select text with the mouse. Only a matching saved source can be cited.</p>
+        ) : (
+          <>
+            <blockquote className="ws-quote"><span className="ws-label">{tab} lines {span.start}–{span.end}</span>{quote}</blockquote>
+            <div className="ws-grid-2">
+              <Field label="Concept name" required>{(i) => <input id={i} className="ws-input" value={concept.name} onChange={(e) => setConcept({ ...concept, name: e.target.value })} />}</Field>
+              <Field label="Skill ID" hint="Optional canonical skill identifier.">{(i, dsc) => <input id={i} aria-describedby={dsc} className="ws-input" value={concept.skill_id} onChange={(e) => setConcept({ ...concept, skill_id: e.target.value })} />}</Field>
+            </div>
+            <Btn disabled={busy || rec.loading || !!rec.error || !concept.name.trim() || !quote.trim()} onClick={() => void addConcept()}>Record exposure</Btn>
+          </>
+        )}
+      </section>
+
+      {error && <Notice tone={error.status === 422 || error.status === 403 ? "warn" : "error"} title={error.isConflict ? "Session changed elsewhere — your text is kept" : error.status === 403 ? "Blocked" : "Not saved"}>{error.message}</Notice>}
+
+      <section className="ws-section" aria-labelledby="ls-concepts">
+        <h3 id="ls-concepts" className="ws-h3">Concepts from this session</h3>
+        {concepts.error && <ErrorNotice error={concepts.error} what="concepts" />}
+        {mine.length === 0 && concepts.data && <p className="ws-hint">None recorded.</p>}
+        <ul className="ws-index">
+          {mine.map((c) => {
+            const cs = conceptSpan(c.data)
+            const staleVersion = Number(obj(c.data.span).session_version) !== Number(d.current_version)
+            return (
+              <li key={c.id} className="ws-index-item">
+                <span className="ws-index-title">{str(c.data.name)} <StatusTag status="exposure" label="exposure · not mastery" />{staleVersion && <StatusTag status="stale" label="older source version" />}</span>
+                <span className="ws-index-meta">
+                  {str(c.data.skill_id) || "no skill ID"} · {cs ? `${cs.source} lines ${cs.start}–${cs.end}` : "span not reported"}{" "}
+                  {cs && !staleVersion && sources[cs.source] && !sources[cs.source]!.revoked && <Btn variant="ghost" onClick={() => setDrawer(cs)}>Show source</Btn>}
+                  {cs && sources[cs.source]?.revoked && <StatusTag status="revoked" label="source withheld" />}
+                  <a href={href("practice", "new", c.id)}>Write a question</a>
+                </span>
+              </li>
+            )
+          })}
+        </ul>
+      </section>
+
+      <section className="ws-section" aria-labelledby="ls-notes">
+        <h3 id="ls-notes" className="ws-h3">Notes and corrections</h3>
+        <ol className="ws-timeline">{notes.map((n, i) => {
+          const nd = obj(n.data)
+          const state = obj(n.derived)
+          const citation = obj(nd.span)
+          const citedLines = arr<number>(citation.lines)
+          const citationRole = str(citation.source) === "code" ? "code" : "transcript"
+          const currentCitation = Number(citation.session_version) === Number(d.current_version) && str(citation.source_id) === sources[citationRole]?.source_id
+          return <li key={str(n.id, String(i))}>
+            <p className="ws-label">{noteTypeLabel(nd.note_type)}{str(nd.title) && `: ${str(nd.title)}`} <StatusTag status={str(nd.publication, "private")} />{state.needs_review === true && <StatusTag status="stale" label={state.invalidated === true ? "source invalidated" : "older source version"} />}</p>
+            <p className="ws-prose">{str(nd.text) || str(n.text)}</p>
+            <p className="ws-meta">{when(str(n.created_at))} · version {str(nd.session_version, "?")} · user-authored, not verified</p>
+            {citedLines.length === 2 && <p className="ws-meta">{citationRole} lines {citedLines.join("–")} · SHA-256 <span className="ws-mono">{str(citation.sha256)}</span>{currentCitation && state.invalidated !== true && <Btn variant="ghost" onClick={() => setDrawer({ source: citationRole, start: Number(citedLines[0]), end: Number(citedLines[1]) })}>Show source</Btn>}</p>}
+          </li>
+        })}</ol>
+        <div className="ws-grid-2">
+          <Field label="Note type">{(i) => <select id={i} className="ws-input" value={noteType} onChange={(e) => setNoteType(e.target.value as NoteType)}>{NOTE_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}</select>}</Field>
+          <Field label={noteType === "glossary" ? "Term" : "Title (optional)"} required={noteType === "glossary"}>{(i) => <input id={i} className="ws-input" value={noteTitle} maxLength={200} onChange={(e) => setNoteTitle(e.target.value)} />}</Field>
+        </div>
+        <Field label="Note text" required>{(i) => <textarea id={i} className="ws-input" rows={3} maxLength={20000} value={note} onChange={(e) => setNote(e.target.value)} />}</Field>
+        <div className="ws-row">
+          <Btn variant="ghost" disabled={!span || !quote.trim() || !activeUsable || !active?.source_id || !active.sha256 || rec.loading || !!rec.error || sessionRevoked} onClick={() => {
+            if (selectionIsCurrent && selection) {
+              setNoteCitation({ source: selection.source, source_id: selection.source_id, sha256: selection.sha256,
+                session_version: selection.session_version, start: selection.start, end: selection.end, quote: selection.quote })
+            }
+          }}>Attach selected lines</Btn>
+          {noteCitation && <><span className="ws-meta">{noteCitation.source} v{noteCitation.session_version}, lines {noteCitation.start}–{noteCitation.end}</span><Btn variant="ghost" onClick={() => setNoteCitation(null)}>Remove citation</Btn></>}
+        </div>
+        {!noteCitationCurrent && <Notice tone="warn" title="Attached citation is out of date">Remove the citation and select current source lines again. Your note text is unchanged.</Notice>}
+        <Field label="Note publication">{(i) => <select id={i} className="ws-input" value={notePublication} onChange={(e) => setNotePublication(e.target.value as "private" | "public")}><option value="private">Private</option><option value="public">Public (include in study pack)</option></select>}</Field>
+        <Btn variant="quiet" disabled={busy || !note.trim() || sessionRevoked || rec.loading || !!rec.error || !noteCitationCurrent || (noteType === "glossary" && !noteTitle.trim()) || (noteType === "bookmark" && !noteCitation)} onClick={() => void addNote()}>Save note</Btn>
+      </section>
+
+      <section className="ws-section" aria-labelledby="ls-ver">
+        <h3 id="ls-ver" className="ws-h3">Source versions</h3>
+        <p className="ws-hint">Versions are immutable. Adding one makes concepts recorded on older versions stale rather than rewriting them.</p>
+        <ol className="ws-timeline">
+          {versions.map((v, i) => (
+            <li key={i}>
+              <span className="ws-mono">v{str(v.version, String(i + 1))} · transcript {sessionRevoked || revokedSourceIds.has(str(obj(v.transcript).source_id)) ? "withheld" : str(obj(v.transcript).sha256).slice(0, 12) || "—"} · code {sessionRevoked || revokedSourceIds.has(str(obj(v.code).source_id)) ? "withheld" : str(obj(v.code).sha256).slice(0, 12) || "none"}{v.code && !sessionRevoked && !revokedSourceIds.has(str(obj(v.code).source_id)) && str(v.code_version) && ` @ ${str(v.code_version)}`}</span> {when(str(v.created_at))}
+            </li>
+          ))}
+        </ol>
+        {version === null ? (
+          <Btn variant="quiet" disabled={sessionRevoked || anyRevoked} title={anyRevoked ? "Versions cannot be added while a source is revoked" : undefined} onClick={() => setVersion({ text: sources.transcript?.text ?? "", code: sources.code?.text ?? "", code_version: "" })}>Add a new version</Btn>
+        ) : (
+          <div className="ws-form">
+            <Field label="Transcript" required>{(i) => <textarea id={i} className="ws-input ws-textarea" rows={8} value={version.text} onChange={(e) => setVersion({ ...version, text: e.target.value })} />}</Field>
+            <Field label="Code (optional, never run)">{(i) => <textarea id={i} className="ws-input ws-textarea ws-mono" rows={8} spellCheck={false} value={version.code} onChange={(e) => setVersion({ ...version, code: e.target.value })} />}</Field>
+            <Field label="Code version or commit" hint="Leave blank if unknown; it will be recorded as unknown.">{(i, dsc) => <input id={i} aria-describedby={dsc} className="ws-input" value={version.code_version} onChange={(e) => setVersion({ ...version, code_version: e.target.value })} />}</Field>
+            <div className="ws-row">
+              <Btn disabled={busy || !version.text.trim()} onClick={() => void addVersion()}>Save version</Btn>
+              <Btn variant="ghost" onClick={() => window.confirm("Discard this version draft?") && setVersion(null)}>Cancel</Btn>
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section className="ws-section" aria-labelledby="ls-exp">
+        <h3 id="ls-exp" className="ws-h3">Study pack</h3>
+        <p ref={previewStatus} className="ws-hint" role="status" tabIndex={-1}>{previewCleared ? "Study-pack preview cleared on return. Export again after the session refresh finishes." : ""}</p>
+        <p className="ws-hint">{anyRevoked ? "Export is blocked because a source in this session was revoked." : "Markdown export is allowed only for public sessions."}</p>
+        <div className="ws-row">
+          <Btn variant="quiet" disabled={busy || !isPublic || anyRevoked || rec.loading || !!rec.error} onClick={() => void doExport()}>Export Markdown</Btn>
+          <Btn variant="ghost" disabled={busy || sessionRevoked} onClick={() => void setPublication(isPublic ? "private" : "public")}>{isPublic ? "Make private" : "Make public"}</Btn>
+        </div>
+        {exported && exported.revision === r.revision && isPublic && !anyRevoked && !rec.loading && !rec.error && <pre ref={exportPreview} className="ws-code ws-export" tabIndex={0} aria-label="Exported Markdown">{exported.text}</pre>}
+      </section>
+
+      {!sessionRevoked && <RevokePanel sessionId={id} revision={r.revision} sources={sources} onRevoked={() => { exportRequest.current += 1; setExported(null); setSelection(null); setDrawer(null); void rec.reload(); void concepts.reload() }} />}
+
+      <Drawer open={drawer !== null} title="Cited source span" onClose={() => setDrawer(null)}>
+        {drawer && sources[drawer.source] && !sources[drawer.source]!.revoked && <SourceView text={sources[drawer.source]!.text} expectedHash={sources[drawer.source]!.sha256} label={drawer.source === "code" ? "Code" : "Transcript"} highlight={{ start: drawer.start, end: drawer.end }} />}
+      </Drawer>
+    </article>
+  )
+}
+
+function RevokePanel({ sessionId, revision, sources, onRevoked }: { sessionId: string; revision: number; sources: { transcript?: SessionSource; code?: SessionSource }; onRevoked: () => void }) {
+  const [open, setOpen] = useState(false)
+  const [reason, setReason] = useState("")
+  const [confirmed, setConfirmed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<WsError | null>(null)
+  const deps = useResource<Record<string, unknown>>(open ? `/sessions/${encodeURIComponent(sessionId)}/dependents` : null)
+  useUnsaved(open && !!reason)
+  const base = `/sessions/${encodeURIComponent(sessionId)}`
+  const targets = (["transcript", "code"] as const).filter((role) => sources[role]?.source_id && !sources[role]!.revoked)
+  const count = (k: string) => arr(obj(deps.data)[k]).length
+
+  async function revoke(path: string) {
+    setBusy(true)
+    setError(null)
+    try {
+      await ws.post(path, { reason: reason.trim(), confirm: true }, revision)
+      setReason("")
+      setConfirmed(false)
+      setOpen(false)
+      onRevoked()
+    } catch (err) {
+      setError(err instanceof WsError ? err : new WsError(String(err), 0, null))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="ws-section" aria-labelledby="ls-revoke">
+      <h3 id="ls-revoke" className="ws-h3">Revoke a source</h3>
+      {!open ? (
+        <>
+          <p className="ws-hint">Revocation withholds source text, quotes, analysis and export, and removes dependent items from assessment and bridge use. It cannot be undone here; stored history is kept for audit.</p>
+          <Btn variant="danger" onClick={() => setOpen(true)}>Review revocation impact</Btn>
+        </>
+      ) : (
+        <div className="ws-form">
+          {deps.loading && !deps.data && <Loading what="dependent records" />}
+          {deps.error && <ErrorNotice error={deps.error} what="dependent records" onRetry={() => void deps.reload()} />}
+          {deps.data && (
+            <Notice tone="warn" title="Records affected">
+              <p>{count("concept_ids")} concept(s), {count("practice_ids")} practice question(s), {count("bridge_ids")} bridge note(s) and {count("note_ids")} note(s) depend on this session.</p>
+              {str(obj(deps.data).effect) && <p>{str(obj(deps.data).effect)}</p>}
+            </Notice>
+          )}
+          <Field label="Reason" required hint="Recorded with the revocation.">{(i, dsc) => <textarea id={i} aria-describedby={dsc} className="ws-input ws-textarea" rows={3} value={reason} onChange={(e) => setReason(e.target.value)} />}</Field>
+          <label className="ws-check"><input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} /> I understand dependent concepts, questions and bridge notes will stop counting.</label>
+          {error && <Notice tone={error.isConflict ? "warn" : "error"} title={error.isConflict ? "Session changed elsewhere — reload before revoking" : "Revocation failed"}>{error.message}</Notice>}
+          <div className="ws-row">
+            {targets.map((role) => (
+              <Btn key={role} variant="danger" disabled={busy || !reason.trim() || !confirmed} onClick={() => void revoke(`${base}/sources/${encodeURIComponent(sources[role]!.source_id!)}/revoke`)}>
+                Revoke {role} source
+              </Btn>
+            ))}
+            <Btn variant="danger" disabled={busy || !reason.trim() || !confirmed} onClick={() => void revoke(`${base}/revoke`)}>Revoke entire session</Btn>
+            <Btn variant="ghost" disabled={busy} onClick={() => { setOpen(false); setReason(""); setConfirmed(false); setError(null) }}>Cancel</Btn>
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
+
+function ConceptIndex() {
+  const concepts = useResource<Rec[]>("/concepts")
+  const [q, setQ] = useState("")
+  const shown = (concepts.data ?? []).filter((c) => `${str(c.data.name)} ${str(c.data.skill_id)}`.toLowerCase().includes(q.toLowerCase()))
+  return (
+    <section aria-labelledby="ci" className="ws-detail">
+      <h2 id="ci" className="ws-h2">Concept map</h2>
+      <p className="ws-hint">Each concept shows where you met it. No overall expertise score is computed; "not assessed" is a valid state.</p>
+      <Field label="Search concepts">{(i) => <input id={i} type="search" className="ws-input" value={q} onChange={(e) => setQ(e.target.value)} />}</Field>
+      {concepts.error && <ErrorNotice error={concepts.error} what="concepts" />}
+      {concepts.data?.length === 0 && <Empty title="No concepts yet">Open a session and select lines to record one.</Empty>}
+      <ul className="ws-index">
+        {shown.map((c) => (
+          <li key={c.id}>
+            <a className="ws-index-item" href={href("learning", str(c.data.session_id))}>
+              <span className="ws-index-title">{str(c.data.name)}</span>
+              <span className="ws-index-meta">{str(c.data.skill_id) || "no skill ID"} · <StatusTag status="exposure" label="exposure · open the practice item for review state" /></span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}

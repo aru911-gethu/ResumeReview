@@ -1,0 +1,1144 @@
+"""Learning sessions, concepts, practice and learning-only bridge proposals.
+
+Everything here is offline and deterministic. Supplied transcripts and code are stored as
+immutable text versions and analysed statically: nothing is executed, imported or sent to a
+model. Provenance labels follow the technical design: transcript lines are `stated`, static code
+facts are `observed_in_source`, heuristic code candidates are `inferred`, and teacher or screen
+references that no supplied source pins down stay `unresolved`.
+
+Exposure, assessment and work use are separate dimensions. Assessment stages come from a
+versioned, provisional policy over owner-reviewed attempts on source-checked items; they are not
+psychometric measures. Bridge proposals only ever produce private learning notes and never touch
+career evidence.
+"""
+from __future__ import annotations
+
+import functools
+import re
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from . import workspace_store as store
+
+POLICY_VERSION = "learning-stage-policy-v0-provisional"
+SESSION, SOURCE, NOTE = "session", "session_source", "session_note"
+CONCEPT, PRACTICE, BRIDGE = "concept", "practice", "bridge"
+ATTEMPT, REVIEW, CHALLENGE = "practice_attempt", "practice_review", "practice_challenge"
+
+# Implemented intake bounds. The planning envelope (10 MiB per file, 100 files, 50 MiB per session)
+# is not adopted: each source is one store record capped at 10 MiB of JSON, escaping can expand
+# text several-fold, and only two text fields exist per version. Raising these needs measurement.
+MAX_SOURCE_BYTES = 2 * 1024 * 1024
+MAX_SOURCE_LINES = 50_000
+MAX_SESSION_BYTES = 16 * 1024 * 1024
+MAX_VERSIONS = 20
+# Control characters other than tab/newline/CR mark binary input and would inflate JSON escaping.
+CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+MAX_FIELD = 20_000
+
+SECRET_PATTERNS = [
+    re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(r"\bghp_[A-Za-z0-9]{36}\b"),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"(?i)\b(?:api[_-]?key|secret|password|passwd|token)\b\s*[:=]\s*['\"]?[A-Za-z0-9_\-/+]{16,}"),
+]
+
+SYMBOL_PATTERNS = [
+    ("function", re.compile(r"^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)")),
+    ("class", re.compile(r"^\s*(?:export\s+)?class\s+([A-Za-z_]\w*)")),
+    ("function", re.compile(r"^\s*(?:export\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)")),
+    ("function", re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>")),
+    ("function", re.compile(r"^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)")),
+    ("function", re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_]\w*)")),
+]
+
+DEICTIC = re.compile(
+    r"\b(?:here|this (?:part|one|function|method|file|line|bit|code|handler|class|helper)|"
+    r"that (?:part|one|function|method|file|helper)|look at this|on (?:the )?screen|as you can see|"
+    r"click(?:s|ed|ing)?)\b", re.IGNORECASE)
+SCREEN_ONLY = re.compile(r"\b(?:on (?:the )?screen|as you can see|click(?:s|ed|ing)?)\b", re.IGNORECASE)
+TIMESTAMP = re.compile(r"^\s*\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?\s*[-:]?\s*")
+SPEAKER = re.compile(r"^([A-Z][A-Za-z.'-]*(?: [A-Z][A-Za-z.'-]*){0,2}):\s+")
+WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]{3,}")
+STOPWORDS = {"here", "this", "that", "with", "from", "into", "look", "part", "what", "when", "then",
+             "will", "have", "they", "there", "where", "which", "about", "your", "just", "like",
+             "code", "file", "function", "method", "line", "screen", "click", "going", "make", "now"}
+
+BRIDGE_PREFIXES = ("Studied ", "Self-study:", "Assessed in practice:")
+CAREER_TERMS = re.compile(
+    r"\b(?:led|lead|leading|built|build|building|delivered|deliver|owned|owner|own|shipped|launched|"
+    r"implemented|managed|architected|deployed|production|employer|employed|employment|professional|"
+    r"years?|expert|expertise|mastered|mastery|certified|certification|drove|spearheaded)\b",
+    re.IGNORECASE)
+STAGES = ("unknown", "introduced", "can_explain", "can_apply", "can_transfer")
+ASSESSABLE_MODES = {"concept": "can_explain", "production-reasoning": "can_apply"}
+
+
+class Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SessionIn(Body):
+    title: str = Field(min_length=1, max_length=300)
+    text: str = Field(max_length=MAX_SOURCE_BYTES)
+    code: str | None = Field(default=None, max_length=MAX_SOURCE_BYTES)
+    code_version: str | None = Field(default=None, max_length=200)
+    source_label: str | None = Field(default=None, max_length=300)
+    publication: Literal["private", "public"] = "private"
+
+
+class VersionIn(Body):
+    text: str = Field(max_length=MAX_SOURCE_BYTES)
+    code: str | None = Field(default=None, max_length=MAX_SOURCE_BYTES)
+    code_version: str | None = Field(default=None, max_length=200)
+
+
+class PublicationIn(Body):
+    publication: Literal["private", "public"]
+
+
+class NoteSpanIn(Body):
+    source_id: str
+    sha256: str
+    session_version: int = Field(strict=True, ge=1)
+    source: Literal["transcript", "code"]
+    start: int = Field(strict=True, ge=1)
+    end: int = Field(strict=True, ge=1)
+    quote: str = Field(min_length=1, max_length=MAX_FIELD)
+
+
+class NoteIn(Body):
+    text: str = Field(min_length=1, max_length=MAX_FIELD)
+    publication: Literal["private", "public"] = "private"
+    note_type: Literal["note", "bookmark", "glossary", "question", "correction", "pinned_summary"] = "note"
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    citation: NoteSpanIn | None = None
+
+
+class ConceptIn(Body):
+    name: str = Field(min_length=1, max_length=200)
+    skill_id: str | None = Field(default=None, max_length=200)
+    session_id: str
+    source: Literal["transcript", "code"] = "transcript"
+    source_start: int
+    source_end: int
+    quote: str = Field(min_length=1, max_length=MAX_FIELD)
+    # Optional for older clients; current UI always binds these to the selected source.
+    source_id: str | None = None
+    source_sha256: str | None = None
+    session_version: int | None = Field(default=None, strict=True, ge=1)
+
+
+class PracticeIn(Body):
+    concept_id: str
+    mode: Literal["concept", "production-reasoning", "work-interview"]
+    prompt: str = Field(min_length=1, max_length=MAX_FIELD)
+    expected_points: list[str] = Field(min_length=1, max_length=20)
+    source: Literal["transcript", "code"] = "transcript"
+    source_start: int
+    source_end: int
+    quotes: list[str] = Field(default_factory=list, max_length=20)
+    basis: Literal["source_fact", "hypothetical"] = "source_fact"
+    hints: list[str] = Field(default_factory=list, max_length=10)
+
+
+class RubricReviewIn(Body):
+    decision: Literal["confirm", "retire"]
+    note: str | None = Field(default=None, max_length=MAX_FIELD)
+
+
+class AttemptIn(Body):
+    answer: str = Field(default="", max_length=MAX_FIELD)
+    hinted: bool = False
+    revealed: bool = False
+    dont_know: bool = False
+
+
+class ReviewIn(Body):
+    verdict: Literal["meets", "partial", "not_yet", "unsure"]
+    points_met: list[int] = Field(default_factory=list)
+    note: str | None = Field(default=None, max_length=MAX_FIELD)
+
+
+class ChallengeIn(Body):
+    reason: str = Field(min_length=1, max_length=MAX_FIELD)
+    attempt_id: str | None = None
+
+
+class ResolveIn(Body):
+    outcome: Literal["upheld", "changed", "retire_item"]
+    note: str | None = Field(default=None, max_length=MAX_FIELD)
+
+
+class BridgeIn(Body):
+    concept_id: str
+    wording: str = Field(min_length=1, max_length=500)
+    destination: Literal["learning-note"]
+
+
+class BridgeDecisionIn(Body):
+    decision: Literal["accept", "reject", "defer"]
+
+
+class RevokeIn(Body):
+    reason: str = Field(min_length=1, max_length=MAX_FIELD)
+    confirm: Literal[True]
+
+
+def _fail(status: int, detail: str):
+    raise store.DomainError(status, detail)
+
+
+def split_lines(text: str) -> list[str]:
+    lines = re.split(r"\r\n|\n|\r", text)
+    if len(lines) > 1 and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def _normalise(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def check_source_text(text: str, role: str) -> None:
+    if not text.strip():
+        _fail(422, f"{role}: empty")
+    if len(text.encode("utf-8")) > MAX_SOURCE_BYTES:
+        _fail(413, f"{role}: oversize (limit {MAX_SOURCE_BYTES} UTF-8 bytes)")
+    if CONTROL_CHARS.search(text):
+        _fail(422, f"{role}: type_mismatch (binary or control characters)")
+    lines = split_lines(text)
+    if len(lines) > MAX_SOURCE_LINES:
+        _fail(413, f"{role}: too many lines (limit {MAX_SOURCE_LINES})")
+    for number, line in enumerate(lines, 1):
+        if any(p.search(line) for p in SECRET_PATTERNS):
+            _fail(422, f"{role}: secret_detected at line {number}; remove it and resubmit")
+
+
+def code_symbols(lines: list[str]) -> list[dict]:
+    found = []
+    for number, line in enumerate(lines, 1):
+        for kind, pattern in SYMBOL_PATTERNS:
+            match = pattern.match(line)
+            if match:
+                found.append({"name": match.group(1), "kind": kind, "line": number,
+                              "label": "observed_in_source", "static_analysis_only": True})
+                break
+    return found
+
+
+def transcript_segments(lines: list[str]) -> list[dict]:
+    segments = []
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        rest, timestamp = line, None
+        ts = TIMESTAMP.match(rest)
+        if ts:
+            timestamp, rest = ts.group(1), rest[ts.end():]
+        speaker = SPEAKER.match(rest)
+        segments.append({"line": number, "text": line, "label": "stated",
+                         "timestamp": timestamp or "unknown",
+                         "speaker": speaker.group(1) if speaker else "unknown"})
+    return segments
+
+
+def _candidates(symbols: list[dict], line: str, neighbourhood: str) -> list[dict]:
+    line_words = set(re.findall(r"[A-Za-z_]\w*", line))
+    tokens = {w.lower() for w in WORD.findall(neighbourhood)} - STOPWORDS
+    found = []
+    for symbol in symbols:
+        name = symbol["name"]
+        if name in line_words:
+            signal = "exact_symbol_in_line"
+        elif re.search(rf"\b{re.escape(name)}\b", neighbourhood):
+            signal = "exact_symbol_in_neighbourhood"
+        elif any(token in name.lower() for token in tokens):
+            signal = "name_contains_neighbourhood_word"
+        else:
+            continue
+        found.append({"source": "code", "symbol": name, "line": symbol["line"],
+                      "signals": [signal], "label": "inferred"})
+    return found
+
+
+def find_references(transcript: list[str], code: list[str] | None, version: int) -> list[dict]:
+    symbols = code_symbols(code) if code else []
+    definitions: dict[str, int] = {}
+    for symbol in symbols:
+        definitions[symbol["name"]] = definitions.get(symbol["name"], 0) + 1
+    refs = []
+    for number, line in enumerate(transcript, 1):
+        match = DEICTIC.search(line)
+        if not match:
+            continue
+        low, high = max(1, number - 2), min(len(transcript), number + 2)
+        candidates = _candidates(symbols, line, " ".join(transcript[low - 1:high]))
+        exact = [c for c in candidates if "exact_symbol_in_line" in c["signals"]]
+        screen_only = bool(SCREEN_ONLY.search(line))
+        state, chosen = "unresolved", None
+        if code is None:
+            reason = "no code supplied; the referenced screen or code is not in the sources"
+        elif len(exact) == 1 and definitions[exact[0]["symbol"]] == 1 and not screen_only:
+            state, chosen = "supported", exact[0]
+            reason = "exactly one code symbol named in the same line and defined once"
+        elif candidates:
+            state = "ambiguous"
+            reason = f"{len(candidates)} candidate code locations; the teacher's exact reference is not identified"
+        else:
+            reason = "no supplied source identifies what was referenced"
+        if screen_only and state != "supported":
+            state = "unresolved"
+            reason += "; on-screen action not captured in any supplied source"
+        refs.append({
+            "id": f"v{version}-t{number}", "line": number, "phrase": match.group(0), "text": line,
+            "transcript_neighbourhood": [low, high], "state": state, "chosen": chosen,
+            "candidates": candidates, "reason": reason,
+            "ask": None if state == "supported" else
+            "Add a code snippet or a new source version that shows what was referenced; until then this stays unresolved.",
+        })
+    return refs
+
+
+def all_source_ids(session: dict) -> set[str]:
+    return {entry[role]["source_id"] for entry in session["data"]["versions"]
+            for role in ("transcript", "code") if entry.get(role)}
+
+
+def revoked_source_ids(session: dict) -> set[str]:
+    data = session["data"]
+    if data.get("revocation"):
+        return all_source_ids(session)
+    return {r["source_id"] for r in data.get("revoked_sources", [])}
+
+
+def _require_not_revoked(session: dict) -> None:
+    if session["data"].get("revocation"):
+        _fail(409, "source_revoked: this session was revoked by its owner")
+
+
+def _version_entry(session: dict, version: int | None = None) -> dict:
+    data = session["data"]
+    wanted = version or data["current_version"]
+    for entry in data["versions"]:
+        if entry["version"] == wanted:
+            return entry
+    _fail(404, "session version not found")
+
+
+def _source_lines(owner: int, session: dict, role: str, version: int | None = None):
+    ref = _version_entry(session, version).get(role)
+    if not ref:
+        return None, None
+    if ref["source_id"] in revoked_source_ids(session):
+        _fail(409, f"source_revoked: the {role} source was revoked by its owner")
+    return ref, split_lines(store.get(owner, SOURCE, ref["source_id"])["data"]["text"])
+
+
+def analyse(owner: int, session: dict, version: int | None = None) -> dict:
+    entry = _version_entry(session, version)
+    _, transcript = _source_lines(owner, session, "transcript", entry["version"])
+    _, code = _source_lines(owner, session, "code", entry["version"])
+    segments = transcript_segments(transcript)
+    unknowns = []
+    if all(s["timestamp"] == "unknown" for s in segments):
+        unknowns.append("timestamps: unknown (none in transcript)")
+    if all(s["speaker"] == "unknown" for s in segments):
+        unknowns.append("speaker labels: unknown")
+    if code is None:
+        unknowns.append("code: none supplied")
+        confidence = "not_applicable"
+    elif not entry.get("code_version"):
+        unknowns.append("code version/commit: unknown; code mappings carry lower confidence")
+        confidence = "low"
+    else:
+        confidence = "as_supplied"
+    unknowns.append("language: not detected")
+    unknowns.append("runtime behaviour: not observed; no runtime evidence supplied, code facts are static only")
+    return {
+        "version": entry["version"],
+        "transcript_segments": segments,
+        "code_symbols": code_symbols(code) if code else [],
+        "references": find_references(transcript, code, entry["version"]),
+        "unknowns": unknowns,
+        "code_mapping_confidence": confidence,
+        "generated_walkthrough": {"status": "not_configured",
+                                  "reason": "external model processing is disabled; only static source excerpts are shown"},
+    }
+
+
+def _span_ref(owner: int, session: dict, role: str, start: int, end: int, quotes: list[str]) -> dict:
+    ref, lines = _source_lines(owner, session, role)
+    if ref is None:
+        _fail(422, f"session has no {role} source")
+    if not (1 <= start <= end <= len(lines)):
+        _fail(422, f"span_out_of_range: {role} has lines 1-{len(lines)}")
+    span_text = _normalise(" ".join(lines[start - 1:end]))
+    checks = []
+    for quote in quotes:
+        normal = _normalise(quote)
+        if not normal or normal not in span_text:
+            _fail(422, "quote_not_in_span: the quote is not in the cited lines, so it would be inferred, not source-backed")
+        checks.append({"quote": quote, "quote_check": "exact_match"})
+    unresolved = []
+    if role == "transcript":
+        unresolved = [r["id"] for r in analyse(owner, session)["references"]
+                      if r["state"] != "supported" and start <= r["line"] <= end]
+    return {
+        "session_id": session["id"], "session_version": session["data"]["current_version"],
+        "source": role, "source_id": ref["source_id"], "sha256": ref["sha256"],
+        "code_version": _version_entry(session).get("code_version") if role == "code" else None,
+        "lines": [start, end], "quotes": checks,
+        "label": "stated" if role == "transcript" else "observed_in_source",
+        "static_analysis_only": role == "code",
+        "interpretation": "not_verified; a matching quote proves only that the text exists",
+        "unresolved_references": unresolved,
+    }
+
+
+def _stale(owner: int, span: dict) -> bool:
+    session = store.get(owner, SESSION, span["session_id"])
+    return session["data"]["current_version"] != span["session_version"]
+
+
+def _span_revoked(owner: int, span: dict) -> bool:
+    return span["source_id"] in revoked_source_ids(store.get(owner, SESSION, span["session_id"]))
+
+
+def _withhold(span: dict) -> dict:
+    return {**span, "quotes": [{"quote": None, "quote_check": q["quote_check"], "withheld": "source revoked"}
+                               for q in span["quotes"]]}
+
+
+def concept_record(owner: int, concept: dict) -> dict:
+    if not _span_revoked(owner, concept["data"]["span"]):
+        return concept
+    return {**concept, "data": {**concept["data"], "span": _withhold(concept["data"]["span"])}}
+
+
+def practice_record(owner: int, item: dict) -> dict:
+    if not _span_revoked(owner, item["data"]["span"]):
+        return item
+    span = _withhold(item["data"]["span"])
+    check = {**item["data"]["source_check"], "quotes": span["quotes"]}
+    return {**item, "data": {**item["data"], "span": span, "source_check": check}}
+
+
+def recheck_span(owner: int, span: dict) -> str | None:
+    """Re-verify a stored citation against the immutable source; returns a failure reason or None."""
+    try:
+        source = store.get(owner, SOURCE, span["source_id"])
+    except store.DomainError:
+        return "cited source record missing"
+    text = source["data"]["text"]
+    if store.content_hash(text) != span["sha256"] or source["data"].get("sha256") != span["sha256"]:
+        return "source hash mismatch"
+    lines = split_lines(text)
+    start, end = span["lines"]
+    if not (1 <= start <= end <= len(lines)):
+        return "cited lines out of range"
+    cited = _normalise(" ".join(lines[start - 1:end]))
+    for check in span["quotes"]:
+        quote = _normalise(check.get("quote") or "")
+        if not quote or quote not in cited:
+            return "quote no longer matches the cited lines"
+    return None
+
+
+def source_check_status(owner: int, span: dict) -> str:
+    if _span_revoked(owner, span):
+        return "withheld_source_revoked"
+    failure = recheck_span(owner, span)
+    return f"failed: {failure}" if failure else "passed"
+
+
+def _children(owner: int, kind: str, field: str, value: str) -> list[dict]:
+    return sorted((r for r in store.list_records(owner, kind) if r["data"].get(field) == value),
+                  key=lambda r: (r["data"].get("sequence", 0), r["created_at"], r["id"]))
+
+
+def item_eligibility(owner: int, item: dict) -> list[str]:
+    data, reasons = item["data"], []
+    if data["status"] != "active":
+        reasons.append("item retired")
+    if data["mode"] not in ASSESSABLE_MODES:
+        reasons.append("work-interview practice is not concept assessment")
+    if data["basis"] != "source_fact":
+        reasons.append("hypothetical item is practice-only")
+    if data["source_check"]["status"] != "passed":
+        reasons.append("source check not passed")
+    if data["rubric"]["status"] != "user_reviewed":
+        reasons.append("rubric not reviewed")
+    if _stale(owner, data["span"]):
+        reasons.append("source changed since the item was written (stale)")
+    if _span_revoked(owner, data["span"]):
+        reasons.append("source revoked")
+    elif data["basis"] == "source_fact" and (failure := recheck_span(owner, data["span"])):
+        reasons.append(f"source re-check failed: {failure}")
+    return reasons
+
+
+def attempt_states(owner: int, item: dict) -> list[dict]:
+    attempts = _children(owner, ATTEMPT, "practice_id", item["id"])
+    reviews = _children(owner, REVIEW, "practice_id", item["id"])
+    challenges = _children(owner, CHALLENGE, "practice_id", item["id"])
+    item_reasons = item_eligibility(owner, item)
+    states = []
+    for attempt in attempts:
+        a, reasons = attempt["data"], list(item_reasons)
+        if a["hinted"]:
+            reasons.append("hint used")
+        if a["revealed"]:
+            reasons.append("answer revealed")
+        if a["after_reveal"]:
+            reasons.append("repeat after the answer was revealed")
+        elif a["repeat"]:
+            reasons.append("repeat of the same item")
+        if a["dont_know"]:
+            reasons.append("answered I don't know")
+        covering = [c for c in challenges if c["data"]["attempt_id"] in (None, attempt["id"])]
+        disputed = any(c["data"]["status"] == "open" for c in covering)
+        if disputed:
+            reasons.append("disputed; excluded pending review")
+        cutoff = max((c["data"]["resolved_at"] for c in covering
+                      if c["data"]["status"] == "resolved" and c["data"]["outcome"] == "changed"), default="")
+        own = [r for r in reviews if r["data"]["attempt_id"] == attempt["id"]]
+        current = [r for r in own if r["created_at"] > cutoff]
+        latest = current[-1] if current else None
+        if latest is None:
+            reasons.append("not reviewed" if not own else "review superseded by a dispute; needs a new review")
+        elif latest["data"]["verdict"] != "meets":
+            reasons.append(f"review verdict {latest['data']['verdict']}")
+        states.append({"attempt_id": attempt["id"], "sequence": a["sequence"],
+                       "latest_review_id": latest["id"] if latest else None,
+                       "verdict": latest["data"]["verdict"] if latest else None,
+                       "disputed": disputed, "counts_toward_mastery": not reasons,
+                       "excluded_reasons": reasons})
+    return states
+
+
+def assessment(owner: int, concept: dict) -> dict:
+    reached, valid, excluded = {"introduced"}, [], []
+    counts = {"attempts": 0, "hinted": 0, "revealed": 0, "repeats": 0, "disputed": 0}
+    for item in _children(owner, PRACTICE, "concept_id", concept["id"]):
+        for state in attempt_states(owner, item):
+            reasons = state["excluded_reasons"]
+            counts["attempts"] += 1
+            counts["hinted"] += "hint used" in reasons
+            counts["revealed"] += "answer revealed" in reasons
+            counts["repeats"] += any(r.startswith("repeat") for r in reasons)
+            counts["disputed"] += state["disputed"]
+            if state["counts_toward_mastery"]:
+                valid.append(state["attempt_id"])
+                reached.add(ASSESSABLE_MODES[item["data"]["mode"]])
+            else:
+                excluded.append({"attempt_id": state["attempt_id"], "practice_id": item["id"], "reasons": reasons})
+    stage = max(reached, key=STAGES.index)
+    return {
+        "stage": stage, "policy_version": POLICY_VERSION, "provisional": True,
+        "insufficient_evidence": stage == "introduced" and counts["attempts"] > 0,
+        "basis": "owner self-review of unhinted first attempts against a user-authored, source-checked, owner-reviewed rubric",
+        "independent_valid_attempt_ids": valid, "excluded_attempts": excluded, "counts": counts,
+        "can_transfer": "not awarded by this policy version (needs a reviewed novel-scenario rule)",
+        "note": "Stage thresholds are unvalidated and not a psychometric measure.",
+    }
+
+
+def concept_view(owner: int, concept: dict) -> dict:
+    data = concept["data"]
+    return {**concept_record(owner, concept), "derived": {
+        "stale": _stale(owner, data["span"]),
+        "revoked": _span_revoked(owner, data["span"]),
+        "source_check": source_check_status(owner, data["span"]),
+        "exposure": {"count": len(data["exposure"]), "last_at": data["exposure"][-1]["at"],
+                     "meaning": "studied in a supplied source; not mastery"},
+        "self_report": {"status": "not_recorded"},
+        "work_use": {"status": "not_tracked_by_learning",
+                     "note": "Work evidence belongs to Career Evidence; learning never writes it."},
+        "assessment": assessment(owner, concept),
+    }}
+
+
+def note_view(owner: int, session: dict, note: dict) -> dict:
+    """Annotations are user-authored history, never generated/source-verified conclusions."""
+    data = note["data"]
+    span = data.get("span")
+    note_version = data.get("session_version")
+    entry = next((v for v in session["data"]["versions"] if v["version"] == note_version), None)
+    source_ids = {entry[role]["source_id"] for role in ("transcript", "code") if entry and entry.get(role)}
+    # A missing historical version must not be silently rebound to the current source.
+    revoked = bool(session["data"].get("revocation")) or bool(
+        ({span["source_id"]} if span else source_ids) & revoked_source_ids(session))
+    stale = entry is None or note_version != session["data"]["current_version"]
+    failure = "annotation source version unavailable" if entry is None else recheck_span(owner, span) if span and not revoked else None
+    visible = {**data, "span": _withhold(span)} if span and revoked else data
+    return {**note, "data": visible, "derived": {
+        "stale": stale, "invalidated": revoked or bool(failure),
+        "needs_review": stale or revoked or bool(failure),
+        "source_check": "withheld_source_revoked" if revoked else
+                        f"failed: {failure}" if failure else "passed" if span else "not_applicable",
+        "interpretation": "user_authored_not_verified", "counts_as_work_evidence": False}}
+
+
+def session_view(owner: int, session: dict) -> dict:
+    entry, revoked = _version_entry(session), revoked_source_ids(session)
+    sources, blocked = [], []
+    for role in ("transcript", "code"):
+        ref = entry.get(role)
+        if ref and ref["source_id"] in revoked:
+            sources.append({**ref, "role": role, "text": None, "revoked": True})
+            blocked.append(ref["source_id"])
+        elif ref:
+            sources.append({**ref, "role": role, "revoked": False,
+                            "text": store.get(owner, SOURCE, ref["source_id"])["data"]["text"]})
+    analysis = analyse(owner, session) if not blocked else {
+        "version": entry["version"], "status": "withheld_source_revoked", "revoked_source_ids": blocked,
+        "generated_walkthrough": {"status": "not_configured", "reason": "source revoked"}}
+    return {**session, "derived": {"sources": sources, "analysis": analysis,
+                                   "notes": [note_view(owner, session, n) for n in _children(owner, NOTE, "session_id", session["id"])]}}
+
+
+def session_dependents(owner: int, session: dict) -> dict:
+    concepts = _children(owner, CONCEPT, "session_id", session["id"])
+    concept_ids = {c["id"] for c in concepts}
+    practice = [p for p in store.list_records(owner, PRACTICE) if p["data"]["concept_id"] in concept_ids]
+    bridge = [b for b in store.list_records(owner, BRIDGE) if b["data"]["concept_id"] in concept_ids]
+    return {"source_ids": sorted(all_source_ids(session)),
+            "revoked_source_ids": sorted(revoked_source_ids(session)),
+            "concept_ids": sorted(concept_ids), "practice_ids": sorted(p["id"] for p in practice),
+            "bridge_ids": sorted(b["id"] for b in bridge),
+            "note_ids": sorted(n["id"] for n in _children(owner, NOTE, "session_id", session["id"])),
+            "effect": "revocation withholds source text, quotes, analysis and export, and removes dependent "
+                      "items from mastery and bridge use; stored bytes and history are kept for audit"}
+
+
+def practice_view(owner: int, item: dict) -> dict:
+    return {**practice_record(owner, item), "derived": {
+        "revoked": _span_revoked(owner, item["data"]["span"]),
+        "eligibility_issues": item_eligibility(owner, item),
+        "attempts": _children(owner, ATTEMPT, "practice_id", item["id"]),
+        "reviews": _children(owner, REVIEW, "practice_id", item["id"]),
+        "challenges": _children(owner, CHALLENGE, "practice_id", item["id"]),
+        "attempt_states": attempt_states(owner, item)}}
+
+
+def intake_limits() -> dict:
+    return {"max_source_bytes": MAX_SOURCE_BYTES, "max_source_lines": MAX_SOURCE_LINES,
+            "max_session_bytes": MAX_SESSION_BYTES, "max_versions": MAX_VERSIONS,
+            "sources_per_version": ["transcript", "code"], "encoding": "utf-8 text only",
+            "not_supported": ["multi-file upload", "archives", "binary files", "file paths"],
+            "planning_envelope_not_adopted": {"per_file": "10 MiB", "files": 100, "per_session": "50 MiB"}}
+
+
+def stored_session_bytes(owner: int, session: dict) -> int:
+    total = 0
+    for entry in session["data"]["versions"]:
+        for role in ("transcript", "code"):
+            ref = entry.get(role)
+            if ref:
+                total += ref.get("bytes") or len(store.get(owner, SOURCE, ref["source_id"])["data"]["text"].encode("utf-8"))
+    return total
+
+
+def new_version(owner: int, version: int, text: str, code: str | None, code_version: str | None,
+                prior_bytes: int = 0) -> dict:
+    if version > MAX_VERSIONS:
+        _fail(413, f"too many source versions (limit {MAX_VERSIONS}); start a new session")
+    check_source_text(text, "transcript")
+    if code is None and code_version is not None:
+        _fail(422, "code_version requires a code source")
+    if code is not None:
+        check_source_text(code, "code")
+    added = sum(len(c.encode("utf-8")) for c in (text, code) if c is not None)
+    if prior_bytes + added > MAX_SESSION_BYTES:
+        _fail(413, f"session source total would exceed {MAX_SESSION_BYTES} bytes across versions")
+    entry = {"version": version, "created_at": store.now(), "code_version": code_version or None}
+    for role, content in (("transcript", text), ("code", code)):
+        if content is None:
+            entry[role] = None
+            continue
+        record = store.create(owner, SOURCE, {"version": version, "role": role,
+                                              "text": content, "sha256": store.content_hash(content),
+                                              "line_count": len(split_lines(content)),
+                                              "bytes": len(content.encode("utf-8")), "executed": False})
+        entry[role] = {"source_id": record["id"], "sha256": record["data"]["sha256"],
+                       "line_count": record["data"]["line_count"], "bytes": record["data"]["bytes"]}
+    return entry
+
+
+def export_markdown(owner: int, session: dict) -> str:
+    data, entry = session["data"], _version_entry(session)
+    analysis = analyse(owner, session)
+    concepts = [concept_view(owner, c) for c in _children(owner, CONCEPT, "session_id", session["id"])]
+    current = [c for c in concepts if not c["derived"]["stale"] and c["derived"]["source_check"] == "passed"]
+    annotations = [note_view(owner, session, n) for n in _children(owner, NOTE, "session_id", session["id"])]
+    notes = [n for n in annotations if n["data"].get("publication", "private") == "public" and not n["derived"]["needs_review"]]
+    out = [f"# {data['title']}", "",
+           "Static source excerpts only. No generated explanation, no executed code, not an assessment of ability.", "",
+           "## Sources", ""]
+    for role in ("transcript", "code"):
+        ref = entry.get(role)
+        if ref:
+            out.append(f"- {role}: version {entry['version']}, sha256 `{ref['sha256']}`, {ref['line_count']} lines")
+    if entry.get("code") and entry.get("code_version"):
+        out.append(f"- code version as supplied: {entry['code_version']}")
+    out += ["", "## Unknowns", ""] + [f"- {u}" for u in analysis["unknowns"]]
+    out += ["", "## Concepts (exposure is not mastery)", ""]
+    for concept in current:
+        c, span = concept["data"], concept["data"]["span"]
+        out.append(f"- **{c['name']}**: {span['source']} lines {span['lines'][0]}-{span['lines'][1]} "
+                   f"({span['label']}); stage {concept['derived']['assessment']['stage']} (provisional)")
+        out += [f"  > {_normalise(check['quote'])}" for check in span["quotes"]]
+    if len(concepts) > len(current):
+        out.append(f"- {len(concepts) - len(current)} concept(s) excluded because the source changed or failed re-check")
+    open_refs = [r for r in analysis["references"] if r["state"] != "supported"]
+    out += ["", "## Open questions (unresolved references)", ""]
+    out += [f"- transcript line {r['line']} \"{r['phrase']}\": {r['state']}; {r['reason']}" for r in open_refs] or ["- none detected"]
+    out += ["", "## Notes", ""]
+    for note in notes:
+        n = note["data"]
+        label = n.get("note_type", "note").replace("_", " ")
+        title = f" — {_normalise(n['title'])}" if n.get("title") else ""
+        out.append(f"- {label}{title} (user-authored, interpretation not verified): {_normalise(n['text'])}")
+        if span := n.get("span"):
+            out.append(f"  Source: {span['source']} version {span['session_version']}, "
+                       f"lines {span['lines'][0]}-{span['lines'][1]}, sha256 `{span['sha256']}`")
+    if not notes:
+        out.append("- no current public notes")
+    return "\n".join(out) + "\n"
+
+
+def bridge_snapshot(owner: int, concept: dict) -> dict:
+    view = concept_view(owner, concept)
+    found = view["derived"]["assessment"]
+    return {"concept_revision": concept["revision"], "stage": found["stage"],
+            "independent_valid_attempt_ids": found["independent_valid_attempt_ids"],
+            "exposure_count": view["derived"]["exposure"]["count"],
+            "session_version": concept["data"]["span"]["session_version"],
+            "source_sha256": concept["data"]["span"]["sha256"],
+            "revoked": view["derived"]["revoked"], "source_check": view["derived"]["source_check"],
+            "stale": view["derived"]["stale"] or view["derived"]["source_check"] != "passed"}
+
+
+def check_bridge_wording(wording: str, stage: str) -> str:
+    text = wording.strip()
+    if not text.startswith(BRIDGE_PREFIXES):
+        _fail(422, "wording must start with a learning-only label: 'Studied ', 'Self-study:' or 'Assessed in practice:'")
+    if text.startswith("Assessed in practice:") and STAGES.index(stage) < STAGES.index("can_explain"):
+        _fail(422, "'Assessed in practice:' needs a valid reviewed assessment; use 'Studied ' or 'Self-study:'")
+    terms = sorted({m.group(0).lower() for m in CAREER_TERMS.finditer(text)})
+    if terms:
+        _fail(422, f"learning notes cannot make work, ownership or expertise claims: {', '.join(terms)}")
+    if re.search(r"\d", text):
+        _fail(422, "learning notes cannot contain numbers or metrics")
+    return text
+
+
+def bridge_view(owner: int, proposal: dict) -> dict:
+    data = proposal["data"]
+    current = bridge_snapshot(owner, store.get(owner, CONCEPT, data["concept_id"]))
+    stale = current["stale"]
+    if data["status"] in ("proposed", "deferred"):
+        stale = stale or (data["wording"].startswith("Assessed in practice:")
+                          and STAGES.index(current["stage"]) < STAGES.index("can_explain"))
+    return {**proposal, "derived": {"stale": stale, "source_revoked": current["revoked"],
+                                    "source_check": current["source_check"]}}
+
+
+def _domain_errors(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except store.DomainError as exc:
+            raise HTTPException(exc.status, exc.detail) from None
+    return wrapper
+
+
+def build_router(current_user):
+    router = APIRouter(prefix="/api/workspace", tags=["workspace-learning"])
+
+    @router.get("/learning/limits")
+    def get_limits(user=Depends(current_user)):
+        return intake_limits()
+
+    @router.get("/sessions")
+    @_domain_errors
+    def list_sessions(user=Depends(current_user)):
+        return store.list_records(user.id, SESSION)
+
+    @router.post("/sessions")
+    @_domain_errors
+    def create_session(body: SessionIn, user=Depends(current_user)):
+        with store.transaction():
+            entry = new_version(user.id, 1, body.text, body.code, body.code_version)
+            session = store.create(user.id, SESSION, {
+                "title": body.title.strip(), "source_label": body.source_label, "publication": body.publication,
+                "current_version": 1, "versions": [entry], "executed": False, "model_calls": 0})
+            return session_view(user.id, session)
+
+    @router.get("/sessions/{session_id}")
+    @_domain_errors
+    def get_session(session_id: str, user=Depends(current_user)):
+        return session_view(user.id, store.get(user.id, SESSION, session_id))
+
+    @router.get("/sessions/{session_id}/sources/{source_id}")
+    @_domain_errors
+    def get_cited_source(session_id: str, source_id: str, user=Depends(current_user)):
+        """Read an immutable session source by exact ID, never substitute the current version."""
+        with store.transaction():
+            session = store.get(user.id, SESSION, session_id)
+            if source_id not in all_source_ids(session):
+                _fail(404, "record not found")
+            if source_id in revoked_source_ids(session):
+                _fail(403, "source_revoked: cited source text is withheld")
+            source = store.get(user.id, SOURCE, source_id)
+            entry = next((entry for entry in session["data"]["versions"]
+                          if any(entry.get(role, {}) and entry[role]["source_id"] == source_id
+                                 for role in ("transcript", "code"))), None)
+            if entry is None or source["data"]["sha256"] != store.content_hash(source["data"]["text"]):
+                _fail(409, "cited source identity or integrity failed")
+            return {**source, "session_id": session_id, "session_version": entry["version"],
+                    "current_version": session["data"]["current_version"]}
+
+    @router.post("/sessions/{session_id}/versions")
+    @_domain_errors
+    def add_version(session_id: str, body: VersionIn, user=Depends(current_user),
+                    if_match: str | None = Header(default=None)):
+        expected = store.require_version(if_match)
+        with store.transaction():
+            session = store.get(user.id, SESSION, session_id)
+            _require_not_revoked(session)
+            if session["revision"] != expected:
+                _fail(412, f"revision conflict; current revision is {session['revision']}")
+            version = session["data"]["current_version"] + 1
+            entry = new_version(user.id, version, body.text, body.code, body.code_version,
+                                stored_session_bytes(user.id, session))
+
+            def add(data):
+                data["versions"].append(entry)
+                data["current_version"] = version
+                return data
+            return session_view(user.id, store.mutate(user.id, SESSION, session_id, expected, add))
+
+    @router.post("/sessions/{session_id}/publication")
+    @_domain_errors
+    def set_publication(session_id: str, body: PublicationIn, user=Depends(current_user),
+                        if_match: str | None = Header(default=None)):
+        return store.mutate(user.id, SESSION, session_id, if_match,
+                            lambda d: {**d, "publication": body.publication})
+
+    @router.post("/sessions/{session_id}/notes")
+    @_domain_errors
+    def add_note(session_id: str, body: NoteIn, user=Depends(current_user),
+                 if_match: str | None = Header(default=None)):
+        with store.transaction():
+            session = store.get(user.id, SESSION, session_id)
+            _require_not_revoked(session)
+            expected = store.require_version(if_match)
+            if session["revision"] != expected:
+                _fail(412, f"revision conflict; current revision is {session['revision']}")
+            check_source_text(body.text, "annotation")
+            if body.title is not None:
+                check_source_text(body.title, "annotation title")
+            if body.note_type == "glossary" and not body.title:
+                _fail(422, "glossary entry requires a term in title")
+            if body.note_type == "bookmark" and body.citation is None:
+                _fail(422, "bookmark requires a cited source span")
+            span = None
+            if body.citation is not None:
+                c = body.citation
+                span = _span_ref(user.id, session, c.source, c.start, c.end, [c.quote])
+                if (span["source_id"], span["sha256"], span["session_version"]) != (c.source_id, c.sha256, c.session_version):
+                    _fail(409, "annotation citation identity changed; select the source again")
+                if failure := recheck_span(user.id, span):
+                    _fail(409, f"annotation source integrity failed: {failure}")
+            note = store.create(user.id, NOTE, {
+                "session_id": session_id, "session_version": session["data"]["current_version"],
+                "text": body.text, "publication": body.publication, "label": "user_note",
+                "note_type": body.note_type, "title": body.title, "span": span,
+                "authorship": "owner", "interpretation": "not_verified", "counts_as_work_evidence": False})
+            # Notes are part of the exported session snapshot. An append invalidates a fetched
+            # session revision so a concurrent export cannot silently use a different note set.
+            updated = store.mutate(user.id, SESSION, session_id, expected,
+                                   lambda d: {**d, "notes_revision": d.get("notes_revision", 0) + 1})
+            return {**note_view(user.id, updated, note), "session_revision": updated["revision"]}
+
+    @router.get("/sessions/{session_id}/export")
+    @_domain_errors
+    def export_session(session_id: str, user=Depends(current_user),
+                       if_match: str | None = Header(default=None)):
+        with store.transaction():
+            session = store.get(user.id, SESSION, session_id)
+            if if_match is not None and session["revision"] != store.require_version(if_match):
+                _fail(412, f"revision conflict; current revision is {session['revision']}")
+            if session["data"]["publication"] != "public":
+                _fail(403, "export blocked: session publication is private")
+            if revoked_source_ids(session):
+                _fail(403, "export blocked: a source in this session was revoked")
+            text = export_markdown(user.id, session)
+        return PlainTextResponse(text, media_type="text/markdown; charset=utf-8")
+
+    @router.get("/sessions/{session_id}/dependents")
+    @_domain_errors
+    def get_dependents(session_id: str, user=Depends(current_user)):
+        return session_dependents(user.id, store.get(user.id, SESSION, session_id))
+
+    def _revoke(owner, session_id, if_match, transform):
+        with store.transaction():
+            session = store.get(owner, SESSION, session_id)
+            store.require_version(if_match)
+            _require_not_revoked(session)
+            updated = store.mutate(owner, SESSION, session_id, if_match, transform)
+            return {**session_view(owner, updated), "dependents": session_dependents(owner, updated)}
+
+    @router.post("/sessions/{session_id}/revoke")
+    @_domain_errors
+    def revoke_session(session_id: str, body: RevokeIn, user=Depends(current_user),
+                       if_match: str | None = Header(default=None)):
+        return _revoke(user.id, session_id, if_match, lambda d: {**d, "revocation": {
+            "scope": "session", "reason": body.reason, "actor": "owner", "at": store.now()}})
+
+    @router.post("/sessions/{session_id}/sources/{source_id}/revoke")
+    @_domain_errors
+    def revoke_source(session_id: str, source_id: str, body: RevokeIn, user=Depends(current_user),
+                      if_match: str | None = Header(default=None)):
+        session = store.get(user.id, SESSION, session_id)
+        if source_id not in all_source_ids(session):
+            _fail(404, "record not found")
+        if source_id in revoked_source_ids(session):
+            _fail(409, "source already revoked")
+
+        def add(data):
+            data.setdefault("revoked_sources", []).append(
+                {"source_id": source_id, "reason": body.reason, "actor": "owner", "at": store.now()})
+            return data
+        return _revoke(user.id, session_id, if_match, add)
+
+    @router.get("/concepts")
+    @_domain_errors
+    def list_concepts(session_id: str | None = None, user=Depends(current_user)):
+        return [concept_record(user.id, r) for r in store.list_records(user.id, CONCEPT)
+                if session_id is None or r["data"]["session_id"] == session_id]
+
+    @router.post("/concepts")
+    @_domain_errors
+    def create_concept(body: ConceptIn, user=Depends(current_user)):
+        with store.transaction():
+            session = store.get(user.id, SESSION, body.session_id)
+            identity = (body.source_id, body.source_sha256, body.session_version)
+            if any(v is not None for v in identity) and any(v is None for v in identity):
+                _fail(422, "concept citation identity requires source_id, source_sha256 and session_version together")
+            if body.source_id is not None:
+                entry = _version_entry(session)
+                ref = entry.get(body.source)
+                if ref is None or identity != (ref["source_id"], ref["sha256"], entry["version"]):
+                    _fail(409, "concept citation identity changed; select the current source again")
+            span = _span_ref(user.id, session, body.source, body.source_start, body.source_end, [body.quote])
+            if failure := recheck_span(user.id, span):
+                _fail(409, f"concept source integrity failed: {failure}")
+            concept = store.create(user.id, CONCEPT, {
+                "name": body.name.strip(), "skill_id": body.skill_id, "session_id": body.session_id,
+                "alias_status": "none", "span": span,
+                "exposure": [{"at": store.now(), "basis": "source-validated concept record"}]})
+            return concept_view(user.id, concept)
+
+    @router.get("/concepts/{concept_id}")
+    @_domain_errors
+    def get_concept(concept_id: str, user=Depends(current_user)):
+        return concept_view(user.id, store.get(user.id, CONCEPT, concept_id))
+
+    @router.get("/practice")
+    @_domain_errors
+    def list_practice(concept_id: str | None = None, user=Depends(current_user)):
+        return [practice_record(user.id, r) for r in store.list_records(user.id, PRACTICE)
+                if concept_id is None or r["data"]["concept_id"] == concept_id]
+
+    @router.post("/practice")
+    @_domain_errors
+    def create_practice(body: PracticeIn, user=Depends(current_user)):
+        points = [p.strip() for p in body.expected_points]
+        if not all(points):
+            _fail(422, "expected points cannot be blank")
+        if body.basis == "source_fact" and not body.quotes:
+            _fail(422, "quotes required: a source-fact item needs at least one exact quote from the cited lines")
+        with store.transaction():
+            concept = store.get(user.id, CONCEPT, body.concept_id)
+            if _stale(user.id, concept["data"]["span"]):
+                _fail(409, "concept source changed; record the concept against the current version first")
+            session = store.get(user.id, SESSION, concept["data"]["session_id"])
+            span = _span_ref(user.id, session, body.source, body.source_start, body.source_end, body.quotes)
+            if body.basis == "source_fact" and span["unresolved_references"]:
+                _fail(422, "cited lines contain an unresolved teacher reference; it cannot be quizzed as fact "
+                           "(use basis 'hypothetical' for practice only)")
+            item = store.create(user.id, PRACTICE, {
+                "concept_id": concept["id"], "concept_revision": concept["revision"], "mode": body.mode,
+                "basis": body.basis, "label": "hypothetical scenario" if body.basis == "hypothetical" else "source fact",
+                "prompt": body.prompt, "hints": body.hints, "span": span,
+                "source_check": {"status": "passed" if body.basis == "source_fact" else "not_applicable_hypothetical",
+                                 "quotes": span["quotes"], "interpretation": "not_verified", "checked_at": store.now()},
+                "rubric": {"version": 1, "status": "user_authored_unreviewed", "points": points,
+                           "author": "owner", "reviews": []},
+                "status": "active", "grading": "manual_review_only", "policy_version": POLICY_VERSION})
+            return practice_view(user.id, item)
+
+    @router.get("/practice/{practice_id}")
+    @_domain_errors
+    def get_practice(practice_id: str, user=Depends(current_user)):
+        return practice_view(user.id, store.get(user.id, PRACTICE, practice_id))
+
+    @router.post("/practice/{practice_id}/rubric-review")
+    @_domain_errors
+    def review_rubric(practice_id: str, body: RubricReviewIn, user=Depends(current_user),
+                      if_match: str | None = Header(default=None)):
+        def apply(data):
+            if data["status"] != "active":
+                _fail(409, "item is retired")
+            if body.decision == "confirm" and (data["basis"] != "source_fact" or data["source_check"]["status"] != "passed"):
+                _fail(409, "only source-checked source-fact items can have a reviewed rubric")
+            data["rubric"]["reviews"].append({"decision": body.decision, "note": body.note,
+                                              "at": store.now(), "reviewer": "owner_self_review"})
+            if body.decision == "confirm":
+                data["rubric"]["status"] = "user_reviewed"
+            else:
+                data["status"] = "retired"
+            return data
+        with store.transaction():
+            item = store.get(user.id, PRACTICE, practice_id)
+            if body.decision == "confirm" and _span_revoked(user.id, item["data"]["span"]):
+                _fail(409, "source_revoked: a revoked source cannot back a reviewed rubric")
+            return practice_view(user.id, store.mutate(user.id, PRACTICE, practice_id, if_match, apply))
+
+    @router.post("/practice/{practice_id}/attempts")
+    @_domain_errors
+    def add_attempt(practice_id: str, body: AttemptIn, user=Depends(current_user)):
+        if not body.answer.strip() and not body.dont_know:
+            _fail(422, "answer is blank; nothing is recorded or graded for an interrupted attempt")
+        with store.transaction():
+            item = store.get(user.id, PRACTICE, practice_id)
+            if item["data"]["status"] != "active":
+                _fail(409, "item is retired")
+            if _span_revoked(user.id, item["data"]["span"]):
+                _fail(409, "source_revoked: practice on a revoked source is closed")
+            prior = _children(user.id, ATTEMPT, "practice_id", practice_id)
+            attempt = store.create(user.id, ATTEMPT, {
+                "practice_id": practice_id, "practice_revision": item["revision"],
+                "rubric_version": item["data"]["rubric"]["version"], "sequence": len(prior) + 1,
+                "answer": body.answer, "hinted": body.hinted, "revealed": body.revealed,
+                "dont_know": body.dont_know, "repeat": bool(prior),
+                "after_reveal": any(p["data"]["revealed"] for p in prior),
+                "independent": not (body.hinted or body.revealed or body.dont_know or prior),
+                "grading": "not_graded",
+                "grading_note": "No automatic grade; review against the rubric to record feedback."})
+            derived = {}
+            if body.revealed:
+                derived["revealed_points"] = item["data"]["rubric"]["points"]
+            if body.hinted:
+                derived["hints"] = item["data"]["hints"]
+            return {**attempt, "derived": derived}
+
+    @router.post("/practice/{practice_id}/attempts/{attempt_id}/review")
+    @_domain_errors
+    def review_attempt(practice_id: str, attempt_id: str, body: ReviewIn, user=Depends(current_user)):
+        with store.transaction():
+            item = store.get(user.id, PRACTICE, practice_id)
+            attempt = store.get(user.id, ATTEMPT, attempt_id)
+            if attempt["data"]["practice_id"] != practice_id:
+                _fail(404, "record not found")
+            total = len(item["data"]["rubric"]["points"])
+            met = sorted(set(body.points_met))
+            if any(i < 0 or i >= total for i in met):
+                _fail(422, f"points_met must be indexes 0-{total - 1}")
+            if body.verdict == "meets" and (len(met) != total or attempt["data"]["dont_know"]):
+                _fail(422, "'meets' needs every rubric point met on a substantive answer")
+            return store.create(user.id, REVIEW, {
+                "practice_id": practice_id, "attempt_id": attempt_id,
+                "rubric_version": item["data"]["rubric"]["version"], "verdict": body.verdict,
+                "points_met": met, "note": body.note, "reviewer": "owner_self_review"})
+
+    @router.post("/practice/{practice_id}/challenge")
+    @_domain_errors
+    def challenge(practice_id: str, body: ChallengeIn, user=Depends(current_user)):
+        with store.transaction():
+            store.get(user.id, PRACTICE, practice_id)
+            if body.attempt_id is not None and store.get(user.id, ATTEMPT, body.attempt_id)["data"]["practice_id"] != practice_id:
+                _fail(404, "record not found")
+            return store.create(user.id, CHALLENGE, {
+                "practice_id": practice_id, "attempt_id": body.attempt_id, "reason": body.reason,
+                "status": "open", "outcome": None, "resolved_at": None, "note": None})
+
+    @router.post("/practice/{practice_id}/challenges/{challenge_id}/resolve")
+    @_domain_errors
+    def resolve_challenge(practice_id: str, challenge_id: str, body: ResolveIn, user=Depends(current_user),
+                          if_match: str | None = Header(default=None)):
+        expected = store.require_version(if_match)
+        with store.transaction():
+            current = store.get(user.id, CHALLENGE, challenge_id)
+            if current["data"]["practice_id"] != practice_id:
+                _fail(404, "record not found")
+            if current["data"]["status"] != "open":
+                _fail(409, "challenge already resolved")
+            resolved = store.mutate(user.id, CHALLENGE, challenge_id, expected, lambda d: {
+                **d, "status": "resolved", "outcome": body.outcome, "note": body.note, "resolved_at": store.now()})
+            if body.outcome == "retire_item":
+                item = store.get(user.id, PRACTICE, practice_id)
+                store.mutate(user.id, PRACTICE, practice_id, item["revision"], lambda d: {**d, "status": "retired"})
+            return resolved
+
+    @router.get("/bridge")
+    @_domain_errors
+    def list_bridge(user=Depends(current_user)):
+        return [bridge_view(user.id, p) for p in store.list_records(user.id, BRIDGE)]
+
+    @router.post("/bridge")
+    @_domain_errors
+    def create_bridge(body: BridgeIn, user=Depends(current_user)):
+        with store.transaction():
+            concept = store.get(user.id, CONCEPT, body.concept_id)
+            snapshot = bridge_snapshot(user.id, concept)
+            if snapshot["revoked"]:
+                _fail(409, "source_revoked: a revoked source cannot back a bridge proposal")
+            if snapshot["stale"]:
+                _fail(409, f"concept source changed or failed re-check ({snapshot['source_check']}); refresh the concept first")
+            proposal = store.create(user.id, BRIDGE, {
+                "concept_id": concept["id"], "wording": check_bridge_wording(body.wording, snapshot["stage"]),
+                "destination": body.destination, "action": "add_learning_note", "status": "proposed",
+                "evidence": snapshot, "policy_version": POLICY_VERSION,
+                "caveats": ["Learning-only note; not an employment, production, ownership or impact claim.",
+                            "Assessment stages are provisional and self-reviewed."],
+                "career_effect": "none", "counts_as_work_evidence": False, "publication": "private", "note": None,
+                "history": [{"status": "proposed", "actor": "owner", "at": store.now()}]})
+            return bridge_view(user.id, proposal)
+
+    @router.get("/bridge/{bridge_id}")
+    @_domain_errors
+    def get_bridge(bridge_id: str, user=Depends(current_user)):
+        return bridge_view(user.id, store.get(user.id, BRIDGE, bridge_id))
+
+    @router.post("/bridge/{bridge_id}/decision")
+    @_domain_errors
+    def decide_bridge(bridge_id: str, body: BridgeDecisionIn, user=Depends(current_user),
+                      if_match: str | None = Header(default=None)):
+        expected = store.require_version(if_match)
+        status = {"accept": "accepted", "reject": "rejected", "defer": "deferred"}[body.decision]
+        with store.transaction():
+            current = bridge_view(user.id, store.get(user.id, BRIDGE, bridge_id))
+            if current["data"]["status"] in ("accepted", "rejected"):
+                _fail(409, f"proposal already {current['data']['status']}")
+            if body.decision == "accept" and current["derived"]["stale"]:
+                _fail(409, "proposal is stale: its evidence changed; create a new proposal")
+
+            def apply(data):
+                data["status"] = status
+                data["history"].append({"status": status, "actor": "owner", "at": store.now()})
+                if status == "accepted":
+                    data["note"] = {"kind": "learning", "text": data["wording"], "publication": "private",
+                                    "counts_as_work_evidence": False}
+                return data
+            return bridge_view(user.id, store.mutate(user.id, BRIDGE, bridge_id, expected, apply))
+
+    return router

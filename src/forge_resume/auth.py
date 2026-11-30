@@ -7,15 +7,24 @@ Security choices, and why:
   the local `claude` CLI. PBKDF2 at 600k rounds is a sound, dependency-free choice.
 - Sessions are opaque random tokens kept server-side (a `sessions` row), so logout and expiry are
   real; the browser cookie carries only the token, never the user id or any signature to forge.
-- The FIRST user to register becomes the admin (that's you); everyone after is a plain user.
+- The `sessions.token` column stores `sha256$<hex digest>` of the cookie token, never the token
+  itself, so a copy of the database cannot be replayed as a cookie. Rows written before this change
+  hold the raw token; such a row is rewritten to its digest in place (same user and expiry) the first
+  time it authenticates, and is never bulk-deleted. That rewrite does not erase raw-token bytes that
+  already exist in older backups, copies of forge.db, journal/WAL files or filesystem snapshots;
+  those stay replayable until the session expires or is logged out, so treat them as secrets.
+- The first owner is provisioned once from the local CLI in a serialized transaction; public registration is disabled.
 """
 
 from __future__ import annotations
 
 import hashlib
 import hmac
+import math
+import re
 import secrets
 import sqlite3
+import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
@@ -26,6 +35,23 @@ from forge_resume import profile  # reuse db_path() / the one SQLite file
 PBKDF2_ROUNDS = 600_000
 SESSION_TTL = timedelta(days=14)
 MIN_PASSWORD_LEN = 8
+MAX_USERNAME_LEN = 200
+MAX_PASSWORD_LEN = 1024
+LOGIN_WINDOW_SECONDS = 60
+LOGIN_PEER_ATTEMPTS = 10
+LOGIN_GLOBAL_ATTEMPTS = 30
+LOGIN_MAX_PEERS = 1024
+DUMMY_PASSWORD_HASH = f"pbkdf2_sha256${PBKDF2_ROUNDS}${'00' * 16}${'00' * 32}"
+SESSION_TOKEN_BYTES = 32
+SESSION_DIGEST_PREFIX = "sha256$"
+# token_urlsafe(32) always yields 43 URL-safe characters; stored digests contain "$" and never match.
+_SESSION_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{43}")
+
+
+class LoginRateLimited(Exception):
+    def __init__(self, retry_after: int):
+        self.retry_after = retry_after
+        super().__init__("Too many sign-in attempts. Try again shortly.")
 
 
 class User(BaseModel):
@@ -54,7 +80,46 @@ def init_db() -> None:
             "expires_at TEXT NOT NULL, "
             "FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE)"
         )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS login_limits ("
+            "bucket TEXT PRIMARY KEY, window_started REAL NOT NULL, attempts INTEGER NOT NULL)"
+        )
         conn.commit()
+
+
+def reserve_login_attempt(peer: str | None) -> None:
+    """Persist a short reservation before password work, serializing concurrent workers.
+
+    Count all accepted login attempts, not only failures, so success cannot reset the budget.
+    Store no credentials or raw peer address. Forwarded headers must not define the peer.
+    Fixed-window limits protect local login only; they do not approve LAN/tunnel deployment.
+    """
+    init_db()
+    current = time.time()
+    peer_bucket = "peer:" + hashlib.sha256((peer or "unknown").encode("utf-8")).hexdigest()
+    limits = (("global", LOGIN_GLOBAL_ATTEMPTS), (peer_bucket, LOGIN_PEER_ATTEMPTS))
+    with closing(sqlite3.connect(profile.db_path(), timeout=10)) as conn:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM login_limits WHERE window_started + ? <= ?",
+                         (LOGIN_WINDOW_SECONDS, current))
+            rows = {}
+            for bucket, limit in limits:
+                row = conn.execute("SELECT window_started, attempts FROM login_limits WHERE bucket = ?",
+                                   (bucket,)).fetchone()
+                rows[bucket] = row
+                if row and row[1] >= limit:
+                    raise LoginRateLimited(max(1, math.ceil(row[0] + LOGIN_WINDOW_SECONDS - current)))
+            if rows[peer_bucket] is None:
+                count = conn.execute("SELECT COUNT(*) FROM login_limits WHERE bucket != 'global'").fetchone()[0]
+                if count >= LOGIN_MAX_PEERS:
+                    raise LoginRateLimited(LOGIN_WINDOW_SECONDS)
+            for bucket, _ in limits:
+                conn.execute(
+                    "INSERT INTO login_limits(bucket, window_started, attempts) VALUES (?, ?, 1) "
+                    "ON CONFLICT(bucket) DO UPDATE SET attempts = attempts + 1",
+                    (bucket, current),
+                )
 
 
 # --- password hashing (stdlib PBKDF2) ---------------------------------------
@@ -91,6 +156,8 @@ def create_user(username: str, password: str, role: str = "user") -> User:
         raise ValueError("username is required")
     if len(password or "") < MIN_PASSWORD_LEN:
         raise ValueError(f"password must be at least {MIN_PASSWORD_LEN} characters")
+    if len(username) > MAX_USERNAME_LEN or len(password) > MAX_PASSWORD_LEN:
+        raise ValueError("username or password exceeds the supported length")
     init_db()
     now = datetime.now(timezone.utc).isoformat()
     try:
@@ -106,10 +173,34 @@ def create_user(username: str, password: str, role: str = "user") -> User:
     return User(id=user_id, username=username, role=role)
 
 
-def register(username: str, password: str) -> User:
-    """Public sign-up: the first ever user is the admin, the rest are plain users."""
-    role = "admin" if count_users() == 0 else "user"
-    return create_user(username, password, role)
+def bootstrap_owner(username: str, password: str) -> User:
+    """Provision one admin from a trusted local terminal, never over the web.
+
+    BEGIN IMMEDIATE serializes independent bootstrap processes; no visitor wins
+    the first-account race. The password is never passed as an argument to CLI.
+    """
+    username = (username or "").strip()
+    if not username:
+        raise ValueError("username is required")
+    if len(password or "") < MIN_PASSWORD_LEN:
+        raise ValueError(f"password must be at least {MIN_PASSWORD_LEN} characters")
+    if len(username) > MAX_USERNAME_LEN or len(password) > MAX_PASSWORD_LEN:
+        raise ValueError("username or password exceeds the supported length")
+    init_db()
+    with closing(sqlite3.connect(profile.db_path(), timeout=10)) as conn:
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM users LIMIT 1").fetchone():
+                raise ValueError("owner already exists")
+            cur = conn.execute(
+                "INSERT INTO users (username,password_hash,role,created_at) VALUES (?,?,?,?)",
+                (username, hash_password(password), "admin", datetime.now(timezone.utc).isoformat()),
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    return User(id=cur.lastrowid, username=username, role="admin")
 
 
 def authenticate(username: str, password: str) -> User | None:
@@ -120,8 +211,8 @@ def authenticate(username: str, password: str) -> User | None:
             ((username or "").strip(),),
         ).fetchone()
     if row is None:
-        # Spend a hash anyway so a missing user and a wrong password take the same time.
-        verify_password(password or "", "pbkdf2_sha256$1$00$00")
+        # Use the current KDF cost for missing users too; this is not an exact timing guarantee.
+        verify_password(password or "", DUMMY_PASSWORD_HASH)
         return None
     if not verify_password(password or "", row[2]):
         return None
@@ -144,41 +235,121 @@ def list_users() -> list[User]:
 
 # --- sessions ---------------------------------------------------------------
 
+def _bearer(token: str | None) -> str | None:
+    """Only well-formed opaque tokens are credentials; a stored digest or malformed value is not."""
+    return token if isinstance(token, str) and _SESSION_TOKEN_RE.fullmatch(token) else None
+
+
+def _session_digest(token: str) -> str:
+    return SESSION_DIGEST_PREFIX + hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+def _session_connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(profile.db_path(), timeout=10)
+    # Zero freed pages on this connection's deletes and token rewrites; journals and backups are unaffected.
+    conn.execute("PRAGMA secure_delete = ON")
+    return conn
+
+
+def _session_row(conn: sqlite3.Connection, key: str):
+    return conn.execute(
+        "SELECT s.expires_at, s.user_id, u.username, u.role "
+        "FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?",
+        (key,),
+    ).fetchone()
+
+
+def _is_expired(expires_at: str, now: datetime) -> bool | None:
+    """None means the stored expiry is unreadable; callers fail closed and leave the row alone."""
+    try:
+        when = datetime.fromisoformat(expires_at)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        return None
+    return when < now
+
+
+def _session_user(row) -> User:
+    return User(id=row[1], username=row[2], role=row[3])
+
+
 def create_session(user_id: int) -> str:
+    """Return the cookie token; only its digest is stored. A plain INSERT never overwrites a row."""
     init_db()
-    token = secrets.token_urlsafe(32)
+    token = secrets.token_urlsafe(SESSION_TOKEN_BYTES)
     expires = (datetime.now(timezone.utc) + SESSION_TTL).isoformat()
-    with closing(sqlite3.connect(profile.db_path())) as conn:
+    with closing(_session_connect()) as conn:
         conn.execute(
             "INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)",
-            (token, user_id, expires),
+            (_session_digest(token), user_id, expires),
         )
         conn.commit()
     return token
 
 
 def user_for_session(token: str | None) -> User | None:
-    if not token:
+    token = _bearer(token)
+    if token is None:
         return None
     init_db()
-    with closing(sqlite3.connect(profile.db_path())) as conn:
-        row = conn.execute(
-            "SELECT s.expires_at, u.id, u.username, u.role "
-            "FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?",
-            (token,),
-        ).fetchone()
-    if row is None:
-        return None
-    if datetime.fromisoformat(row[0]) < datetime.now(timezone.utc):
-        delete_session(token)
-        return None
-    return User(id=row[1], username=row[2], role=row[3])
+    digest = _session_digest(token)
+    now = datetime.now(timezone.utc)
+    with closing(_session_connect()) as conn:
+        # One statement reads both keys from a single snapshot, so a concurrent upgrade cannot
+        # slip between a digest miss and a legacy miss.
+        found = {key: tuple(row) for key, *row in conn.execute(
+            "SELECT s.token, s.expires_at, s.user_id, u.username, u.role "
+            "FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token IN (?, ?)",
+            (digest, token),
+        )}
+        row = found.get(digest)
+        if row is not None:
+            expired = _is_expired(row[0], now)
+            if expired:
+                with conn:
+                    conn.execute("DELETE FROM sessions WHERE token = ? AND expires_at = ?", (digest, row[0]))
+            return _session_user(row) if expired is False else None
+        if token not in found:
+            return None
+        return _upgrade_legacy_session(conn, token, digest, now)
+
+
+def _upgrade_legacy_session(conn: sqlite3.Connection, token: str, digest: str, now: datetime) -> User | None:
+    """Rewrite one valid raw-token row to its digest, keeping user and expiry, under a write lock.
+
+    Concurrent first uses serialize on BEGIN IMMEDIATE; later ones find the digest row the first
+    one wrote. Expired, orphaned, unreadable or ambiguous rows are never upgraded.
+    """
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        legacy = _session_row(conn, token)
+        upgraded = _session_row(conn, digest)
+        if upgraded is not None:
+            if legacy is not None:
+                return None
+            return _session_user(upgraded) if _is_expired(upgraded[0], now) is False else None
+        if legacy is None:
+            return None
+        expired = _is_expired(legacy[0], now)
+        if expired is None:
+            return None
+        if expired:
+            conn.execute("DELETE FROM sessions WHERE token = ? AND expires_at = ?", (token, legacy[0]))
+            return None
+        conn.execute(
+            "UPDATE sessions SET token = ? WHERE token = ? AND user_id = ? AND expires_at = ?",
+            (digest, token, legacy[1], legacy[0]),
+        )
+        return _session_user(legacy)
 
 
 def delete_session(token: str | None) -> None:
-    if not token:
+    """Log out by cookie token; removes the digest row or a not-yet-upgraded raw-token row."""
+    token = _bearer(token)
+    if token is None:
         return
     init_db()
-    with closing(sqlite3.connect(profile.db_path())) as conn:
-        conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
-        conn.commit()
+    with closing(_session_connect()) as conn:
+        with conn:
+            conn.execute("DELETE FROM sessions WHERE token IN (?, ?)", (_session_digest(token), token))

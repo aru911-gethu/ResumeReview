@@ -30,14 +30,22 @@ class Job(BaseModel):
     units: list[tailor.Unit] = Field(default_factory=list)
 
 
+LEGACY_TABLE = "jobs_legacy_unclaimed"
+
+
 def init_db() -> None:
     profile.init_db()
     settings.ensure_dirs()
     with closing(sqlite3.connect(profile.db_path())) as conn:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
+        if cols and "user_id" not in cols:
+            # Single-user-era table: ownership unknown. Quarantine, never default to user 1.
+            conn.execute(f"ALTER TABLE jobs RENAME TO {LEGACY_TABLE}")
+            cols = set()
         conn.execute(
             "CREATE TABLE IF NOT EXISTS jobs ("
             "id INTEGER PRIMARY KEY AUTOINCREMENT, "
-            "user_id INTEGER NOT NULL DEFAULT 1, "
+            "user_id INTEGER NOT NULL, "
             "title TEXT NOT NULL, "
             "company TEXT NOT NULL, "
             "raw_jd TEXT NOT NULL, "
@@ -46,14 +54,45 @@ def init_db() -> None:
             "fit INTEGER NOT NULL, "
             "units TEXT NOT NULL DEFAULT '[]')"
         )
-        # Self-heal DBs created by older single-user builds, where the jobs table
-        # exists but is missing columns added later (CREATE IF NOT EXISTS won't add them).
-        cols = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
-        if "user_id" not in cols:
-            conn.execute("ALTER TABLE jobs ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
-        if "units" not in cols:
+        if cols and "units" not in cols:
             conn.execute("ALTER TABLE jobs ADD COLUMN units TEXT NOT NULL DEFAULT '[]'")
         conn.commit()
+
+
+def count_legacy_jobs() -> int:
+    init_db()
+    with closing(sqlite3.connect(profile.db_path())) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name=?", (LEGACY_TABLE,)).fetchone():
+            return 0
+        return conn.execute(f"SELECT COUNT(*) FROM {LEGACY_TABLE}").fetchone()[0]
+
+
+def claim_legacy_jobs(user_id: int) -> int:
+    """Explicit, local-operator action: assign quarantined legacy jobs to one user.
+
+    Never called by any route. Returns the number of jobs claimed.
+    """
+    init_db()
+    with closing(sqlite3.connect(profile.db_path(), timeout=10)) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE name=?", (LEGACY_TABLE,)).fetchone():
+                conn.rollback()
+                return 0
+            lcols = {r[1] for r in conn.execute(f"PRAGMA table_info({LEGACY_TABLE})")}
+            units = "units" if "units" in lcols else "'[]'"
+            cur = conn.execute(
+                "INSERT INTO jobs (user_id,title,company,raw_jd,requirements,answers,fit,units) "
+                f"SELECT ?,title,company,raw_jd,requirements,answers,fit,{units} FROM {LEGACY_TABLE} ORDER BY id",
+                (user_id,),
+            )
+            n = cur.rowcount
+            conn.execute(f"ALTER TABLE {LEGACY_TABLE} RENAME TO jobs_legacy_claimed")
+            conn.commit()
+            return n
+        except BaseException:
+            conn.rollback()
+            raise
 
 
 def _row_to_job(row: tuple) -> Job:

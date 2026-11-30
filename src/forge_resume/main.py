@@ -8,14 +8,22 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+import sqlite3
+from urllib.parse import urlsplit
 
-from fastapi import Cookie, Depends, FastAPI, HTTPException, Response
-from fastapi.responses import FileResponse
+from fastapi import Cookie, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
+from starlette._utils import get_route_path
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from pydantic import BaseModel, Field
 
-from . import auth, echo, extract, finalize, graph, guard, interview, jobs, llm, refine, research, reviews, tailor, upskill, usersettings, workextract, workgraph, workquestions
+from . import auth, echo, extract, graph, guard, interview, jobs, llm, refine, research, reviews, tailor, upskill, usersettings, workextract, workgraph, workquestions
 from .config import settings
+from . import workspace_career, workspace_discovery, workspace_home, workspace_learning, workspace_ops, workspace_store
+from .workspace_body_limit import LearningIntakeBodyLimit
 from .profile import Profile, load_profile, save_profile
 
 COOKIE = "forge_session"
@@ -24,10 +32,60 @@ COOKIE = "forge_session"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings.ensure_dirs()  # make sure data/ exists before we serve
+    if settings.require_workspace_ui and not _workspace_ui_ready():
+        raise RuntimeError("workspace_ui_missing: build the React frontend before serving")
     yield
 
 
 app = FastAPI(title="forge_resume", version="0.1.0", lifespan=lifespan)
+app.add_middleware(LearningIntakeBodyLimit)
+
+
+@app.middleware("http")
+async def _same_origin_mutations(request: Request, call_next):
+    """Reject cross-origin browser writes and disallowed Host headers.
+
+    Origin and Referer checks cover session-authenticated browser mutations;
+    non-browser clients without either must present a same-origin token header.
+    Authentication remains required on every workspace route.
+    """
+    from fastapi.responses import JSONResponse
+
+    if get_route_path(request.scope).startswith("/api/"):
+        configured = {item.strip().lower() for item in settings.allowed_origins.split(",") if item.strip()}
+        expected = {urlsplit(item).netloc.lower() for item in configured}
+        host = request.headers.get("host", "").lower()
+        if not host or host not in expected:
+            return JSONResponse(status_code=403, content={"detail": "untrusted host"})
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            origin = request.headers.get("origin")
+            referer = request.headers.get("referer")
+            if origin and origin.rstrip("/").lower() not in configured:
+                return JSONResponse(status_code=403, content={"detail": "cross-origin mutation blocked"})
+            if referer:
+                parts = urlsplit(referer)
+                if f"{parts.scheme}://{parts.netloc}".lower() not in configured:
+                    return JSONResponse(status_code=403, content={"detail": "cross-origin mutation blocked"})
+            if request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
+                return JSONResponse(status_code=403, content={"detail": "cross-origin mutation blocked"})
+            if not (origin or referer or request.headers.get("x-forge-request") == "same-origin"):
+                return JSONResponse(status_code=403, content={"detail": "origin or X-Forge-Request required"})
+    return await call_next(request)
+
+
+@app.exception_handler(workspace_store.DomainError)
+async def _workspace_error(request: Request, error: workspace_store.DomainError):
+    from fastapi.responses import JSONResponse
+    return JSONResponse(status_code=error.status, content={"detail": error.detail})
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, error: RequestValidationError):
+    # FastAPI's default validation body includes rejected input. Never reflect credentials.
+    if get_route_path(request.scope) in {"/api/auth/login", "/api/auth/signup"}:
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=422, content={"detail": "Invalid credentials format or length."})
+    return await request_validation_exception_handler(request, error)
 
 
 class JobIn(BaseModel):
@@ -62,8 +120,8 @@ class WorkAnswerIn(BaseModel):
 
 
 class CredentialsIn(BaseModel):
-    username: str
-    password: str
+    username: str = Field(min_length=1, max_length=auth.MAX_USERNAME_LEN)
+    password: str = Field(min_length=1, max_length=auth.MAX_PASSWORD_LEN)
 
 
 class SettingsIn(BaseModel):
@@ -112,17 +170,18 @@ def _set_session_cookie(response: Response, token: str) -> None:
 
 @app.post("/api/auth/signup")
 def signup(body: CredentialsIn, response: Response) -> dict:
-    """Register. The first ever user becomes the admin (you); the rest are plain users."""
-    try:
-        user = auth.register(body.username, body.password)
-    except ValueError as err:
-        raise HTTPException(400, str(err))
-    _set_session_cookie(response, auth.create_session(user.id))
-    return user.model_dump()
+    """Public signup is disabled; provision the first owner with forge bootstrap."""
+    raise HTTPException(403, "public signup disabled; run forge bootstrap locally")
 
 
 @app.post("/api/auth/login")
-def login(body: CredentialsIn, response: Response) -> dict:
+def login(body: CredentialsIn, response: Response, request: Request) -> dict:
+    try:
+        auth.reserve_login_attempt(request.client.host if request.client else None)
+    except auth.LoginRateLimited as error:
+        raise HTTPException(429, str(error), headers={"Retry-After": str(error.retry_after)}) from None
+    except sqlite3.Error:
+        raise HTTPException(503, "Sign-in temporarily unavailable.") from None
     user = auth.authenticate(body.username, body.password)
     if user is None:
         raise HTTPException(401, "invalid username or password")
@@ -214,6 +273,8 @@ def suggest_review_versions(review_id: str, body: SuggestIn, user: auth.User = D
 @app.get("/health")
 def health() -> dict[str, str]:
     """A liveness check. The Docker HEALTHCHECK and the tests hit this."""
+    if settings.require_workspace_ui and not _workspace_ui_ready():
+        raise HTTPException(503, "workspace_ui_missing")
     return {"status": "ok", "app": "forge_resume"}
 
 
@@ -299,19 +360,8 @@ def set_unit(job_id: int, body: UnitIn, user: auth.User = Depends(current_user))
 
 @app.post("/api/jobs/{job_id}/finalize")
 def finalize_job(job_id: int, user: auth.User = Depends(current_user)):
-    """Build the .docx from the job's saved tailored units and return it."""
-    job = jobs.get_job(job_id, user.id)
-    if job is None:
-        raise HTTPException(404, "job not found")
-    if not job.units:
-        raise HTTPException(400, "tailor the job before finalizing")
-    basics = (load_profile(user.id) or Profile()).basics
-    out = finalize.build_docx(job.units, basics, settings.data_dir / f"resume-{user.id}-{job_id}.docx")
-    return FileResponse(
-        out,
-        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        filename=f"resume-{job_id}.docx",
-    )
+    """Legacy export is not a reviewed workspace release; fail closed."""
+    raise HTTPException(409, "legacy_finalize_disabled: use workspace candidate and release flow")
 
 
 @app.get("/api/jobs/{job_id}/echo")
@@ -409,9 +459,86 @@ def answer_workgraph(body: WorkAnswerIn, user: auth.User = Depends(current_user)
     return workgraph.summary(g)
 
 
-# Serve the built React app (frontend/ -> web_dist) when present; otherwise the legacy
+app.include_router(workspace_home.build_router(current_user))
+app.include_router(workspace_career.build_router(current_user))
+app.include_router(workspace_discovery.build_router(current_user))
+app.include_router(workspace_learning.build_router(current_user))
+app.include_router(workspace_ops.build_router(current_user))
+
+# Strict deployment requires the React build; developer mode keeps the legacy
 # vanilla web/ pages. Run `npm run build` in frontend/ to produce web_dist.
-_web_root = Path(__file__).parent / "web_dist"
-if not (_web_root / "index.html").exists():
+def _workspace_index() -> Path:
+    return Path(__file__).parent / "web_dist" / "index.html"
+
+
+def _workspace_ui_ready() -> bool:
+    return _workspace_index().is_file() and _web_root == _workspace_index().parent
+
+
+_web_root = _workspace_index().parent
+if not settings.require_workspace_ui and not _workspace_index().is_file():
     _web_root = Path(__file__).parent / "web"
+
+
+@app.middleware("http")
+async def _require_workspace_ui(request: Request, call_next):
+    if settings.require_workspace_ui and not _workspace_ui_ready():
+        if request.url.path != "/health" and not request.url.path.startswith("/api/"):
+            from fastapi.responses import PlainTextResponse
+            return PlainTextResponse("workspace_ui_missing", status_code=503)
+    return await call_next(request)
+
+
+# Browser-side egress defense (technical design 11.5). The CSP limits what the
+# browser loads or connects to; it does not prove zero egress and is no substitute
+# for a browser test. Sonner injects a runtime <style> element, so style-src allows
+# inline styles; script-src allows no inline script. frame-src covers the
+# same-origin candidate PDF iframe. Ordinary link navigation is not restricted.
+HTML_CSP = "; ".join((
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    "font-src 'self' data:",
+    "connect-src 'self'",
+    "frame-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+))
+
+
+class BrowserSecurityHeaders:
+    """Add browser hardening headers without replacing any a route already set."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        private_api = get_route_path(scope).startswith("/api/")
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                html = headers.get("content-type", "").lower().startswith("text/html")
+                headers.setdefault("X-Content-Type-Options", "nosniff")
+                # no-referrer on the page would make browsers send Origin: null on
+                # same-origin writes, which _same_origin_mutations rejects.
+                headers.setdefault("Referrer-Policy", "same-origin" if html else "no-referrer")
+                if html and "content-security-policy" not in headers:
+                    headers["Content-Security-Policy"] = HTML_CSP
+                    headers.setdefault("X-Frame-Options", "DENY")
+                if private_api:
+                    headers.setdefault("Cache-Control", "no-store")
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+# Added last so it is outermost and also covers middleware-generated rejections.
+app.add_middleware(BrowserSecurityHeaders)
 app.mount("/", StaticFiles(directory=_web_root, html=True), name="web")

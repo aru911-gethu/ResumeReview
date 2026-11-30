@@ -1,0 +1,651 @@
+import { useEffect, useMemo, useRef, useState } from "react"
+import { useResource } from "@/hooks/useResource"
+import { useUnsaved } from "@/hooks/useUnsaved"
+import { href, navigate } from "@/hooks/useHashRoute"
+import { arr, evidenceTitle, obj, reasonText, recordStatus, str, when, ws, WsError, type WsRecord } from "@/lib/workspace"
+import { Btn, Empty, ErrorNotice, Field, Loading, Notice, PageHeader, RecordMeta, SaveState, Segmented, StatusTag, type SaveStatus } from "@/components/workspace/ui"
+import { ResumePreview } from "@/pages/workspace/ResumePreview"
+
+type Rec = WsRecord<Record<string, unknown>>
+
+// Mirrors the release gate's structural allow-lists; anything else must be exact approved public wording of a cited fact.
+const STANDARD_TITLES = ["Resume", "Résumé", "Curriculum Vitae", "CV"]
+const STANDARD_HEADINGS = ["Summary", "Professional Summary", "Experience", "Professional Experience", "Work Experience", "Employment History", "Education", "Skills", "Technical Skills", "Core Competencies", "Certifications", "Projects", "Publications", "Awards", "Languages", "Volunteering", "Contact"]
+const TITLE_HINT = "Release accepts Resume, Résumé, Curriculum Vitae or CV, or the exact official title or approved public wording of a cited public fact."
+const HEADING_HINT = "Use a standard label (e.g. Experience, Skills) or the exact approved public wording of a linked fact; other headings block release."
+
+function approvedWordings(factIds: string[], byId: Map<string, Rec>): { id: string; wording: string }[] {
+  return factIds.flatMap((fid) => {
+    const e = byId.get(fid)
+    if (!e || recordStatus(e.data) !== "approved" || str(e.data.publication) !== "public" || e.data.public_wording_approved !== true) return []
+    const wording = str(e.data.approved_public_wording)
+    return wording ? [{ id: fid, wording }] : []
+  })
+}
+
+function HeadingOptions({ id }: { id: string }) {
+  return <datalist id={id}>{STANDARD_HEADINGS.map((h) => <option key={h} value={h} />)}</datalist>
+}
+
+export interface Section {
+  id: string
+  heading: string
+  original_text: string
+  selected_text: string
+  fact_ids: string[]
+  decision: string | null
+  proposed_text?: string
+  proposal_reason?: string
+}
+
+export function sectionsOf(data: Record<string, unknown>): Section[] {
+  return arr(data.sections).map(obj).map((s) => ({
+    id: str(s.id),
+    heading: str(s.heading),
+    original_text: str(s.original_text),
+    selected_text: typeof s.selected_text === "string" ? s.selected_text : str(s.original_text),
+    fact_ids: arr(s.fact_ids).map(String),
+    // A null decision means "not yet decided"; it must not be shown as Keep.
+    decision: typeof s.decision === "string" ? s.decision : null,
+    proposed_text: typeof s.proposed_text === "string" ? s.proposed_text : undefined,
+    proposal_reason: str(s.proposal_reason) || str(s.reason) || undefined,
+  }))
+}
+
+export function ResumeStudioPage({ id, sub }: { id?: string; sub?: string }) {
+  if (id === "new") return <NewResume opportunityId={sub} />
+  if (id && sub === "preview") return <ResumePreview key={id} id={id} />
+  if (id) return <ResumeCompare id={id} />
+  return <ResumeList />
+}
+
+function ResumeList() {
+  const list = useResource<Rec[]>("/resumes")
+  const opps = useResource<Rec[]>("/opportunities")
+  const oppTitle = (oid: string) => {
+    const o = opps.data?.find((x) => x.id === oid)
+    return o ? `${str(o.data.title)} — ${str(o.data.company)}` : oid
+  }
+  return (
+    <>
+      <PageHeader
+        eyebrow="Resume Studio"
+        title="Drafts, candidates, releases"
+        lede="Your original wording is the default everywhere. Changes are yours, saved exactly, and a document is only downloadable after you approve a validated render."
+        actions={<a className="ws-btn ws-btn--primary" href={href("resumes", "new")}>New draft</a>}
+      />
+      {list.loading && !list.data && <Loading what="résumé drafts" />}
+      {list.error && <ErrorNotice error={list.error} what="résumé drafts" onRetry={() => void list.reload()} />}
+      {list.data?.length === 0 && (
+        <Empty title="No drafts yet">
+          Drafts start from a confirmed role. <a href={href("opportunities")}>Confirm a role</a> first, or start a <a href={href("resumes", "new")}>new draft</a>.
+        </Empty>
+      )}
+      {list.data && list.data.length > 0 && (
+        <table className="ws-table">
+          <caption className="ws-sr">Résumé drafts</caption>
+          <thead>
+            <tr>
+              <th scope="col">Draft</th>
+              <th scope="col">Role</th>
+              <th scope="col">Status</th>
+              <th scope="col">Revision</th>
+              <th scope="col">Updated</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.data.map((r) => (
+              <tr key={r.id}>
+                <th scope="row"><a href={href("resumes", r.id)}>{str(r.data.title, "Untitled draft")}</a></th>
+                <td>{oppTitle(str(obj(r.data.opportunity).id) || str(r.data.opportunity_id))}</td>
+                <td><StatusTag status={obj(r.data.release).candidate_id || obj(r.data.released).candidate_id ? "released" : recordStatus(r.data)} /></td>
+                <td className="ws-mono">{r.revision}</td>
+                <td>{when(r.updated_at)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  )
+}
+
+interface NewSection {
+  heading: string
+  original_text: string
+  fact_ids: string[]
+}
+
+function NewResume({ opportunityId }: { opportunityId?: string }) {
+  const opps = useResource<Rec[]>("/opportunities")
+  const evidence = useResource<Rec[]>("/evidence")
+  const [opp, setOpp] = useState(opportunityId ?? "")
+  const [title, setTitle] = useState("Resume")
+  const [sections, setSections] = useState<NewSection[]>([{ heading: "", original_text: "", fact_ids: [] }])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<WsError | null>(null)
+  const dirty = title !== "Resume" || sections.some((s) => s.heading || s.original_text)
+  useUnsaved(dirty && !busy)
+
+  const confirmed = (opps.data ?? []).filter((o) => ["confirmed", "stale"].includes(recordStatus(o.data)))
+  const approved = (evidence.data ?? []).filter((e) => recordStatus(e.data) === "approved")
+  const set = (i: number, patch: Partial<NewSection>) => setSections(sections.map((s, j) => (j === i ? { ...s, ...patch } : s)))
+  const valid = opp && title.trim() && sections.length > 0 && sections.every((s) => s.original_text.trim())
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    setBusy(true)
+    setError(null)
+    try {
+      const r = await ws.post<Rec>("/resumes", {
+        opportunity_id: opp,
+        title: title.trim(),
+        sections: sections.map((s, i) => ({ id: `section-${i + 1}`, heading: s.heading.trim(), original_text: s.original_text, fact_ids: s.fact_ids })),
+      })
+      setSections([])
+      setTitle("")
+      navigate(href("resumes", r.id))
+    } catch (err) {
+      setError(err instanceof WsError ? err : new WsError(String(err), 0, null))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <PageHeader eyebrow="Resume Studio · new draft" title="Start from your own words" lede="Paste each section of your master résumé exactly as it stands. Nothing is rewritten automatically; the original stays selected until you change it." />
+      <form className="ws-form ws-section" onSubmit={submit}>
+        {opps.error && <ErrorNotice error={opps.error} what="roles" />}
+        <Field label="Confirmed role" required hint={confirmed.length === 0 && opps.data ? "No confirmed roles yet — confirm requirements on a role first." : undefined}>
+          {(i, d) => (
+            <select id={i} aria-describedby={d} className="ws-input" value={opp} onChange={(e) => setOpp(e.target.value)} required>
+              <option value="">Choose a role…</option>
+              {confirmed.map((o) => (
+                <option key={o.id} value={o.id}>{str(o.data.title)} — {str(o.data.company)}</option>
+              ))}
+            </select>
+          )}
+        </Field>
+        <Field label="Document title" required hint={TITLE_HINT}>{(i, d) => <input id={i} aria-describedby={d} className="ws-input" list="ws-titles" value={title} onChange={(e) => setTitle(e.target.value)} required />}</Field>
+        <datalist id="ws-titles">{STANDARD_TITLES.map((t) => <option key={t} value={t} />)}</datalist>
+        <HeadingOptions id="ws-headings" />
+        <Notice tone="info" title="What release accepts">Released section text must exactly equal the approved public wording of a linked approved fact — including text you keep unchanged. You can still draft anything; the gate explains what blocks release.</Notice>
+        <ol className="ws-req-list">
+          {sections.map((s, i) => (
+            <li key={i} className="ws-req-item">
+              <Field label={`Section ${i + 1} heading`} hint={HEADING_HINT}>{(fid, d) => <input id={fid} aria-describedby={d} className="ws-input" list="ws-headings" value={s.heading} onChange={(e) => set(i, { heading: e.target.value })} />}</Field>
+              <Field label="Original text" required hint="Stored verbatim as the original.">{(fid, d) => <textarea id={fid} aria-describedby={d} className="ws-input ws-textarea" rows={5} value={s.original_text} onChange={(e) => set(i, { original_text: e.target.value })} />}</Field>
+              <fieldset className="ws-fieldset">
+                <legend className="ws-label">Linked approved evidence</legend>
+                {approved.length === 0 && <p className="ws-unknown">No approved evidence yet.</p>}
+                {approved.map((e) => (
+                  <label key={e.id} className="ws-check">
+                    <input type="checkbox" checked={s.fact_ids.includes(e.id)} onChange={(ev) => set(i, { fact_ids: ev.target.checked ? [...s.fact_ids, e.id] : s.fact_ids.filter((x) => x !== e.id) })} />
+                    {evidenceTitle(e)}
+                  </label>
+                ))}
+              </fieldset>
+              {sections.length > 1 && <Btn variant="danger" onClick={() => setSections(sections.filter((_, j) => j !== i))}>Remove section</Btn>}
+            </li>
+          ))}
+        </ol>
+        <Btn variant="quiet" onClick={() => setSections([...sections, { heading: "", original_text: "", fact_ids: [] }])}>Add section</Btn>
+        {error && <Notice tone="error" title="Draft not created — your text is still here">{error.message}</Notice>}
+        <div className="ws-row">
+          <Btn type="submit" disabled={busy || !valid}>{busy ? "Creating…" : "Create draft"}</Btn>
+          <a className="ws-btn ws-btn--ghost" href={href("resumes")}>Cancel</a>
+        </div>
+      </form>
+    </>
+  )
+}
+
+const DECISIONS = [
+  { value: "keep", label: "Keep original" },
+  { value: "edit", label: "Edit" },
+  { value: "accept", label: "Accept proposal" },
+  { value: "reject", label: "Reject change" },
+  { value: "defer", label: "Defer" },
+]
+
+function same(a: Section, b: Section) {
+  return a.selected_text === b.selected_text && a.decision === b.decision && a.fact_ids.join() === b.fact_ids.join() && a.heading === b.heading
+}
+
+export type DiffPart = { kind: "same" | "removed" | "added"; text: string }
+
+const DIFF_CELL_LIMIT = 250_000
+
+// Whitespace runs are tokens so trailing/inner spacing changes stay visible; parts concatenate back to the exact inputs.
+export function diffText(before: string, after: string): DiffPart[] {
+  if (before === after) return before ? [{ kind: "same", text: before }] : []
+  const a = before.split(/(\s+)/).filter((t) => t !== "")
+  const b = after.split(/(\s+)/).filter((t) => t !== "")
+  const parts: DiffPart[] = []
+  const push = (kind: DiffPart["kind"], text: string) => {
+    const last = parts[parts.length - 1]
+    if (last && last.kind === kind) last.text += text
+    else parts.push({ kind, text })
+  }
+  if (a.length * b.length > DIFF_CELL_LIMIT) {
+    if (before) push("removed", before)
+    if (after) push("added", after)
+    return parts
+  }
+  const lcs = Array.from({ length: a.length + 1 }, () => new Uint32Array(b.length + 1))
+  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) lcs[i][j] = a[i] === b[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1])
+  let i = 0
+  let j = 0
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      push("same", a[i++])
+      j++
+    } else if (lcs[i + 1][j] >= lcs[i][j + 1]) push("removed", a[i++])
+    else push("added", b[j++])
+  }
+  while (i < a.length) push("removed", a[i++])
+  while (j < b.length) push("added", b[j++])
+  return parts
+}
+
+const MARK = { outline: "1px dashed currentColor" }
+
+function DiffView({ before, after }: { before: string; after: string }) {
+  const parts = diffText(before, after)
+  if (parts.length === 0) return <p className="ws-unknown">Empty in both</p>
+  return (
+    <p className="ws-prose" style={{ whiteSpace: "pre-wrap" }}>
+      {parts.map((p, k) =>
+        p.kind === "same" ? (
+          <span key={k}>{p.text}</span>
+        ) : p.kind === "removed" ? (
+          <del key={k} style={MARK}><span className="ws-sr">only in prior revision: </span>{p.text}</del>
+        ) : (
+          <ins key={k} style={MARK}><span className="ws-sr">only in current revision: </span>{p.text}</ins>
+        ),
+      )}
+    </p>
+  )
+}
+
+interface HistoryEntry {
+  revision: number
+  created_at: string
+  change: string
+  restored_from_revision: number | null
+  is_current: boolean
+  restorable: boolean
+  restore_blocked_reason: string | null
+  title: string
+  sections: Section[]
+}
+
+interface HistoryPage {
+  current_revision: number
+  total: number
+  truncated: boolean
+  revisions: HistoryEntry[]
+}
+
+const CHANGE_LABEL: Record<string, string> = { created: "Created", edited: "Edited", restored: "Restored", release_recorded: "Release recorded", metadata: "Metadata" }
+
+function RevisionHistory({ resumeId, current, dirty, busy, onRestore, onLoadLatest }: {
+  resumeId: string
+  current: Rec
+  dirty: boolean
+  busy: boolean
+  onRestore: (target: number, revision: number) => Promise<WsError | null>
+  onLoadLatest: () => void
+}) {
+  const hist = useResource<HistoryPage>(`/resumes/${encodeURIComponent(resumeId)}/history`)
+  const [selected, setSelected] = useState<number | null>(null)
+  const [error, setError] = useState<WsError | null>(null)
+  const { reload } = hist
+  const listed = hist.data?.current_revision
+  useEffect(() => {
+    if (listed !== undefined && listed < current.revision) void reload()
+  }, [listed, current.revision, reload])
+
+  const page = hist.data
+  const fresh = page?.current_revision === current.revision
+  const entry = page?.revisions.find((x) => x.revision === selected)
+  const currentSections = sectionsOf(current.data)
+  const currentTitle = str(current.data.title)
+
+  async function restore(target: number) {
+    const revision = current.revision
+    if (!window.confirm(`Restore revision ${target} as new draft revision ${revision + 1}? Revision ${revision} and all earlier revisions stay in history; releases are not changed.`)) return
+    setError(null)
+    const failed = await onRestore(target, revision)
+    if (!failed) return setSelected(null)
+    setError(failed)
+    void reload()
+  }
+
+  return (
+    <details className="ws-details ws-section">
+      <summary>Revision history{page ? ` (${page.total})` : ""}</summary>
+      {hist.loading && !page && <Loading what="revision history" />}
+      {hist.error && <ErrorNotice error={hist.error} what="revision history" onRetry={() => void reload()} />}
+      {page && !fresh && (
+        <Notice tone="warn" title={`History lists revision ${page.current_revision}; this page shows revision ${current.revision}`}>
+          <div className="ws-row">
+            {page.current_revision > current.revision ? (
+              <Btn variant="quiet" disabled={dirty} onClick={onLoadLatest}>Load latest revision</Btn>
+            ) : (
+              <Btn variant="quiet" onClick={() => void reload()}>Refresh history</Btn>
+            )}
+          </div>
+        </Notice>
+      )}
+      {page && (
+        <table className="ws-table">
+          <caption className="ws-sr">Saved revisions, newest first</caption>
+          <thead>
+            <tr>
+              <th scope="col">Revision</th>
+              <th scope="col">Saved</th>
+              <th scope="col">Change</th>
+              <th scope="col">Title</th>
+              <th scope="col">Undecided</th>
+              <th scope="col"><span className="ws-sr">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            {page.revisions.map((x) => (
+              <tr key={x.revision} aria-current={x.revision === selected ? "true" : undefined}>
+                <th scope="row" className="ws-mono">{x.revision}{x.is_current ? " (current)" : ""}</th>
+                <td>{when(x.created_at)}</td>
+                <td>{CHANGE_LABEL[x.change] ?? x.change}{x.restored_from_revision ? ` from ${x.restored_from_revision}` : ""}</td>
+                <td>{x.title}</td>
+                <td>{x.sections.filter((s) => s.decision === null).length}</td>
+                <td>{!x.is_current && <Btn variant="quiet" aria-pressed={x.revision === selected} onClick={() => (setError(null), setSelected(x.revision === selected ? null : x.revision))}>Compare</Btn>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {page?.truncated && <p className="ws-meta">Showing the latest {page.revisions.length} of {page.total} revisions.</p>}
+      {entry && (
+        <section className="ws-section" aria-label={`Revision ${entry.revision} compared with current revision ${current.revision}`}>
+          <h2 className="ws-h3">Revision {entry.revision} → current revision {current.revision}</h2>
+          <p className="ws-meta"><del style={MARK}>prior revision only</del> · <ins style={MARK}>current revision only</ins></p>
+          <p className="ws-label">Title</p>
+          <DiffView before={entry.title} after={currentTitle} />
+          <ol className="ws-plain">
+            {sectionsOf({ sections: entry.sections }).map((s) => {
+              const now = currentSections.find((c) => c.id === s.id)
+              return (
+                <li key={s.id}>
+                  <p className="ws-label">{s.heading || "Untitled section"} <span className="ws-mono">{s.id}</span></p>
+                  {now && now.heading !== s.heading && <div className="ws-meta">Heading: <DiffView before={s.heading} after={now.heading} /></div>}
+                  <p className="ws-meta">Decision: {s.decision ?? "undecided"} → {now ? now.decision ?? "undecided" : "section missing"}</p>
+                  {now ? <DiffView before={s.selected_text} after={now.selected_text} /> : <p className="ws-prose" style={{ whiteSpace: "pre-wrap" }}>{s.selected_text}</p>}
+                </li>
+              )
+            })}
+          </ol>
+          {!entry.restorable && entry.restore_blocked_reason && <Notice tone="blocked" title="Cannot restore this revision">{entry.restore_blocked_reason}</Notice>}
+          {dirty && <p className="ws-hint" role="status">Save or discard your unsaved changes before restoring.</p>}
+          {error && (
+            <Notice tone="error" title={error.isConflict ? "The draft changed elsewhere — nothing was restored" : "Restore failed — nothing was changed"}>
+              <p>{error.message}{error.status ? ` (HTTP ${error.status})` : ""}</p>
+              {error.isConflict && <Btn variant="quiet" disabled={dirty} onClick={onLoadLatest}>Load latest revision</Btn>}
+            </Notice>
+          )}
+          <div className="ws-row">
+            <Btn disabled={!entry.restorable || !fresh || dirty || busy} onClick={() => void restore(entry.revision)}>Restore as new draft</Btn>
+          </div>
+        </section>
+      )}
+    </details>
+  )
+}
+
+function ResumeCompare({ id }: { id: string }) {
+  const rec = useResource<Rec>(`/resumes/${encodeURIComponent(id)}`)
+  const evidence = useResource<Rec[]>("/evidence")
+  const [drafts, setDrafts] = useState<Record<string, Section>>({})
+  const [title, setTitle] = useState<string | null>(null)
+  const [save, setSave] = useState<SaveStatus>({ state: "idle" })
+  const [conflictRevision, setConflictRevision] = useState<number | null>(null)
+  const [pane, setPane] = useState<"both" | "original" | "selected">("both")
+
+  const server = useMemo(() => (rec.data ? sectionsOf(rec.data.data) : []), [rec.data])
+  const current = server.map((s) => drafts[s.id] ?? s)
+  const changed = current.filter((s, i) => !same(s, server[i])).length
+  const undecided = current.filter((s) => s.decision === null).length
+  const titleChanged = title !== null && title !== str(rec.data?.data.title)
+  const dirty = changed > 0 || titleChanged
+  useUnsaved(dirty)
+  const [restoring, setRestoring] = useState(false)
+  const dirtyRef = useRef(dirty)
+  dirtyRef.current = dirty
+
+  useEffect(() => {
+    if (dirty && (save.state === "idle" || save.state === "saved")) setSave({ state: "dirty" })
+  }, [dirty, save.state])
+
+  if (rec.loading && !rec.data) return <Loading what="the draft" />
+  if (rec.error && !rec.data) return <ErrorNotice error={rec.error} what="this draft" onRetry={() => void rec.reload()} />
+  if (!rec.data) return null
+  const r = rec.data
+  const d = r.data
+  const evidenceById = new Map((evidence.data ?? []).map((e) => [e.id, e]))
+  const approved = (evidence.data ?? []).filter((e) => recordStatus(e.data) === "approved")
+
+  const edit = (s: Section, patch: Partial<Section>) => setDrafts({ ...drafts, [s.id]: { ...s, ...patch } })
+  const decide = (s: Section, decision: string) => {
+    if (decision === "keep" || decision === "reject") edit(s, { decision, selected_text: s.original_text })
+    else if (decision === "accept" && s.proposed_text !== undefined) edit(s, { decision, selected_text: s.proposed_text })
+    else edit(s, { decision })
+  }
+
+  async function persist(revision: number) {
+    setSave({ state: "saving" })
+    try {
+      const body: Record<string, unknown> = {
+        sections: current.map((s) => ({ id: s.id, heading: s.heading, original_text: s.original_text, selected_text: s.selected_text, fact_ids: s.fact_ids, decision: s.decision })),
+      }
+      if (titleChanged) body.title = (title ?? "").trim()
+      const sent = new Map(current.map((s) => [s.id, s]))
+      const sentTitle = title
+      const next = await ws.patch<Rec>(`/resumes/${encodeURIComponent(id)}`, body, revision)
+      rec.replace(next)
+      // Only drop drafts that were saved; edits typed while the save was in flight stay unsaved.
+      setDrafts((prev) => Object.fromEntries(Object.entries(prev).filter(([sid, s]) => !sent.has(sid) || !same(s, sent.get(sid)!))))
+      setTitle((prev) => (prev === sentTitle ? null : prev))
+      setConflictRevision(null)
+      setSave({ state: "saved", revision: next.revision })
+    } catch (err) {
+      const e = err instanceof WsError ? err : new WsError(String(err), 0, null)
+      if (e.isConflict) {
+        const m = /current revision is (\d+)/.exec(e.message)
+        setConflictRevision(m ? Number(m[1]) : null)
+        setSave({ state: "conflict", message: "the draft was saved elsewhere. Your edits are still here." })
+      } else {
+        setSave({ state: "failed", message: `${e.message}${e.status ? ` (HTTP ${e.status})` : ""}. Your edits are still here.` })
+      }
+    }
+  }
+
+  async function restoreRevision(target: number, revision: number): Promise<WsError | null> {
+    setRestoring(true)
+    try {
+      const next = await ws.post<Rec>(`/resumes/${encodeURIComponent(id)}/restore`, { target_revision: target }, revision)
+      // Edits typed while the request was in flight are kept and resolved through the conflict flow, never replaced.
+      if (dirtyRef.current) {
+        setConflictRevision(next.revision)
+        setSave({ state: "conflict", message: `revision ${target} was restored as revision ${next.revision} while you were editing. Your edits are still here.` })
+      } else {
+        rec.replace(next)
+        setConflictRevision(null)
+        setSave({ state: "saved", revision: next.revision })
+      }
+      return null
+    } catch (err) {
+      return err instanceof WsError ? err : new WsError(String(err), 0, null)
+    } finally {
+      setRestoring(false)
+    }
+  }
+
+  async function overwrite() {
+    const latest = await ws.get<Rec>(`/resumes/${encodeURIComponent(id)}`).catch(() => null)
+    if (!latest) return
+    if (!window.confirm(`Save your ${changed} changed section(s) over revision ${latest.revision}? Changes made elsewhere to those sections will be replaced.`)) return
+    const latestSections = sectionsOf(latest.data)
+    const mine = new Map(current.filter((s, i) => !same(s, server[i])).map((s) => [s.id, s]))
+    rec.replace(latest)
+    setDrafts(Object.fromEntries(latestSections.filter((s) => mine.has(s.id)).map((s) => [s.id, { ...mine.get(s.id)!, original_text: s.original_text }])))
+    setSave({ state: "dirty" })
+  }
+
+  const gate = obj(d.gate)
+  const gateReasons = arr(gate.reasons).map(obj)
+  const reasons = gateReasons.filter((x) => !str(x.section_id)).map(reasonText)
+  return (
+    <>
+      <PageHeader
+        eyebrow="Resume Studio · compare"
+        title={str(d.title, "Untitled draft")}
+        lede="Original on the left, your selected wording on the right. Quality of the selected text has not been evaluated."
+        actions={
+          <>
+            <a className="ws-btn ws-btn--quiet" href={href("resumes", r.id, "preview")}>Preview and release</a>
+            <a className="ws-btn ws-btn--ghost" href={href("resumes")}>All drafts</a>
+          </>
+        }
+      />
+      <RecordMeta record={r} />
+      {gate.ready === false && (
+        <Notice tone="blocked" title="Release blocked">
+          {reasons.length > 0 && <ul className="ws-plain">{reasons.map((x, i) => <li key={i}>{x}</li>)}</ul>}
+          {gateReasons.length > reasons.length && <p>Section-level reasons are shown beside each section.</p>}
+        </Notice>
+      )}
+      <div className="ws-sticky-bar">
+        <SaveState status={save} />
+        <div className="ws-row">
+          <span className="ws-pane-switch">
+            <Segmented label="Columns" value={pane} onChange={setPane} options={[{ value: "both", label: "Both" }, { value: "original", label: "Original" }, { value: "selected", label: "Selected" }]} />
+          </span>
+          {dirty && <Btn variant="ghost" onClick={() => window.confirm("Discard all unsaved changes?") && (setDrafts({}), setTitle(null), setSave({ state: "idle" }))}>Discard</Btn>}
+          {undecided > 0 && dirty && (
+            <Btn variant="quiet" onClick={() => window.confirm(`Mark ${undecided} undecided section(s) as Defer? Their text stays the original.`) && setDrafts({ ...drafts, ...Object.fromEntries(current.filter((s) => s.decision === null).map((s) => [s.id, { ...s, decision: "defer" }])) })}>
+              Defer {undecided} undecided
+            </Btn>
+          )}
+          <Btn disabled={!dirty || undecided > 0 || save.state === "saving" || restoring} title={undecided > 0 ? "Every section needs a decision before saving" : undefined} onClick={() => void persist(r.revision)}>
+            Save {changed > 0 ? `${changed} section${changed === 1 ? "" : "s"}` : "changes"}
+          </Btn>
+        </div>
+      </div>
+      {dirty && undecided > 0 && <p className="ws-hint" role="status">Saving needs a decision on every section — {undecided} still undecided. Nothing is decided for you.</p>}
+      {save.state === "conflict" && (
+        <Notice tone="warn" title="Revision conflict">
+          <p>
+            You edited revision {r.revision}
+            {conflictRevision ? `; the server now has revision ${conflictRevision}` : ""}. Nothing was overwritten.
+          </p>
+          <div className="ws-row">
+            <Btn variant="quiet" onClick={() => void overwrite()}>Review latest and keep my edits</Btn>
+            <Btn variant="ghost" onClick={() => window.confirm("Discard your edits and load the latest revision?") && (setDrafts({}), setTitle(null), setSave({ state: "idle" }), void rec.reload())}>Discard mine, load latest</Btn>
+          </div>
+        </Notice>
+      )}
+      <RevisionHistory resumeId={r.id} current={r} dirty={dirty} busy={restoring || save.state === "saving"} onRestore={restoreRevision} onLoadLatest={() => !dirtyRef.current && void rec.reload()} />
+      <Field label="Document title" hint={TITLE_HINT}>{(i, dsc) => <input id={i} aria-describedby={dsc} className="ws-input" list="ws-titles-c" value={title ?? str(d.title)} onChange={(e) => setTitle(e.target.value)} />}</Field>
+      <datalist id="ws-titles-c">{STANDARD_TITLES.map((t) => <option key={t} value={t} />)}</datalist>
+      <HeadingOptions id="ws-headings-c" />
+      {current.length === 0 && <Empty title="This draft has no sections" />}
+      <ol className={`ws-compare ws-compare--${pane}`}>
+        {current.map((s, i) => {
+          const isDirty = !same(s, server[i])
+          const wordings = approvedWordings(s.fact_ids, evidenceById)
+          const exact = wordings.some((w) => w.wording === s.selected_text)
+          const issues = gateReasons.filter((x) => str(x.section_id) === s.id)
+          return (
+            <li key={s.id} className="ws-compare-row" aria-labelledby={`h-${s.id}`}>
+              <div className="ws-compare-head">
+                <h2 id={`h-${s.id}`} className="ws-h3">{s.heading || "Untitled section"}</h2>
+                <StatusTag status={s.decision ?? "undecided"} label={s.decision ?? "undecided"} />
+                {isDirty && <span className="ws-tag ws-tag--pending">unsaved</span>}
+                {evidence.data && (exact ? <StatusTag status="validated" label="exact approved wording" /> : <StatusTag status="blocked" label={s.fact_ids.length === 0 ? "no linked evidence" : "not approved wording"} />)}
+              </div>
+              <div className="ws-decide">
+                <Field label="Heading" hint={HEADING_HINT}>{(fid, dsc) => <input id={fid} aria-describedby={dsc} className="ws-input" list="ws-headings-c" value={s.heading} onChange={(e) => edit(s, { heading: e.target.value })} />}</Field>
+              </div>
+              <div className="ws-compare-cols">
+                <section className="ws-col ws-col--orig" aria-label="Original">
+                  <p className="ws-label">Original</p>
+                  <p className="ws-prose">{s.original_text}</p>
+                </section>
+                <section className="ws-col ws-col--sel" aria-label="Selected">
+                  <label className="ws-label" htmlFor={`sel-${s.id}`}>Selected</label>
+                  <textarea
+                    id={`sel-${s.id}`}
+                    className="ws-input ws-textarea"
+                    rows={Math.max(3, Math.ceil(s.selected_text.length / 70))}
+                    value={s.selected_text}
+                    onChange={(e) => edit(s, { selected_text: e.target.value, decision: e.target.value === s.original_text ? "keep" : "edit" })}
+                  />
+                  {wordings.length > 0 && !exact && (
+                    <div className="ws-proposal">
+                      <p className="ws-label">Approved public wording of linked facts</p>
+                      {wordings.map((w) => (
+                        <div key={w.id} className="ws-row">
+                          <p className="ws-prose">{w.wording}</p>
+                          <Btn variant="quiet" onClick={() => edit(s, { selected_text: w.wording, decision: w.wording === s.original_text ? "keep" : "edit" })}>Use this exact wording</Btn>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {s.proposed_text !== undefined && (
+                    <div className="ws-proposal">
+                      <p className="ws-label">Proposal (not selected)</p>
+                      <p className="ws-prose">{s.proposed_text}</p>
+                      {s.proposal_reason && <p className="ws-hint">Reason: {s.proposal_reason}</p>}
+                    </div>
+                  )}
+                </section>
+              </div>
+              <fieldset className="ws-fieldset">
+                <legend className="ws-label">Decision</legend>
+                <Segmented
+                  label={`Decision for ${s.heading}`}
+                  value={s.decision ?? ""}
+                  onChange={(v) => decide(s, v)}
+                  options={DECISIONS.map((o) => ({ ...o, disabled: o.value === "accept" && s.proposed_text === undefined, note: o.value === "accept" && s.proposed_text === undefined ? "no proposal" : undefined }))}
+                />
+              </fieldset>
+              <details className="ws-details">
+                <summary>Evidence ({s.fact_ids.length})</summary>
+                {s.fact_ids.map((fid) => {
+                  const ev = evidenceById.get(fid)
+                  return (
+                    <p key={fid} className="ws-meta">
+                      {ev ? <a href={href("evidence", fid)}>{evidenceTitle(ev)}</a> : <span className="ws-mono">{fid}</span>} {ev && <StatusTag status={recordStatus(ev.data)} />}
+                    </p>
+                  )
+                })}
+                {approved.map((e) => (
+                  <label key={e.id} className="ws-check">
+                    <input type="checkbox" checked={s.fact_ids.includes(e.id)} onChange={(ev) => edit(s, { fact_ids: ev.target.checked ? [...s.fact_ids, e.id] : s.fact_ids.filter((x) => x !== e.id) })} />
+                    {evidenceTitle(e)}
+                  </label>
+                ))}
+              </details>
+              {issues.length > 0 && (
+                <ul className="ws-plain ws-issues">
+                  {issues.map((x, k) => <li key={k}>{reasonText(x)}</li>)}
+                </ul>
+              )}
+            </li>
+          )
+        })}
+      </ol>
+    </>
+  )
+}

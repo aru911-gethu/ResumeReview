@@ -1,6 +1,7 @@
 """M1 auth: password hashing, users, sessions, and the auth routes. Offline, temp data dir."""
 
 from fastapi.testclient import TestClient
+import pytest
 
 from forge_resume import auth
 from forge_resume.main import app
@@ -25,8 +26,8 @@ def test_verify_rejects_garbage_hash():
 # --- users ------------------------------------------------------------------
 
 def test_first_user_is_admin_rest_are_users():
-    admin = auth.register("arun", "a-strong-pass")
-    friend = auth.register("sam", "another-pass")
+    admin = auth.bootstrap_owner("arun", "a-strong-pass")
+    friend = auth.create_user("sam", "another-pass")
     assert admin.role == "admin"
     assert friend.role == "user"
 
@@ -75,10 +76,12 @@ def test_session_none_or_unknown():
 def test_signup_login_me_logout_flow():
     client = TestClient(app)
 
-    # sign up -> admin, cookie set, /me works
-    resp = client.post("/api/auth/signup", json={"username": "arun", "password": "a-strong-pass"})
+    # Public signup cannot claim admin; provision owner locally then log in.
+    assert client.post("/api/auth/signup", json={"username": "intruder", "password": "a-strong-pass"}).status_code == 403
+    user = auth.bootstrap_owner("arun", "a-strong-pass")
+    assert user.role == "admin"
+    resp = client.post("/api/auth/login", json={"username": "arun", "password": "a-strong-pass"})
     assert resp.status_code == 200
-    assert resp.json()["role"] == "admin"
     assert COOKIE_SET(resp)
 
     me = client.get("/api/auth/me")
@@ -101,16 +104,25 @@ def test_me_requires_auth():
 
 def test_login_bad_password_401():
     client = TestClient(app)
-    client.post("/api/auth/signup", json={"username": "arun", "password": "a-strong-pass"})
+    auth.bootstrap_owner("arun", "a-strong-pass")
     resp = client.post("/api/auth/login", json={"username": "arun", "password": "nope"})
     assert resp.status_code == 401
 
 
-def test_duplicate_signup_400():
+def test_public_signup_disabled_before_and_after_owner():
     client = TestClient(app)
-    client.post("/api/auth/signup", json={"username": "arun", "password": "a-strong-pass"})
-    resp = client.post("/api/auth/signup", json={"username": "arun", "password": "x-strong-pass"})
-    assert resp.status_code == 400
+    data = {"username": "arun", "password": "a-strong-pass"}
+    assert client.post("/api/auth/signup", json=data).status_code == 403
+    auth.bootstrap_owner("arun", "a-strong-pass")
+    assert client.post("/api/auth/signup", json=data).status_code == 403
+    assert auth.count_users() == 1
+
+
+def test_bootstrap_rejects_second_owner():
+    auth.bootstrap_owner("first", "a-strong-pass")
+    with pytest.raises(ValueError, match="already exists"):
+        auth.bootstrap_owner("second", "a-strong-pass")
+    assert auth.count_users() == 1
 
 
 def COOKIE_SET(resp) -> bool:

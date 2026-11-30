@@ -63,7 +63,14 @@ def _client():
     return anthropic.Anthropic(api_key=_effective_api_key())
 
 
+def _egress_permitted() -> bool:
+    # No configuration-only bypass: require separate data permissions/budget design.
+    return False
+
+
 def call_json(system: str, user: str, schema_model: type[T]) -> T:
+    if not _egress_permitted():
+        raise RuntimeError("blocked_egress_not_configured")
     full_system = (
         system
         + "\n\nReply with only JSON (no prose, no code fences) matching this JSON schema:\n"

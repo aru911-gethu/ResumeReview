@@ -186,3 +186,17 @@ def test_unit_flags_invented_number(client):
     saved = client.get("/api/jobs/1").json()
     saved_summary = next(u for u in saved["units"] if u["id"] == "summary")
     assert any("42" in item for item in saved_summary["unverified"])
+
+
+def test_legacy_finalize_blocks_unapproved_fabricated_unit(client):
+    tailored(client)
+    edited = client.post(
+        "/api/jobs/1/unit",
+        json={"unit_id": "summary", "text": "Improved performance by 999%"},
+    )
+    assert edited.status_code == 200
+    assert edited.json()["unverified"]
+    response = client.post("/api/jobs/1/finalize")
+    assert response.status_code == 409
+    assert response.json()["detail"].startswith("legacy_finalize_disabled")
+    assert response.headers["content-type"].startswith("application/json")

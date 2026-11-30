@@ -9,6 +9,12 @@ from forge_resume import llm
 from forge_resume.config import settings
 
 
+@pytest.fixture(autouse=True)
+def _mocked_egress_permission(monkeypatch):
+    """Tests exercise fake SDK/CLI behavior; no live provider processing."""
+    monkeypatch.setattr(llm, "_egress_permitted", lambda: True)
+
+
 class _Out(BaseModel):
     a: int
 
@@ -125,5 +131,20 @@ def test_cleared_context_requires_key(monkeypatch):
         llm.clear_context()
         with pytest.raises(RuntimeError):
             llm.call_json("s", "u", _Out)
+    finally:
+        llm.clear_context()
+
+
+def test_default_off_blocks_key_and_cli_before_any_external_action(monkeypatch):
+    monkeypatch.setattr(llm, "_egress_permitted", lambda: False)
+    monkeypatch.setattr(settings, "anthropic_api_key", "configured-but-not-authorized")
+    monkeypatch.setattr(llm, "_client", lambda: (_ for _ in ()).throw(AssertionError("SDK reached")))
+    monkeypatch.setattr(llm.subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("CLI reached")))
+    with pytest.raises(RuntimeError, match="blocked_egress_not_configured"):
+        llm.call_json("s", "private data", _Out)
+    try:
+        llm.set_context("subscription", "configured-but-not-authorized")
+        with pytest.raises(RuntimeError, match="blocked_egress_not_configured"):
+            llm.call_json("s", "private data", _Out)
     finally:
         llm.clear_context()

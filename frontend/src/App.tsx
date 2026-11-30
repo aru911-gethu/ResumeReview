@@ -2,17 +2,17 @@ import { useEffect, useState } from "react"
 import { apiPost } from "@/lib/api"
 import type { User } from "@/lib/types"
 import { useHashRoute } from "@/hooks/useHashRoute"
-import { TopBar } from "@/components/TopBar"
 import { AuthScreen } from "@/components/AuthScreen"
-import { JobsPage } from "@/pages/JobsPage"
-import { JobPage } from "@/pages/JobPage"
-import { ReviewsPage } from "@/pages/ReviewsPage"
-import { ReviewDetailPage } from "@/pages/ReviewDetailPage"
-import { GraphPage } from "@/pages/GraphPage"
-import { UpskillPage } from "@/pages/UpskillPage"
-import { ProfilePage } from "@/pages/ProfilePage"
-import { WorkgraphPage } from "@/pages/WorkgraphPage"
-import { SettingsPage } from "@/pages/SettingsPage"
+import { Shell } from "@/components/workspace/Shell"
+import { TodayPage } from "@/pages/workspace/TodayPage"
+import { DiscoveryPage } from "@/pages/workspace/DiscoveryPage"
+import { OpportunitiesPage } from "@/pages/workspace/OpportunitiesPage"
+import { ResumeStudioPage } from "@/pages/workspace/ResumeStudioPage"
+import { CareerEvidencePage } from "@/pages/workspace/CareerEvidencePage"
+import { LearningStudioPage } from "@/pages/workspace/LearningStudioPage"
+import { PracticePage } from "@/pages/workspace/PracticePage"
+import { SettingsOpsPage } from "@/pages/workspace/SettingsOpsPage"
+import { LegacyPage } from "@/pages/workspace/LegacyPage"
 import { Toaster } from "@/components/ui/sonner"
 
 export default function App() {
@@ -20,7 +20,7 @@ export default function App() {
   const route = useHashRoute()
 
   useEffect(() => {
-    fetch("/api/auth/me")
+    fetch("/api/auth/me", { credentials: "same-origin" })
       .then((res) => (res.ok ? res.json() : null))
       .then((u) => setUser(u))
       .catch(() => setUser(null))
@@ -36,7 +36,11 @@ export default function App() {
   }
 
   if (user === undefined) {
-    return <div className="grid min-h-screen place-items-center text-muted-foreground">Loading…</div>
+    return (
+      <p className="ws-boot" role="status">
+        Loading workspace…
+      </p>
+    )
   }
   if (user === null) {
     return (
@@ -47,20 +51,22 @@ export default function App() {
     )
   }
 
+  // Remount per section only, so list selection and scroll survive moving between records.
+  const key = route.section === "legacy" ? `legacy/${route.legacy}` : route.section
   return (
     <>
-      <TopBar user={user} onLogout={() => void logout()} />
-      <main className="mx-auto max-w-5xl px-4 py-8">
-        {route.name === "jobs" && <JobsPage />}
-        {route.name === "job" && route.id != null && <JobPage id={route.id} />}
-        {route.name === "reviews" && <ReviewsPage />}
-        {route.name === "review" && route.reviewId && <ReviewDetailPage id={route.reviewId} />}
-        {route.name === "graph" && <GraphPage />}
-        {route.name === "upskill" && <UpskillPage />}
-        {route.name === "profile" && <ProfilePage />}
-        {route.name === "workgraph" && <WorkgraphPage />}
-        {route.name === "settings" && <SettingsPage user={user} />}
-      </main>
+      <Shell route={route} user={user} onLogout={() => void logout()}>
+        <div key={key} className="ws-page">
+          {route.section === "today" && <TodayPage />}
+          {route.section === "opportunities" && (route.id === "discovery" ? <DiscoveryPage sub={route.sub} /> : <OpportunitiesPage id={route.id} sub={route.sub} />)}
+          {route.section === "resumes" && <ResumeStudioPage id={route.id} sub={route.sub} />}
+          {route.section === "evidence" && <CareerEvidencePage id={route.id} />}
+          {route.section === "learning" && <LearningStudioPage id={route.id} />}
+          {route.section === "practice" && <PracticePage id={route.id} sub={route.sub} />}
+          {route.section === "settings" && <SettingsOpsPage id={route.id} />}
+          {route.section === "legacy" && <LegacyPage view={route.legacy ?? "jobs"} id={route.legacyId} user={user} />}
+        </div>
+      </Shell>
       <Toaster />
     </>
   )

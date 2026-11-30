@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from forge_resume.ingest import Requirement, RequirementList
+from forge_resume import auth
 from forge_resume.main import app
 from forge_resume.scoring import Answers, RequirementAnswer
 
@@ -34,9 +35,10 @@ def fake_llm(monkeypatch):
 
 def _signup(username):
     client = TestClient(app)
-    resp = client.post("/api/auth/signup", json={"username": username, "password": "a-strong-pass"})
+    user = auth.bootstrap_owner(username, "a-strong-pass") if auth.count_users() == 0 else auth.create_user(username, "a-strong-pass")
+    resp = client.post("/api/auth/login", json={"username": username, "password": "a-strong-pass"})
     assert resp.status_code == 200
-    return client, resp.json()
+    return client, user.model_dump()
 
 
 def test_two_users_get_distinct_ids_and_roles(fake_llm):

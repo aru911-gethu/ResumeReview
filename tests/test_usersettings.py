@@ -171,9 +171,11 @@ def test_non_admin_cannot_set_subscription():
 @pytest.mark.no_auth_override
 def test_non_admin_subscription_forced_to_api_in_context(monkeypatch):
     c1 = TestClient(app)
-    c1.post("/api/auth/signup", json={"username": "boss", "password": "correct-horse-1"})
+    auth.bootstrap_owner("boss", "correct-horse-1")
+    assert c1.post("/api/auth/login", json={"username": "boss", "password": "correct-horse-1"}).status_code == 200
     c2 = TestClient(app)
-    friend_id = c2.post("/api/auth/signup", json={"username": "friend", "password": "correct-horse-1"}).json()["id"]
+    friend_id = auth.create_user("friend", "correct-horse-1").id
+    assert c2.post("/api/auth/login", json={"username": "friend", "password": "correct-horse-1"}).status_code == 200
     usersettings.set_backend(friend_id, "subscription")
     calls = []
     monkeypatch.setattr(llm, "set_context", lambda backend, api_key, model=None: calls.append((backend, api_key)))

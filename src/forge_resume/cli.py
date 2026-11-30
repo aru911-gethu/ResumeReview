@@ -6,6 +6,7 @@ Kept tiny on purpose; later stages add subcommands (ingest a JD, score, tailorâ€
 from __future__ import annotations
 
 import argparse
+import getpass
 
 from .config import settings
 
@@ -14,6 +15,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="forge", description="forge_resume â€” tailor a resume, honestly.")
     sub = parser.add_subparsers(dest="command")
 
+    bootstrap = sub.add_parser("bootstrap", help="Provision the first owner locally from a private terminal.")
+    bootstrap.add_argument("--username", required=True, help="First owner username (password is prompted, never a CLI argument).")
+
     serve = sub.add_parser("serve", help="Run the web app.")
     serve.add_argument("--host", default=settings.host)
     serve.add_argument("--port", type=int, default=settings.port)
@@ -21,10 +25,23 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    if args.command == "serve":
+    if args.command == "bootstrap":
+        from . import auth
+        if auth.count_users():
+            parser.error("owner already exists; no second bootstrap allowed")
+        password = getpass.getpass("New owner password: ")
+        confirmation = getpass.getpass("Confirm password: ")
+        if password != confirmation:
+            parser.error("passwords do not match")
+        try:
+            user = auth.bootstrap_owner(args.username, password)
+        except ValueError as error:
+            parser.error(str(error))
+        print(f"Local owner created: {user.username} (id {user.id})")
+    elif args.command == "serve":
         import uvicorn
 
-        uvicorn.run("forge_resume.main:app", host=args.host, port=args.port, reload=args.reload)
+        uvicorn.run("forge_resume.main:app", host=args.host, port=args.port, reload=args.reload, proxy_headers=False)
     else:
         parser.print_help()
 

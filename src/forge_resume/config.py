@@ -26,12 +26,21 @@ class Settings(BaseSettings):
     # (e.g. behind the Cloudflare Tunnel) so the cookie is never sent over plain HTTP.
     cookie_secure: bool = False
 
+    # A browser mutation must originate from the same explicitly allowed host.
+    allowed_origins: str = "http://127.0.0.1:8000,http://localhost:8000"
+    renderer_url: str = ""
+    # Production must never silently fall back to the legacy browser UI.
+    require_workspace_ui: bool = False
+
     # The key is read from the env/.env, never hard-coded.
     anthropic_api_key: str = Field(
         default="",
         validation_alias=AliasChoices("ANTHROPIC_API_KEY", "FORGE_ANTHROPIC_API_KEY"),
     )
     llm_model: str = "claude-sonnet-5-5"
+
+    # A stored key never grants external-processing permission. The inherited
+    # gateway stays closed until per-data-class consent and budgets are built.
 
     # Runtime data lives outside the code and is git-ignored (Stage 1 puts the DB here).
     data_dir: Path = ROOT_DIR / "data"

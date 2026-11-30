@@ -45,18 +45,56 @@ def db_path() -> Path:
     return settings.data_dir / "forge.db"
 
 
+LEGACY_TABLE = "profiles_legacy_unclaimed"
+
+
 def init_db() -> None:
     settings.ensure_dirs()
     with closing(sqlite3.connect(db_path())) as conn:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(profiles)")}
+        if cols and "user_id" not in cols:
+            # Single-user-era table: ownership is unknown, so never assign it to user 1.
+            # Quarantine it unread; claim_legacy_profile() is the only way back in.
+            conn.execute(f"ALTER TABLE profiles RENAME TO {LEGACY_TABLE}")
         conn.execute(
             "CREATE TABLE IF NOT EXISTS profiles "
             "(user_id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
         )
-        # Self-heal a profiles table from an older build that lacks user_id.
-        cols = {row[1] for row in conn.execute("PRAGMA table_info(profiles)")}
-        if "user_id" not in cols:
-            conn.execute("ALTER TABLE profiles ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
         conn.commit()
+
+
+def has_legacy_profile() -> bool:
+    init_db()
+    with closing(sqlite3.connect(db_path())) as conn:
+        return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE name=?", (LEGACY_TABLE,)).fetchone())
+
+
+def claim_legacy_profile(user_id: int) -> bool:
+    """Explicit, local-operator action: assign the quarantined legacy profile to one user.
+
+    Never called by any route. Refuses if that user already has a profile. Returns True if claimed.
+    """
+    init_db()
+    with closing(sqlite3.connect(db_path(), timeout=10)) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE name=?", (LEGACY_TABLE,)).fetchone():
+                conn.rollback()
+                return False
+            if conn.execute("SELECT 1 FROM profiles WHERE user_id=?", (user_id,)).fetchone():
+                conn.rollback()
+                return False
+            row = conn.execute(f"SELECT data FROM {LEGACY_TABLE} LIMIT 1").fetchone()
+            if row is None:
+                conn.rollback()
+                return False
+            conn.execute("INSERT INTO profiles (user_id, data) VALUES (?, ?)", (user_id, row[0]))
+            conn.execute(f"ALTER TABLE {LEGACY_TABLE} RENAME TO profiles_legacy_claimed")
+            conn.commit()
+            return True
+        except BaseException:
+            conn.rollback()
+            raise
 
 
 def save_profile(profile: Profile, user_id: int = 1) -> None:

@@ -29,7 +29,10 @@ export async function apiPost<T>(path: string, body?: unknown): Promise<T> {
   return parse(
     await fetch(path, {
       method: "POST",
-      headers: body ? { "Content-Type": "application/json" } : {},
+      mode: "same-origin",
+      headers: body
+        ? { "Content-Type": "application/json", "X-Forge-Request": "same-origin" }
+        : { "X-Forge-Request": "same-origin" },
       body: body ? JSON.stringify(body) : undefined,
     }),
   ) as Promise<T>
@@ -37,7 +40,11 @@ export async function apiPost<T>(path: string, body?: unknown): Promise<T> {
 
 // Finalize returns a file, not JSON.
 export async function downloadFinalize(jobId: number): Promise<void> {
-  const res = await fetch(`/api/jobs/${jobId}/finalize`, { method: "POST" })
+  const res = await fetch(`/api/jobs/${jobId}/finalize`, {
+    method: "POST",
+    mode: "same-origin",
+    headers: { "X-Forge-Request": "same-origin" },
+  })
   if (!res.ok) throw new ApiError(`finalize ${res.status}`, res.status)
   const blob = await res.blob()
   const url = URL.createObjectURL(blob)

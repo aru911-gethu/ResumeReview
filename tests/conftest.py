@@ -2,12 +2,25 @@
 
 import pytest
 
+from fastapi.testclient import TestClient
 from forge_resume.config import settings
 
+# HTTPX TestClient defaults to testserver and omits browser Origin. Give each
+# offline client the explicit same-origin request header; production stays strict.
+_original_testclient_init = TestClient.__init__
+
+def _local_client(self, *args, **kwargs):
+    _original_testclient_init(self, *args, **kwargs)
+    self.headers["X-Forge-Request"] = "same-origin"
+
+TestClient.__init__ = _local_client
 
 @pytest.fixture(autouse=True)
 def _isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "data_dir", tmp_path)
+    # HTTPX TestClient defaults to http://testserver; keep that test-only host
+    # out of the production allowlist while exercising the real Host boundary.
+    monkeypatch.setattr(settings, "allowed_origins", "http://testserver")
 
 
 @pytest.fixture(autouse=True)
