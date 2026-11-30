@@ -56,8 +56,14 @@ export function CareerEvidencePage({ id }: { id?: string }) {
               <li key={r.id}>
                 <a href={href("evidence", r.id)} className="ws-index-item" aria-current={r.id === id ? "true" : undefined}>
                   <span className="ws-index-title">{evidenceTitle(r)}</span>
+                  {(() => {
+                    // Several facts can share one work title (e.g. eight bullets from the same employer), so show the start of each.
+                    const text = str(obj(r.data.source).text).replace(/\s+/g, " ").trim()
+                    return text ? <span className="ws-hint">{text.length > 90 ? `${text.slice(0, 87)}…` : text}</span> : null
+                  })()}
                   <span className="ws-index-meta">
                     <StatusTag status={recordStatus(r.data)} /> {str(r.data.publication, "private")}
+                    {r.data.legacy ? " · from earlier profile" : ""}
                   </span>
                 </a>
               </li>

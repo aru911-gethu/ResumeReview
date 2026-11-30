@@ -51,6 +51,26 @@ def build_router(current_user):
         actions = []
         if approvals:
             actions.append({"label": f"Review {approvals} staged career facts", "href": "#/evidence"})
+        # UC-03: surface work that is waiting on the user, including drafts migrated from earlier reviews.
+        unconfirmed = sum(1 for rec in records["opportunities"] if rec["data"].get("status") == "unconfirmed")
+        if unconfirmed:
+            actions.append({"label": f"Confirm the job description for {unconfirmed} role{'' if unconfirmed == 1 else 's'}",
+                            "href": "#/opportunities"})
+        undecided = resolve = drafts = 0
+        for rec in records["resumes"]:
+            if rec["data"].get("release"):
+                continue
+            open_sections = [s for s in rec["data"].get("sections") or [] if isinstance(s, dict) and s.get("decision") is None]
+            if open_sections:
+                drafts += 1
+                undecided += len(open_sections)
+                resolve += sum(1 for s in open_sections if s.get("needs_resolution"))
+        if undecided:
+            label = (f"Decide {undecided} section{'' if undecided == 1 else 's'} "
+                     f"across {drafts} draft{'' if drafts == 1 else 's'}")
+            if resolve:
+                label += f" ({resolve} need you to pick again)"
+            actions.append({"label": label, "href": "#/resumes"})
         if not records["opportunities"]:
             actions.append({"label": "Paste a job description", "href": "#/opportunities"})
         # Revoked sessions remain in history, but are not current learning actions.
@@ -58,6 +78,8 @@ def build_router(current_user):
         if active_sessions:
             actions.append({"label": "Continue learning", "href": "#/learning"})
         return {"counts": counts, "pending_evidence_review": approvals, "pending_approvals": approvals, "next_actions": actions,
+                "pending_role_confirmations": unconfirmed, "undecided_sections": undecided,
+                "sections_needing_resolution": resolve,
                 "status": "local_manual_workspace", "provider": "blocked_egress_not_configured",
                 "renderer": capabilities()["renderer"]}
 

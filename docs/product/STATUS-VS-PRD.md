@@ -15,10 +15,11 @@ home, and §13 migrates the old data, after which the legacy UI retires. None of
 |---|---|---|
 | `tailor.py`, `refine.py` | RS proposals generated in the worker | Not moved; Resume Studio is manual only |
 | `reviews.py` + 3 imported reviews | RS document model (§13.2) | **Done (UC-01, 2026-11-30)**: migrated as unconfirmed roles + `legacy_unreviewed` drafts; Resume Studio shows stored alternatives, "needs your decision" and unplaced suggestions. The old Reviews screen still exists until parity. |
-| `workgraph.py` + gap questions | CE records + CE-06 questions | Not migrated; two separate evidence stores |
+| `workgraph.py` + gap questions | CE records + CE-06 questions | **Migrator built (UC-02)**; no work-graph file exists on this machine, so nothing was moved. Gap questions not yet moved to CE |
 | `scoring.py` fit score | JD evidence matches (JD-05/06) | Manual matches only; the old score is not converted |
 | `ingest.py` requirement extraction | JD intake (JD-01/03) | Requirements are typed in by hand |
-| `profile.py` | Source artifact + staged CE claims | Not migrated |
+| `profile.py` | Source artifact + staged CE claims | **Done (UC-02, 2026-11-30)**: 19 staged private facts; Amazon end date missing (flagged); contact details stay in the account |
+| Today screen (S01) | Next actions for pending work | **Done (UC-03)**: shows staged facts, unconfirmed roles and undecided draft sections |
 | `interview.py` | Practice (PQ) | Not moved |
 | `upskill.py`, `graph.py` | Learning graph / Bridge | Not moved |
 | `research.py` | Owner-scoped task (OD) | Not moved |
@@ -57,9 +58,10 @@ instead of waiting behind a consent setting.
 
 ## Recommended order (keeps one app)
 
-1. **Migrate the old data into the new records** (§13): ~~the 3 reviews → RS drafts~~ (done, UC-01, see
-   `usecases/`); still to do: profile → CE claims, work-graph → CE, jobs → snapshot + requirement set, partial-line
-   review suggestions (10 in Citi). Then remove the "Legacy" area.
+1. **Migrate the old data into the new records** (§13): ~~the 3 reviews → RS drafts~~ (UC-01), ~~profile → CE
+   claims~~ (UC-02), work-graph migrator ready (no file here; run `forge migrate-profile` on the other machine if one
+   exists there). Legacy jobs: 0 rows, nothing to move. Still to do: partial-line review suggestions (10 in Citi),
+   work-graph gap questions → CE-06, then remove the "Legacy" area.
 2. **Build the model consent path** (OP-06/07, TECH §11.2, §12): owner-only grant, data classes, budget,
    send-time check. That brings AI back under control instead of failing.
 3. **Move the AI features into the new screens as proposals:** requirement extraction (JD-03), alternatives and

@@ -29,9 +29,21 @@ def main() -> None:
     migrate.add_argument("--owner", type=int, required=True, help="Workspace owner id that receives the records.")
     migrate.add_argument("--dry-run", action="store_true", help="Report what would happen; write nothing.")
 
+    migrate_profile = sub.add_parser("migrate-profile",
+                                     help="Migrate one legacy user's profile and work-graph into staged Career Evidence (UC-02).")
+    migrate_profile.add_argument("--legacy-user", type=int, required=True, help="Legacy user id (profiles row / work_graph_<id>.json).")
+    migrate_profile.add_argument("--owner", type=int, required=True, help="Workspace owner id that receives the records.")
+    migrate_profile.add_argument("--dry-run", action="store_true", help="Report what would happen; write nothing.")
+
     args = parser.parse_args()
 
-    if args.command == "migrate-reviews":
+    if args.command == "migrate-profile":
+        import json
+
+        from . import legacy_profile
+        report = legacy_profile.migrate_profile(args.owner, args.legacy_user, dry_run=args.dry_run)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    elif args.command == "migrate-reviews":
         import json
 
         from . import legacy_reviews

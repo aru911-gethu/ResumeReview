@@ -235,7 +235,8 @@ def _fact_conflicts(owner: int, evidence_id: str | None, fact: dict) -> list[str
     return conflicts
 
 
-def _create_evidence(owner: int, body: EvidenceIn) -> dict:
+def _create_evidence(owner: int, body: EvidenceIn, extra: dict | None = None) -> dict:
+    """Create staged evidence. `extra` adds keys such as migration provenance (UC-02); it never sets status."""
     text = body.text
     source_sha = store.content_hash(text)
     fact = {"title": body.title, **{field: getattr(body, field) for field in FACT_FIELDS},
@@ -258,6 +259,10 @@ def _create_evidence(owner: int, body: EvidenceIn) -> dict:
         "decisions": [],
         "conflicts_at_import": [],
     }
+    for key, value in (extra or {}).items():
+        if key in data:
+            raise ValueError(f"extra key {key!r} would overwrite evidence field")
+        data[key] = value
     with store.transaction():
         data["conflicts_at_import"] = _fact_conflicts(owner, None, fact)
         return store.create(owner, EVIDENCE, data)
