@@ -296,8 +296,8 @@ function PracticeItem({ id }: { id: string }) {
                 reviews={reviews.filter((x) => str(obj(x.data).attempt_id) === aid)}
                 points={points}
                 disabled={busy}
-                onReview={(body) => void run(() => ws.post(`${base}/attempts/${encodeURIComponent(aid)}/review`, body)).then((ok) => ok && rec.reload())}
-                onChallenge={(reason) => void run(() => ws.post(`${base}/challenge`, { reason, attempt_id: aid })).then((ok) => ok && rec.reload())}
+                onReview={(body) => void run(() => ws.post(`${base}/attempts/${encodeURIComponent(aid)}/review`, body)).then((ok) => { if (ok) void rec.reload() })}
+                onChallenge={(reason) => void run(() => ws.post(`${base}/challenge`, { reason, attempt_id: aid })).then((ok) => { if (ok) void rec.reload() })}
               />
             )
           })}
@@ -310,8 +310,8 @@ function PracticeItem({ id }: { id: string }) {
         <p className="ws-hint">Confirm the rubric only if the points are correct and supported by the cited lines; retire the item if not. Only quoted source-fact items can be confirmed.</p>
         {active && (
           <div className="ws-row">
-            <Btn variant="quiet" disabled={busy || str(rubric.status) === "user_reviewed" || str(d.basis) !== "source_fact"} onClick={() => void run(() => ws.post(`${base}/rubric-review`, { decision: "confirm" }, r.revision)).then((ok) => ok && rec.reload())}>Confirm rubric</Btn>
-            <Btn variant="danger" disabled={busy} onClick={() => window.confirm("Retire this question? Its history is kept.") && void run(() => ws.post(`${base}/rubric-review`, { decision: "retire" }, r.revision)).then((ok) => ok && rec.reload())}>Retire</Btn>
+            <Btn variant="quiet" disabled={busy || str(rubric.status) === "user_reviewed" || str(d.basis) !== "source_fact"} onClick={() => void run(() => ws.post(`${base}/rubric-review`, { decision: "confirm" }, r.revision)).then((ok) => { if (ok) void rec.reload() })}>Confirm rubric</Btn>
+            <Btn variant="danger" disabled={busy} onClick={() => window.confirm("Retire this question? Its history is kept.") && void run(() => ws.post(`${base}/rubric-review`, { decision: "retire" }, r.revision)).then((ok) => { if (ok) void rec.reload() })}>Retire</Btn>
           </div>
         )}
         <Field label="Challenge this question">{(i) => <textarea id={i} className="ws-input" rows={2} value={challenge} onChange={(e) => setChallenge(e.target.value)} />}</Field>
@@ -327,7 +327,7 @@ function PracticeItem({ id }: { id: string }) {
                   {open && (
                     <div className="ws-row">
                       {(["upheld", "changed", "retire_item"] as const).map((o) => (
-                        <Btn key={o} variant="ghost" disabled={busy} onClick={() => void run(() => ws.post(`${base}/challenges/${encodeURIComponent(str(c.id))}/resolve`, { outcome: o }, Number(c.revision))).then((ok) => ok && rec.reload())}>
+                        <Btn key={o} variant="ghost" disabled={busy} onClick={() => void run(() => ws.post(`${base}/challenges/${encodeURIComponent(str(c.id))}/resolve`, { outcome: o }, Number(c.revision))).then((ok) => { if (ok) void rec.reload() })}>
                           {o === "upheld" ? "Item stands" : o === "changed" ? "Item was wrong — re-review" : "Retire item"}
                         </Btn>
                       ))}
@@ -548,7 +548,7 @@ function BridgePage() {
                 {(st === "proposed" || st === "deferred") && (
                   <div className="ws-row">
                     {(["accept", "reject", "defer"] as const).map((dc) => (
-                      <Btn key={dc} variant={dc === "accept" ? "primary" : "quiet"} disabled={busy} onClick={() => void run(() => ws.post(`/bridge/${encodeURIComponent(b.id)}/decision`, { decision: dc }, b.revision)).then((ok) => ok && list.reload())}>
+                      <Btn key={dc} variant={dc === "accept" ? "primary" : "quiet"} disabled={busy} onClick={() => void run(() => ws.post(`/bridge/${encodeURIComponent(b.id)}/decision`, { decision: dc }, b.revision)).then((ok) => { if (ok) void list.reload() })}>
                         {dc[0].toUpperCase() + dc.slice(1)}
                       </Btn>
                     ))}

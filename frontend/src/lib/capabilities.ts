@@ -17,7 +17,7 @@ export function lensesFrom(caps: unknown): Lens[] {
   const reported = arr(obj(caps).lenses)
     .map((l) => obj(l))
     .filter((l) => str(l.id))
-    .map((l) => {
+    .map((l): Lens => {
       const id = str(l.id)
       const isFde = /forward|fde/i.test(id)
       // FDE stays display-only regardless of what the service reports (PRD D01).

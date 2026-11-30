@@ -453,7 +453,7 @@ function SessionDetail({ id }: { id: string }) {
         <ol className="ws-timeline">
           {versions.map((v, i) => (
             <li key={i}>
-              <span className="ws-mono">v{str(v.version, String(i + 1))} · transcript {sessionRevoked || revokedSourceIds.has(str(obj(v.transcript).source_id)) ? "withheld" : str(obj(v.transcript).sha256).slice(0, 12) || "—"} · code {sessionRevoked || revokedSourceIds.has(str(obj(v.code).source_id)) ? "withheld" : str(obj(v.code).sha256).slice(0, 12) || "none"}{v.code && !sessionRevoked && !revokedSourceIds.has(str(obj(v.code).source_id)) && str(v.code_version) && ` @ ${str(v.code_version)}`}</span> {when(str(v.created_at))}
+              <span className="ws-mono">v{str(v.version, String(i + 1))} · transcript {sessionRevoked || revokedSourceIds.has(str(obj(v.transcript).source_id)) ? "withheld" : str(obj(v.transcript).sha256).slice(0, 12) || "—"} · code {sessionRevoked || revokedSourceIds.has(str(obj(v.code).source_id)) ? "withheld" : str(obj(v.code).sha256).slice(0, 12) || "none"}{!!v.code && !sessionRevoked && !revokedSourceIds.has(str(obj(v.code).source_id)) && str(v.code_version) &&` @ ${str(v.code_version)}`}</span> {when(str(v.created_at))}
             </li>
           ))}
         </ol>
