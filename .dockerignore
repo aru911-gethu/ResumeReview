@@ -1,11 +1,23 @@
+# Build context: tracked sources only. Never send data, secrets or host build output.
+.git/
+.github/
 .venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
-.git/
-.github/
 data/
-docs/index.html
+backups/
+secrets/
 .env
+.env.*
+*.key
+*.pem
 *.db
 *.sqlite3
+*.zip
+docs/index.html
+frontend/node_modules/
+frontend/dist/
+src/forge_resume/web_dist/
+renderer/
+tests/

@@ -1,5 +1,7 @@
 # Deploying forge_resume
 
+> Historical legacy instructions, not the integrated workspace deployment guide. Public signup and default model egress are now disabled. Use DEPLOY-WORKSPACE.md; no tunnel, account login or external-model activation is authorized by this document.
+
 forge_resume is a multi-user FastAPI app. Each person signs up (first user = admin), gets a private
 profile and resume, and brings their own Anthropic API key (BYOK) in the Settings view. The admin
 can instead use the local Claude subscription. Pick the option that fits.
@@ -89,8 +91,7 @@ app runs **on the host** here, your admin `subscription` backend works; other us
    **Settings** choose `subscription` or paste a key. Everyone else signs up and pastes their own key.
 
 When the laptop sleeps, the site is down. That's the trade-off of laptop hosting. Auth (login +
-per-user isolation) protects the site, but it has no rate-limiting yet — only share the URL with people
-you trust, as you planned.
+per-user isolation) is not sufficient approval for remote access. The current local login path has bounded attempt limits, but this historical tunnel recipe has not been security-reviewed and must not be used as workspace deployment approval.
 
 ### B. A small always-on VPS (the site stays up)
 

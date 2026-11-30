@@ -1,17 +1,87 @@
+# Local-only workspace stack. Unverified: no Docker engine was available when this was written.
+# Required before `docker compose up`: FORGE_SECRET_FILE in your shell environment, an absolute
+# path OUTSIDE this checkout and outside any data directory. No .env file is read by the services.
+# web and worker read the key only from /run/secrets/forge-master-key and refuse to start when it is
+# missing, unreadable, malformed or does not decrypt stored API keys (no data-volume key fallback).
+name: forge-workspace
+
+x-key-custody: &key-custody
+  FORGE_FERNET_KEY_FILE: /run/secrets/forge-master-key
+  FORGE_REQUIRE_SECRET_KEY: "true"
+
+x-hardening: &hardening
+  read_only: true
+  tmpfs: ["/tmp"]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+  restart: unless-stopped
+
 services:
   web:
-    build: .
-    ports:
-      - "8000:8000"
+    <<: *hardening
+    build: { context: ., target: app }
+    image: forge-workspace-app:local
+    ports: ["127.0.0.1:8000:8000"]   # loopback only; no other service publishes a port
+    networks: [frontdoor, core]
+    volumes: ["forge-data:/data"]
+    command: ["sh", "-c", "umask 077 && python -m forge_resume.workspace_worker check-key && exec forge serve --host 0.0.0.0 --port 8000"]
+    secrets: [forge-master-key]
     environment:
-      FORGE_HOST: 0.0.0.0
-      FORGE_PORT: "8000"
-    env_file:
-      - .env
+      <<: *key-custody
+      FORGE_DATA_DIR: /data
+      FORGE_RENDERER_URL: http://renderer:8080
+      FORGE_COOKIE_SECURE: "false"
+      FORGE_REQUIRE_WORKSPACE_UI: "true"
+    mem_limit: 1g
+    pids_limit: 256
+    depends_on: [renderer]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health').status==200 else 1)"]
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status==200 else 1)"]
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 10s
-    restart: unless-stopped
+
+  worker:
+    <<: *hardening
+    build: { context: ., target: app }
+    image: forge-workspace-app:local
+    command: ["sh", "-c", "umask 077 && exec python -m forge_resume.workspace_worker run"]
+    networks: [core]                  # internal only: model egress is closed
+    volumes: ["forge-data:/data"]
+    secrets: [forge-master-key]
+    environment:
+      <<: *key-custody
+      FORGE_DATA_DIR: /data
+      FORGE_RENDERER_URL: http://renderer:8080
+    mem_limit: 512m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "python", "-m", "forge_resume.workspace_worker", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  renderer:
+    <<: *hardening
+    build: ./renderer
+    image: forge-workspace-renderer:local
+    networks: [core]                  # no data volume, no secrets, no host port, no internet route
+    environment:
+      HOME: /tmp
+    shm_size: 256m
+    mem_limit: 1g
+    pids_limit: 256
+
+networks:
+  frontdoor: {}
+  core:
+    internal: true
+
+volumes:
+  forge-data: {}
+
+secrets:
+  forge-master-key:
+    file: ${FORGE_SECRET_FILE:?Set FORGE_SECRET_FILE to an absolute path outside the checkout and outside the data volume}
