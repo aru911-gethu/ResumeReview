@@ -753,3 +753,149 @@ def test_discovery_origin_rechecks_before_candidate_and_package(client, renderer
     assert historical.json()["data"]["package"]["pdf_sha256"] == released.json()["data"]["pdf_sha256"]
     assert api.post("/api/workspace/applications", json=prepared).status_code == 409
     assert api.get(f"/api/workspace/resumes/{draft['id']}/download").headers["x-forge-release-warning"] == "superseded-dependencies"
+
+
+# --- UC-09 S1.1: every cited fact is recorded in the release ----------------------------------
+
+
+def _staged_release(client):
+    fact = evidence(client, text="Owned the API rollout plan across regions")
+    opp = opportunity(client)
+    draft = resume(client, opp, [fact["id"]])
+    draft = patch(client, draft, "Owned the API rollout plan", "accept", [fact["id"]]).json()
+    assert draft["data"]["gate"]["ready"] is True, draft["data"]["gate"]
+    made = candidate(client, draft)
+    assert made.status_code == 201, made.text
+    out = release(client, draft, made.json()["id"])
+    assert out.status_code == 201, out.text
+    return fact, draft, out.json()
+
+
+def test_release_records_unconfirmed_fact_and_turns_stale_when_it_is_rejected(client, renderer):
+    fact, draft, rel = _staged_release(client)
+    refs = rel["data"]["fact_refs"]
+    assert refs == [{"evidence_id": fact["id"], "revision": fact["revision"], "approval_id": None,
+                     "fact_sha256": fact["data"]["fact_sha256"], "status": "staged"}]
+    assert decide(client, fact, "reject").status_code == 200
+    view = client.get(f"/api/workspace/resumes/{draft['id']}", headers=H()).json()
+    assert view["data"]["releases"][0]["stale_reasons"] == [f"{fact['id']}: evidence now rejected"]
+
+
+def test_release_stays_current_when_unconfirmed_fact_is_approved_later(client, renderer):
+    fact, draft, _ = _staged_release(client)
+    approve(client, fact)
+    view = client.get(f"/api/workspace/resumes/{draft['id']}", headers=H()).json()
+    assert view["data"]["releases"][0]["stale_reasons"] == []
+
+
+def test_old_shape_fact_ref_is_treated_as_approved(client):
+    fact = approve(client, evidence(client))
+    ref = {"evidence_id": fact["id"], "revision": fact["revision"],
+           "approval_id": fact["data"]["approval"]["approval_id"], "fact_sha256": fact["data"]["fact_sha256"]}
+    assert career._ref_problem(1, ref) is None
+    assert career._ref_problem(1, {**ref, "revision": fact["revision"] + 1}) == "evidence approval changed since it was used"
+
+
+def test_draft_citing_rejected_fact_is_blocked_at_gate(client):
+    fact = evidence(client)
+    rejected = decide(client, fact, "reject").json()
+    draft = resume(client, opportunity(client), [rejected["id"]])
+    draft = patch(client, draft, "Owned the API rollout", "accept", [rejected["id"]]).json()
+    codes = [r["code"] for r in draft["data"]["gate"]["reasons"]]
+    assert "evidence_not_approved" in codes and draft["data"]["gate"]["ready"] is False
+
+
+def _send(client, record, selected, decision, fact_ids=(), confirm=None):
+    section = record["data"]["sections"][0]
+    body = {"id": section["id"], "heading": section["heading"], "original_text": section["original_text"],
+            "selected_text": selected, "fact_ids": list(fact_ids), "decision": decision}
+    if confirm is not None:
+        body["confirm_fact_link"] = confirm
+    response = client.patch(f"/api/workspace/resumes/{record['id']}", json={"sections": [body]},
+                            headers=H(record["revision"]))
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_auto_linked_fact_is_flagged_until_owner_confirms(client):
+    fact = approve(client, evidence(client, text="Led the payments API rollout across four regional teams"))
+    draft = resume(client, opportunity(client))
+    line = "Led the payments API rollout across regional teams"
+    draft = _send(client, draft, line, "accept")
+    section = draft["data"]["sections"][0]
+    assert section["fact_ids"] == [fact["id"]] and section["fact_link"] == "auto"
+    assert draft["data"]["review_notes"] == [{"code": "auto_linked_fact", "section_id": "exp-1",
+                                              "fact_ids": [fact["id"]], "message": draft["data"]["review_notes"][0]["message"]}]
+    assert "review_notes" not in draft["data"]["gate"] and "release_blockers" not in draft["data"]["gate"]
+    draft = _send(client, draft, line, "accept", [fact["id"]])  # the client echoes the stored IDs
+    assert draft["data"]["sections"][0]["fact_link"] == "auto" and len(draft["data"]["review_notes"]) == 1
+    draft = _send(client, draft, line, "accept", [fact["id"]], confirm=True)
+    assert draft["data"]["sections"][0]["fact_link"] == "owner" and draft["data"]["review_notes"] == []
+
+
+def test_strict_gate_blocks_release_but_not_render(client, renderer, monkeypatch):
+    monkeypatch.setattr(settings, "require_confirmed_facts_for_release", True)
+    fact = evidence(client, text="Owned the API rollout plan across regions")
+    draft = resume(client, opportunity(client), [fact["id"]])
+    draft = patch(client, draft, "Owned the API rollout plan", "accept", [fact["id"]]).json()
+    assert [b["code"] for b in draft["data"]["release_blockers"]] == ["evidence_unconfirmed"]
+    made = candidate(client, draft)
+    assert made.status_code == 201, made.text
+    blocked = release(client, draft, made.json()["id"])
+    assert blocked.status_code == 409
+    assert "evidence_unconfirmed" in blocked.text
+    approve(client, fact)
+    draft = client.get(f"/api/workspace/resumes/{draft['id']}", headers=H()).json()
+    assert draft["data"]["release_blockers"] == []
+    made = candidate(client, draft)
+    assert made.status_code == 201, made.text
+    assert release(client, draft, made.json()["id"]).status_code == 201
+
+
+def test_unconfirmed_ref_turns_stale_on_dispute(client, renderer):
+    fact, draft, _ = _staged_release(client)
+    assert decide(client, fact, "dispute").status_code == 200
+    view = client.get(f"/api/workspace/resumes/{draft['id']}", headers=H()).json()
+    assert view["data"]["releases"][0]["stale_reasons"] == [f"{fact['id']}: evidence now disputed"]
+
+
+def test_approved_ref_in_release_keeps_exactly_four_keys(client, renderer):
+    _, _, ready = ready_resume(client)
+    made = candidate(client, ready)
+    assert made.status_code == 201, made.text
+    out = release(client, ready, made.json()["id"])
+    assert out.status_code == 201, out.text
+    assert [set(r) for r in out.json()["data"]["fact_refs"]] == [{"evidence_id", "revision", "approval_id", "fact_sha256"}]
+
+
+def test_rejected_fact_is_never_recorded_as_a_reference(client):
+    rejected = decide(client, evidence(client), "reject").json()
+    draft = resume(client, opportunity(client), [rejected["id"]])
+    draft = patch(client, draft, "Owned the API rollout", "accept", [rejected["id"]]).json()
+    readiness = client.get(f"/api/workspace/resumes/{draft['id']}/readiness", headers=H()).json()
+    assert readiness["fact_refs"] == [] and readiness["unconfirmed_fact_ids"] == []
+
+
+def test_strict_blockers_cover_facts_cited_by_kept_lines(client, monkeypatch):
+    monkeypatch.setattr(settings, "require_confirmed_facts_for_release", True)
+    fact = evidence(client)
+    draft = resume(client, opportunity(client), [fact["id"]])
+    draft = patch(client, draft, "Original bullet", "keep", [fact["id"]]).json()
+    assert [b["fact_id"] for b in draft["data"]["release_blockers"]] == [fact["id"]]
+
+
+def test_release_strictness_setting_reads_its_environment_name(monkeypatch):
+    from forge_resume.config import Settings
+    monkeypatch.setenv("FORGE_REQUIRE_CONFIRMED_FACTS_FOR_RELEASE", "true")
+    assert Settings().require_confirmed_facts_for_release is True
+
+
+def test_fact_link_follows_the_current_ids_not_a_stale_flag(client):
+    fact = approve(client, evidence(client, text="Led the payments API rollout across four regional teams"))
+    draft = resume(client, opportunity(client))
+    draft = _send(client, draft, "Led the payments API rollout across regional teams", "accept")
+    assert draft["data"]["sections"][0]["fact_link"] == "auto"
+    edited = _send(client, draft, "Led the payments API rollout for regional teams", "edit", [fact["id"]])
+    assert edited["data"]["sections"][0]["fact_link"] == "owner"  # changed text with sent IDs is the owner's link
+    kept = _send(client, edited, "Original bullet", "keep")
+    assert "fact_link" not in kept["data"]["sections"][0]

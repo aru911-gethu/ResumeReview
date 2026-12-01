@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import workspace_store as store
 from . import workspace_discovery as discovery
+from .config import settings
 
 EVIDENCE, OPPORTUNITY, RESUME = "evidence", "opportunity", "resume"
 CANDIDATE, RELEASE, APPLICATION = "resume_candidate", "resume_release", "application"
@@ -31,6 +32,7 @@ PROVISIONAL_LENSES = {"forward-deployed-engineer", "fde"}
 SUPPORTING = {"direct", "partial", "adjacent"}
 RELEASABLE_DECISIONS = {"keep", "accept", "edit", "reject"}
 UNCHANGED_DECISIONS = {"keep", "reject"}
+BLOCKED_EVIDENCE = frozenset({"rejected", "revoked", "disputed"})
 EVIDENCE_TRANSITIONS = {
     "staged": {"approve", "reject", "dispute"},
     "needs_clarification": {"approve", "reject", "dispute"},
@@ -50,7 +52,8 @@ STRUCTURAL_HEADINGS = {
     "projects", "publications", "awards", "languages", "volunteering", "contact",
 }
 STRUCTURAL_TITLES = {"resume", "résumé", "curriculum vitae", "cv"}
-SERVER_SECTION_KEYS = frozenset({"alternatives", "legacy", "needs_resolution", "kind", "original_heading"})
+SERVER_SECTION_KEYS = frozenset({"alternatives", "legacy", "needs_resolution", "kind", "original_heading",
+                                 "fact_link"})
 
 
 class _Body(BaseModel):
@@ -131,6 +134,7 @@ class SectionPatch(_Body):
     selected_text: str = Field(max_length=10_000)
     fact_ids: list[str] = Field(default_factory=list, max_length=50)
     decision: Literal["keep", "accept", "edit", "reject", "defer"]
+    confirm_fact_link: bool = False     # the owner states that the sent fact_ids support this line
 
 
 class ResumePatch(_Body):
@@ -309,6 +313,23 @@ def _fact_ref(evidence: dict) -> dict:
             "fact_sha256": evidence["data"]["fact_sha256"]}
 
 
+def evidence_use(evidence: dict) -> dict:
+    """The single rule for whether a fact may support a draft line, a match or a release."""
+    status = evidence["data"]["status"]
+    if status in BLOCKED_EVIDENCE:
+        return {"usable": False, "confirmed": False, "status": status, "reason": f"evidence is {status}"}
+    return {"usable": True, "confirmed": status == "approved", "status": status, "reason": None}
+
+
+def _cited_ref(evidence: dict) -> dict:
+    """A reference to a usable fact. Approved: today's exact four keys. Unconfirmed: plus its status."""
+    data = evidence["data"]
+    if data["status"] == "approved":
+        return _fact_ref(evidence)
+    return {"evidence_id": evidence["id"], "revision": evidence["revision"], "approval_id": None,
+            "fact_sha256": data["fact_sha256"], "status": data["status"]}
+
+
 def _approved_evidence(owner: int, evidence_id: str) -> dict:
     evidence = store.get(owner, EVIDENCE, evidence_id)
     if evidence["data"]["status"] != "approved":
@@ -322,11 +343,19 @@ def _ref_problem(owner: int, ref: dict) -> str | None:
     except store.DomainError:
         return "evidence missing"
     data = evidence["data"]
-    if data["status"] != "approved":
+    recorded = ref.get("status", "approved")      # a reference without the key was recorded as approved
+    if recorded == "approved":
+        if data["status"] != "approved":
+            return f"evidence now {data['status']}"
+        if (evidence["revision"] != ref["revision"] or data["approval"]["approval_id"] != ref["approval_id"]
+                or data["fact_sha256"] != ref["fact_sha256"]):
+            return "evidence approval changed since it was used"
+        return None
+    # Recorded while unconfirmed: a later approval is fine; a rejection, revocation, dispute or edit is not.
+    if data["status"] in BLOCKED_EVIDENCE:
         return f"evidence now {data['status']}"
-    if (evidence["revision"] != ref["revision"] or data["approval"]["approval_id"] != ref["approval_id"]
-            or data["fact_sha256"] != ref["fact_sha256"]):
-        return "evidence approval changed since it was used"
+    if data["fact_sha256"] != ref["fact_sha256"]:
+        return "evidence text changed since it was used"
     return None
 
 
@@ -528,15 +557,24 @@ def _checked_sections(owner: int, existing: list[dict], proposed: list[SectionPa
             raise store.DomainError(422, f"section {patch.id} {patch.decision} must select the original text")
         fact_ids = _check_fact_ids(owner, patch.fact_ids)
         changed = patch.selected_text != original["original_text"]
-        if changed and not fact_ids and patch.decision in {"accept", "edit"}:
+        fact_link = None
+        if fact_ids:
+            # Sending the stored IDs back unchanged keeps an automatic link automatic; only an explicit
+            # confirmation (or a different set of IDs) makes it the owner's link.
+            echoed = (fact_ids == original.get("fact_ids") and patch.selected_text == original["selected_text"])
+            fact_link = original.get("fact_link", "owner") if echoed and not patch.confirm_fact_link else "owner"
+        elif changed and patch.decision in {"accept", "edit"}:
             # D-12: a picked line is linked to the facts it rests on; the gate still checks its numbers.
             facts = facts if facts is not None else store.list_records(owner, EVIDENCE)
             fact_ids = tailor.link_facts(owner, patch.selected_text, facts=facts)
+            fact_link = "auto" if fact_ids else None
         section = {"id": patch.id, "heading": patch.heading,
                    "original_text": original["original_text"],
                    "selected_text": patch.selected_text,
                    "fact_ids": fact_ids,
                    "decision": patch.decision}
+        if fact_link:
+            section["fact_link"] = fact_link
         # Migrated drafts (UC-01) carry stored alternatives and legacy provenance; a PATCH keeps them.
         for key in ("alternatives", "legacy", "kind", "original_heading"):
             if key in original:
@@ -695,7 +733,7 @@ def _readiness(owner: int, resume: dict) -> dict:
                 reasons.append(_reason("evidence_missing", "cited evidence no longer exists", fact_id=fact_id, **where))
                 continue
             status = evidence["data"]["status"]
-            if not tailor.usable(evidence):
+            if not evidence_use(evidence)["usable"]:
                 reasons.append(_reason("evidence_not_approved", f"cited evidence is {status}",
                                        fact_id=fact_id, **where))
                 continue
@@ -704,9 +742,9 @@ def _readiness(owner: int, resume: dict) -> dict:
                 if conflicts:
                     reasons.append(_reason("evidence_conflict", "cited evidence conflicts on official title or period",
                                            fact_id=fact_id, conflicts=conflicts, **where))
-                refs[fact_id] = _fact_ref(evidence)
             else:
                 unconfirmed.add(fact_id)
+            refs[fact_id] = _cited_ref(evidence)
             cited.append(evidence)
         changed_heading = section["heading"] != section.get("original_heading", section["heading"])
         if changed_heading and section["heading"].strip().casefold() not in STRUCTURAL_HEADINGS:
@@ -725,8 +763,15 @@ def _readiness(owner: int, resume: dict) -> dict:
             reasons.append(_reason("ungrounded_number",
                                    f"number(s) {', '.join(missing)} are not in the original line or a linked fact",
                                    numbers=missing, **where))
+    notes = [{"code": "auto_linked_fact", "section_id": s["id"], "fact_ids": s["fact_ids"],
+              "message": "linked to these facts by word overlap; check that they support this line"}
+             for s in data["sections"]
+             if s.get("fact_link") == "auto" and s["selected_text"] != s["original_text"]]
+    release_blockers = ([_reason("evidence_unconfirmed", "confirm this fact before release", fact_id=fact_id)
+                         for fact_id in sorted(unconfirmed)]
+                        if settings.require_confirmed_facts_for_release else [])
     return {"ready": not reasons, "reasons": reasons, "fact_refs": list(refs.values()),
-            "unconfirmed_fact_ids": sorted(unconfirmed),
+            "unconfirmed_fact_ids": sorted(unconfirmed), "notes": notes, "release_blockers": release_blockers,
             "quality": data["quality"], "semantic_verification": "not performed",
             "content_sha256": _canonical_sha(_document(data))}
 
@@ -785,6 +830,8 @@ def _resume_view(owner: int, resume: dict) -> dict:
     data["candidates"] = [_candidate_view(c, resume) for c in candidates]
     data["gate"] = {"ready": readiness["ready"], "reasons": readiness["reasons"],
                     "unconfirmed_fact_ids": readiness["unconfirmed_fact_ids"]}
+    data["review_notes"] = readiness["notes"]                 # beside gate, never inside it (C3)
+    data["release_blockers"] = readiness["release_blockers"]
     data["issues"] = readiness["reasons"]
     for entry in data["releases"]:
         try:
@@ -857,6 +904,8 @@ def _release(owner: int, actor: int, resume_id: str, expected, body: ReleaseIn) 
         readiness = _readiness(owner, resume)
         if not readiness["ready"]:
             raise _blocked(409, "release blocked", readiness["reasons"])
+        if readiness["release_blockers"]:
+            raise _blocked(409, "confirm the facts this PDF relies on before release", readiness["release_blockers"])
         opportunity = store.get(owner, OPPORTUNITY, resume["data"]["opportunity"]["id"])
         released_at = store.now()
         release = store.create(owner, RELEASE, {

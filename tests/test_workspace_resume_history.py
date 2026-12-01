@@ -199,3 +199,15 @@ def test_history_is_bounded_and_limit_validated(client):
     assert history(client, record, limit=0).status_code == 422
     assert history(client, record, limit=career.HISTORY_LIMIT + 1).status_code == 422
     assert restore(client, record, 1).status_code == 200
+
+
+def test_restore_ignores_fact_link_key(client):
+    evidence(client, text="Led the payments API rollout across four regional teams")
+    draft = resume(client, opportunity(client))
+    line = "Led the payments API rollout across regional teams"
+    edited = patch(client, draft, line, "accept").json()
+    assert edited["data"]["sections"][0]["fact_link"] == "auto"
+    kept = patch(client, edited, draft["data"]["sections"][0]["original_text"], "keep").json()
+    response = restore(client, kept, edited["revision"])
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["sections"][0]["selected_text"] == line

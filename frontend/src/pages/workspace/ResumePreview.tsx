@@ -49,6 +49,7 @@ function blockedText(e: WsError) {
 export function ResumePreview({ id }: { id: string }) {
   const rec = useResource<Rec>(`/resumes/${encodeURIComponent(id)}`)
   const caps = useResource<Record<string, unknown>>("/capabilities")
+  const facts = useResource<Rec[]>("/evidence")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<WsError | null>(null)
   const [inspecting, setInspecting] = useState<{ id: string; sha: string; revision: number } | null>(null)
@@ -69,7 +70,9 @@ export function ResumePreview({ id }: { id: string }) {
   // The server mirrors gate reasons into issues; show any extra issue only once.
   const issues = arr(d.issues).map(reasonText).filter((x) => !gateReasons.includes(x))
   const canRender = gate.ready === true && renderer.available && !rec.loading && !rec.error && !caps.loading && !caps.error
-  const canApprove = gate.ready === true && !rec.loading && !rec.error
+  const releaseBlockers = arr(d.release_blockers).map(obj)
+  const unconfirmedIds = arr(gate.unconfirmed_fact_ids).map((x) => str(x)).filter(Boolean)
+  const canApprove = gate.ready === true && releaseBlockers.length === 0 && !rec.loading && !rec.error
 
   async function act(path: string, body: unknown, confirmText?: string) {
     if (confirmText && !window.confirm(confirmText)) return
@@ -112,6 +115,10 @@ export function ResumePreview({ id }: { id: string }) {
         </ul>
         <Btn variant="ghost" disabled={caps.loading || rec.loading || busy} onClick={() => void Promise.all([caps.reload(), rec.reload()])}>Refresh readiness</Btn>
         {gateReasons.length > 0 && <ul className="ws-plain ws-issues">{gateReasons.map((x, i) => <li key={i}>{x}</li>)}</ul>}
+        {unconfirmedIds.length > 0 && (
+          <UnconfirmedFacts ids={unconfirmedIds} facts={facts.data ?? []} blocking={releaseBlockers.length > 0}
+            onConfirmed={() => void Promise.all([facts.reload(), rec.reload()])} />
+        )}
         {issues.length > 0 && (
           <Notice tone="warn" title="Open issues">
             <ul className="ws-plain">{issues.map((x, i) => <li key={i}>{x}</li>)}</ul>
@@ -359,5 +366,59 @@ function ApplicationRow({ app, latestReleaseId, onChanged }: { app: Rec; latestR
       </div>
       {error && <Notice tone="error" title={error.isConflict ? "Changed elsewhere — reload to continue" : "Not updated"}>{error.message}</Notice>}
     </li>
+  )
+}
+
+function UnconfirmedFacts({ ids, facts, blocking, onConfirmed }: {
+  ids: string[]; facts: Rec[]; blocking: boolean; onConfirmed: () => void
+}) {
+  const [ticked, setTicked] = useState<Record<string, boolean>>({})
+  const [busy, setBusy] = useState<string | null>(null)
+  const [error, setError] = useState<WsError | null>(null)
+  const byId = new Map(facts.map((f) => [f.id, f]))
+
+  async function confirm(fact: Rec) {
+    setBusy(fact.id)
+    setError(null)
+    try {
+      await ws.post(`/evidence/${encodeURIComponent(fact.id)}/decision`, { decision: "approve" }, fact.revision)
+      onConfirmed()
+    } catch (err) {
+      setError(err instanceof WsError ? err : new WsError(String(err), 0, null))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <Notice tone={blocking ? "error" : "warn"} title="Facts this PDF relies on that you have not confirmed">
+      {blocking && <p>Release is blocked until each of these is confirmed.</p>}
+      {error && <p role="alert">{error.message}</p>}
+      <ul className="ws-plain">
+        {ids.map((factId) => {
+          const fact = byId.get(factId)
+          const data = obj(fact?.data)
+          const firstLine = str(obj(data.source).text).split("\n")[0]
+          return (
+            <li key={factId}>
+              <a href={href("evidence", factId)}>{str(obj(data.fact).title, factId)}</a>
+              {firstLine && <span>: {firstLine}</span>}
+              {fact && (
+                <span className="ws-row">
+                  <label>
+                    <input type="checkbox" checked={!!ticked[factId]}
+                      onChange={(e) => setTicked((t) => ({ ...t, [factId]: e.target.checked }))} />
+                    {" "}I have read this and it is true
+                  </label>
+                  <Btn variant="ghost" disabled={!ticked[factId] || busy !== null} onClick={() => void confirm(fact)}>
+                    {busy === factId ? "Confirming..." : "Confirm fact"}
+                  </Btn>
+                </span>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+    </Notice>
   )
 }

@@ -50,13 +50,15 @@ export function ResumeReview({ id }: { id: string }) {
   const [note, setNote] = useState<string | null>(null)
   const [preview, setPreview] = useState("")
   const [onlyChanged, setOnlyChanged] = useState(false)
+  const [confirmLinks, setConfirmLinks] = useState<Record<string, boolean>>({})
+  const evidence = useResource<Rec[]>("/evidence")
 
   const data = rec.data?.data
   const raw = useMemo(() => arr(data?.sections).map(obj), [data])
   const sections = useMemo(() => (data ? sectionsOf(data) : []), [data])
   const server = useMemo(() => Object.fromEntries(sections.map((s) => [s.id, { text: s.selected_text, decision: s.decision, fact_ids: s.fact_ids }])), [sections])
   const current = (s: Section): Choice => choices[s.id] ?? server[s.id]
-  const dirtyIds = sections.filter((s) => choices[s.id] && (choices[s.id].text !== server[s.id].text || choices[s.id].decision !== server[s.id].decision)).map((s) => s.id)
+  const dirtyIds = sections.filter((s) => confirmLinks[s.id] || (choices[s.id] && (choices[s.id].text !== server[s.id].text || choices[s.id].decision !== server[s.id].decision))).map((s) => s.id)
   const dirty = dirtyIds.length > 0
   useUnsaved(dirty)
 
@@ -87,6 +89,13 @@ export function ResumeReview({ id }: { id: string }) {
   const gate = obj(data.gate)
   const reasons = arr(gate.reasons).map(obj)
   const unconfirmed = arr(gate.unconfirmed_fact_ids).length
+  // Lines the server linked to facts by word overlap; the owner confirms or changes the link.
+  const autoLinked = new Map(arr(data.review_notes).map(obj).filter((n) => str(n.code) === "auto_linked_fact")
+    .map((n) => [str(n.section_id), arr(n.fact_ids).map(String)]))
+  const factTitle = (factId: string) => {
+    const f = (evidence.data ?? []).find((e) => e.id === factId)
+    return str(obj(obj(f?.data).fact).title, factId)
+  }
   const lines = sections.map((s, i) => ({ s, raw: raw[i] ?? {}, kind: kindOf(raw[i] ?? {}, s, i) }))
   const reviewable = lines.filter((l) => l.kind === "line")
   const changed = reviewable.filter((l) => current(l.s).text !== l.s.original_text).length
@@ -101,11 +110,13 @@ export function ResumeReview({ id }: { id: string }) {
         // Untouched undecided lines keep your original; ones that need a fresh pick stay deferred.
         const decision = c.decision ?? (s.needs_resolution ? "defer" : "keep")
         const unchanged = decision === "keep" || decision === "reject" || decision === "defer"
-        return { id: s.id, heading: s.heading, original_text: s.original_text, selected_text: unchanged ? s.original_text : c.text, fact_ids: c.fact_ids, decision }
+        const confirm_fact_link = confirmLinks[s.id] === true
+        return { id: s.id, heading: s.heading, original_text: s.original_text, selected_text: unchanged ? s.original_text : c.text, fact_ids: c.fact_ids, decision, confirm_fact_link }
       }) }
       const next = await ws.patch<Rec>(`/resumes/${encodeURIComponent(id)}`, body, r.revision)
       rec.replace(next)
       setChoices({})
+      setConfirmLinks({})
       setNote("Saved. Your picks are approved wording; anything still blocking release is listed above.")
     } catch (e) {
       const err = e instanceof WsError ? e : new WsError(String(e), 0, null)
@@ -213,6 +224,12 @@ export function ResumeReview({ id }: { id: string }) {
                       <Btn variant="quiet" disabled={!!busy || !(answers[s.id] ?? "").trim()} onClick={() => void askMore(s, "answer")}>Apply</Btn>
                     </div>
                     <p className="ws-hint">Your answer is saved as a private fact for you to confirm later. Never type salary here.</p>
+                  </div>
+                )}
+                {autoLinked.has(s.id) && !confirmLinks[s.id] && (
+                  <div className="rv-q">
+                    <p className="rv-q-text">Linked automatically to: {(autoLinked.get(s.id) ?? []).map(factTitle).join(", ")}. Do they support this line?</p>
+                    <Btn variant="quiet" disabled={!!busy} onClick={() => setConfirmLinks((p) => ({ ...p, [s.id]: true }))}>Yes, they do</Btn>
                   </div>
                 )}
                 {issues.length > 0 && !dirtyIds.includes(s.id) && <ul className="rv-issues">{issues.map((x, k) => <li key={k}>{reasonText(x)}</li>)}</ul>}

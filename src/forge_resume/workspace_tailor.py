@@ -70,7 +70,7 @@ def _words(text: str) -> set[str]:
 
 
 def usable(evidence: dict) -> bool:
-    return evidence["data"]["status"] not in {"rejected", "revoked", "disputed"}
+    return career.evidence_use(evidence)["usable"]
 
 
 def link_facts(owner: int, text: str, limit: int = 3, facts: list[dict] | None = None) -> list[str]:

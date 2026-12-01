@@ -36,7 +36,19 @@ Records involved (all in `workspace_store`, scoped by owner):
 ## Rules
 
 ### S1.1 Every cited fact is recorded in the release
-To be filled in when S1.1 lands.
+- One rule, `workspace_career.evidence_use`: a rejected, revoked or disputed fact supports nothing; any other
+  fact is usable, and `confirmed` only when approved. `workspace_tailor.usable` calls it.
+- `_readiness` records every usable cited fact in `fact_refs`. Approved: the existing four keys. Unconfirmed:
+  plus `status` and `approval_id: null`.
+- `_ref_problem`: a reference without `status` is treated as approved (old releases unchanged). An unconfirmed
+  reference is fine when the fact is approved later, and stale when it becomes rejected, revoked or disputed, or
+  its text hash changes.
+- A changed line saved without fact IDs is linked by word overlap and marked `fact_link: "auto"`; it appears in
+  `review_notes` until the owner confirms ("Yes, they do" sends `confirm_fact_link: true`) or sends other IDs.
+- Owner decision O1, default built: `require_confirmed_facts_for_release = False`. When true, release (not
+  render) returns 409 with `evidence_unconfirmed` per unconfirmed cited fact; the preview page lists those facts
+  and confirms each one only after the owner ticks it.
+- Tests: `tests/test_workspace_career.py` (S1.1 block), `test_restore_ignores_fact_link_key`.
 
 ### S1.2 Owner controls which facts go to a model
 To be filled in when S1.2 lands.

@@ -153,14 +153,14 @@ def walk(client, prompts: list[str] | None):
     cand = _ok(client.post(f"{W}/resumes/{rid}/candidate", headers=H(draft["revision"]), json={}))
     draft = _ok(client.get(f"{W}/resumes/{rid}", headers=H()))
     cand_id = cand.get("id") or draft["data"]["candidates"][0]["id"]
-    draft = _ok(client.post(f"{W}/resumes/{rid}/release", headers=H(draft["revision"]), json={"candidate_id": cand_id}))
-    refs = draft["data"]["release"]["fact_refs"]
-    f5_ref = next(r for r in refs if r["fact_id"] == ids["f5"])
+    rel = _ok(client.post(f"{W}/resumes/{rid}/release", headers=H(draft["revision"]), json={"candidate_id": cand_id}))
+    f5_ref = next(r for r in rel["data"]["fact_refs"] if r["evidence_id"] == ids["f5"])
     assert f5_ref["status"] == "staged" and f5_ref["approval_id"] is None
+    draft = _ok(client.get(f"{W}/resumes/{rid}", headers=H()))
 
     # 10. application, prepared then applied
     app_rec = _ok(client.post(f"{W}/applications", headers=H(), json={
-        "opportunity_id": oid, "resume_id": rid, "release_id": draft["data"]["release"]["id"], "stage": "prepared"}))
+        "opportunity_id": oid, "resume_id": rid, "release_id": rel["id"], "stage": "prepared"}))
     app_rec = _ok(client.patch(f"{W}/applications/{app_rec['id']}", headers=H(app_rec["revision"]),
                                json={"stage": "applied", "confirm_applied": True}))
     assert app_rec["data"]["stage"] == "applied"
@@ -172,14 +172,14 @@ def walk(client, prompts: list[str] | None):
     # 12. the trace links requirement -> fact -> line -> release -> application
     trace = _ok(client.get(f"{W}/opportunities/{oid}/trace", headers=H()))
     text = json.dumps(trace)
-    for needle in (ids["f5"], rid, draft["data"]["release"]["id"], app_rec["id"]):
+    for needle in (ids["f5"], rid, rel["id"], app_rec["id"]):
         assert needle in text
 
     # 13. rejecting f5 makes the release stale and puts it first in the queue
     f5 = _ok(client.get(f"{W}/evidence/{ids['f5']}", headers=H()))
     _ok(client.post(f"{W}/evidence/{ids['f5']}/decision", headers=H(f5["revision"]), json={"decision": "reject"}))
     draft = _ok(client.get(f"{W}/resumes/{rid}", headers=H()))
-    assert draft["data"]["release"].get("stale_reasons") or draft["data"].get("release_blockers")
+    assert draft["data"]["releases"][-1]["stale_reasons"]
     summary = _ok(client.get(f"{W}/summary", headers=H()))
     assert summary["queue"][0]["kind"] == "stale_release"
 

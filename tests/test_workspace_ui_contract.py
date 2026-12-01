@@ -77,7 +77,7 @@ def test_preview_uses_contract_helpers_and_user_confirmation():
     assert "confirm_applied: true" not in text
     assert "const canRender = gate.ready === true && renderer.available" in text
     assert "disabled={!canRender || busy}" in text
-    assert 'const canApprove = gate.ready === true && !rec.loading && !rec.error' in text
+    assert 'const canApprove = gate.ready === true && releaseBlockers.length === 0 && !rec.loading && !rec.error' in text
     assert 'status === "validated" && m.validated === true && canApprove && showingPdf && inspected && !!pdfSha' in text
     assert '!rec.loading && !rec.error && !caps.loading && !caps.error' in text
     assert 'inspecting?.id === cid && inspecting.sha === pdfSha && inspecting.revision === r.revision' in text
