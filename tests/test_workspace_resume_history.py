@@ -116,7 +116,7 @@ def test_restore_preserves_releases_binding_and_creates_no_candidate_or_release(
     released = client.get(f"/api/workspace/resumes/{ready['id']}", headers=H()).json()
     pointer, releases = released["data"]["release"], released["data"]["releases"]
     release_record = store.get(1, career.RELEASE, rel.json()["id"])
-    edited = patch(client, released, "Unsupported draft wording", "edit", [fact["id"]]).json()
+    edited = patch(client, released, "Led rollout for 40 teams", "edit", [fact["id"]]).json()
     assert edited["data"]["gate"]["ready"] is False
     calls = renderer.calls
     counts = (len(store.list_records(1, career.CANDIDATE)), len(store.list_records(1, career.RELEASE)))
@@ -128,7 +128,7 @@ def test_restore_preserves_releases_binding_and_creates_no_candidate_or_release(
     assert data["release"] == pointer and data["releases"] == [{**releases[0], "stale_reasons": []}]
     assert data["opportunity"] == released["data"]["opportunity"]
     assert data["quality"] == "unevaluated"
-    assert data["gate"] == {"ready": True, "reasons": []}
+    assert data["gate"] == {"ready": True, "reasons": [], "unconfirmed_fact_ids": []}
     assert {c["id"]: c["status"] for c in data["candidates"]}[cand["id"]] == "released"
     assert renderer.calls == calls
     assert (len(store.list_records(1, career.CANDIDATE)), len(store.list_records(1, career.RELEASE))) == counts

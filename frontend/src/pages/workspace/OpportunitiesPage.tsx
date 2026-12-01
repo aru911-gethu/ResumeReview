@@ -20,12 +20,9 @@ export function OpportunitiesPage({ id, sub }: { id?: string; sub?: string }) {
       <PageHeader
         eyebrow="Opportunities"
         title="Roles worth evaluating"
-        lede="Paste a full job description, or inspect a discovery listing you supplied. Nothing is fetched from links; only your confirmation makes requirements matchable."
-        actions={!creating && !evaluating && (<><a className="ws-btn ws-btn--quiet" href={href("opportunities", "discovery")}>Offline discovery</a><Btn onClick={() => setCreating(true)}>Add a role</Btn></>)}
+        lede="Paste a job link (or the job text), let AI pull out the requirements, confirm them, then start a tailored résumé."
+        actions={!creating && !evaluating && (<><a className="ws-btn ws-btn--quiet" href={href("opportunities", "discovery")}>Discovery</a><Btn onClick={() => setCreating(true)}>Add a role</Btn></>)}
       />
-      <Notice tone="info" title="Only roles you added">
-        Automatic network discovery is off, so this list contains only roles you added. An empty list is not a statement that no roles exist. To track listings you paste from sources you register, use <a href={href("opportunities", "discovery")}>offline discovery</a>.
-      </Notice>
       {creating && !evaluating && (
         <OpportunityForm
           onCancel={() => setCreating(false)}
@@ -105,6 +102,25 @@ function OpportunityForm({ onCancel, onCreated, listing }: { onCancel: () => voi
   const [error, setError] = useState<WsError | null>(null)
   const dirty = !saved && (listing ? !!(lens || reqs.length) : !!(title || company || url || jd || reqs.length || lens))
   const markSaved = useUnsaved(dirty)
+  const [reading, setReading] = useState<"" | "link" | "reqs">("")
+  const [readNote, setReadNote] = useState<string | null>(null)
+
+  async function readLink() {
+    setReading("link"); setError(null); setReadNote(null)
+    try {
+      const out = await ws.post<Record<string, unknown>>("/opportunities/read-link", { url: url.trim() })
+      setJd(str(out.jd)); if (!title.trim()) setTitle(str(out.title)); if (!company.trim()) setCompany(str(out.company))
+      setReadNote(`Read ${str(out.jd).length.toLocaleString()} characters${out.truncated ? " (trimmed)" : ""}. Check the text below, then extract the requirements.`)
+    } catch (err) { setError(err instanceof WsError ? err : new WsError(String(err), 0, null)) } finally { setReading("") }
+  }
+
+  async function extract() {
+    setReading("reqs"); setError(null)
+    try {
+      const out = await ws.post<{ requirements: { text: string; quote: string | null }[] }>("/opportunities/extract-requirements", { jd })
+      setReqs(out.requirements.map((r) => (r.quote ? { text: r.text, quote: r.quote } : { text: r.text })))
+    } catch (err) { setError(err instanceof WsError ? err : new WsError(String(err), 0, null)) } finally { setReading("") }
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
@@ -140,9 +156,15 @@ function OpportunityForm({ onCancel, onCreated, listing }: { onCancel: () => voi
         <Field label="Role title" required>{(i) => <input id={i} className="ws-input" value={title} onChange={(e) => setTitle(e.target.value)} readOnly={!!listing} required />}</Field>
         <Field label="Company" required>{(i) => <input id={i} className="ws-input" value={company} onChange={(e) => setCompany(e.target.value)} readOnly={!!listing} required />}</Field>
       </div>
-      <Field label="Employer URL" hint="Stored for your reference only. The workspace does not visit it.">
-        {(i, d) => <input id={i} aria-describedby={d} className="ws-input" type="url" value={url} onChange={(e) => setUrl(e.target.value)} readOnly={!!listing} />}
+      <Field label="Job link" hint="LinkedIn, Naukri, iimjobs or a careers page. Read once when you click; the text stays untrusted data.">
+        {(i, d) => (
+          <div className="ws-row">
+            <input id={i} aria-describedby={d} className="ws-input" type="url" placeholder="https://…" value={url} onChange={(e) => setUrl(e.target.value)} readOnly={!!listing} />
+            {!listing && <Btn variant="quiet" disabled={!url.trim().startsWith("https://") || !!reading} onClick={() => void readLink()}>{reading === "link" ? "Reading…" : "Read job"}</Btn>}
+          </div>
+        )}
       </Field>
+      {readNote && <Notice tone="good" title="Job text loaded">{readNote}</Notice>}
       <Field label="Full job description" required hint="Paste the complete text; a snippet is not a full JD.">
         {(i, d) => <textarea id={i} aria-describedby={d} className="ws-input ws-textarea" rows={10} value={jd} onChange={(e) => setJd(e.target.value)} readOnly={!!listing} required />}
       </Field>
@@ -153,9 +175,10 @@ function OpportunityForm({ onCancel, onCreated, listing }: { onCancel: () => voi
       </fieldset>
       <fieldset className="ws-fieldset">
         <legend className="ws-label">Requirements</legend>
+        <Btn variant="quiet" disabled={!jd.trim() || !!reading} onClick={() => void extract()}>{reading === "reqs" ? "AI is reading…" : "✦ Extract requirements with AI"}</Btn>
         <RequirementsEditor jd={jd} value={reqs} onChange={setReqs} />
       </fieldset>
-      {error && <Notice tone="error" title="Not saved — your entries are still here">{error.message}</Notice>}
+      {error && <Notice tone="error" title="Not saved — your entries are still here">{error.status === 403 ? `AI is off: ${error.message}. Switch it on in Settings → AI use.` : error.message}</Notice>}
       <div className="ws-row">
         <Btn type="submit" disabled={busy || !!listing?.evaluation_block || !title.trim() || !company.trim() || !jd.trim() || !lenses.some((l) => l.id === lens && l.selectable)}>
           {busy ? "Saving…" : "Save role (unconfirmed)"}
@@ -300,6 +323,13 @@ function OpportunityDetail({ id, onChanged }: { id: string; onChanged: () => voi
         <section aria-labelledby="op-confirm" className="ws-section">
           <h3 id="op-confirm" className="ws-h3">Confirm requirements</h3>
           <p className="ws-hint">These were entered by you and are not yet confirmed. Edit, reorder or remove them, then confirm to create the matchable snapshot.</p>
+          <Btn variant="quiet" disabled={busy || !jd} onClick={async () => {
+            setBusy(true); setError(null)
+            try {
+              const out = await ws.post<{ requirements: { text: string; quote: string | null }[] }>("/opportunities/extract-requirements", { jd })
+              setReqDraft(out.requirements.map((x) => (x.quote ? { text: x.text, quote: x.quote } : { text: x.text })))
+            } catch (err) { setError(err instanceof WsError ? err : new WsError(String(err), 0, null)) } finally { setBusy(false) }
+          }}>✦ Extract requirements with AI</Btn>
           <RequirementsEditor jd={jd} value={reqDraft ?? reqs} onChange={setReqDraft} />
           <div className="ws-row">
             <Btn disabled={busy || staleReasons.length > 0 || cleanRequirements(reqDraft ?? reqs).length === 0} onClick={() => void send(`/opportunities/${encodeURIComponent(id)}/confirm`, { requirements: cleanRequirements(reqDraft ?? reqs) }, () => setReqDraft(null))}>

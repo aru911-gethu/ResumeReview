@@ -69,9 +69,11 @@ def test_subscription_backend_uses_cli(monkeypatch):
 
     argv, kw = calls[0]
     assert "-p" in argv
-    prompt = argv[argv.index("-p") + 1]
+    # The prompt goes through stdin, never argv: cmd.exe cuts a .cmd argument at its first newline.
+    assert not any("SYSPROMPT" in a or "USERTEXT" in a for a in argv)
+    prompt = kw["input"]
     assert "SYSPROMPT" in prompt and "USERTEXT" in prompt
-    assert kw["timeout"] == 120
+    assert kw["timeout"] == 300 and kw["encoding"] == "utf-8"
     assert kw.get("capture_output") is True
     assert kw.get("text") is True
 

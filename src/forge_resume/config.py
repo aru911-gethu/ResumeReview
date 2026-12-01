@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     # UC-07: Adzuna job-search API keys (free registration). Set FORGE_ADZUNA_APP_ID / FORGE_ADZUNA_APP_KEY.
     adzuna_app_id: str = ""
     adzuna_app_key: str = ""
+    # Optional scraper services (owner's own accounts): Firecrawl reads pasted job links that need a browser;
+    # Apify runs Naukri/LinkedIn job-search actors. Set FORGE_FIRECRAWL_KEY / FORGE_APIFY_TOKEN in .env.
+    firecrawl_key: str = ""
+    apify_token: str = ""
     # Production must never silently fall back to the legacy browser UI.
     require_workspace_ui: bool = False
 

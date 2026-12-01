@@ -223,7 +223,7 @@ def test_malicious_jd_creates_no_fact_and_cannot_release_claim(client, renderer)
     draft = resume(client, opp)
     edited = patch(client, draft, "AWS Certified Solutions Architect", "edit").json()
     codes = [reason["code"] for reason in edited["data"]["gate"]["reasons"]]
-    assert codes == ["unsupported_section_text"]
+    assert codes == ["no_supporting_fact"]
     response = candidate(client, edited)
     assert response.status_code == 409 and renderer.calls == 0
 
@@ -300,41 +300,49 @@ def test_resume_patch_preserves_original_identity_and_decision_consistency(clien
     assert client.patch(url, json={"sections": [section]}, headers=H(draft["revision"])).status_code == 412
 
 
-def test_token_overlap_is_not_accepted_as_support(client):
+def test_picked_rewording_is_approved_but_new_numbers_block(client):
+    """D-12: picking a reworded line approves it; a number in no source still blocks."""
     wording = "Led migration of 3 services to an event-driven workflow"
     fact = approve(client, evidence(client), wording)
     draft = resume(client, opportunity(client), [fact["id"]])
     shuffled = patch(client, draft, "Led an event-driven workflow migration of 3 services", "edit", [fact["id"]]).json()
-    assert [r["code"] for r in shuffled["data"]["gate"]["reasons"]] == ["unsupported_section_text"]
-    exact = patch(client, shuffled, wording, "accept", [fact["id"]]).json()
-    assert exact["data"]["gate"]["ready"] is True
+    assert shuffled["data"]["gate"]["ready"] is True
+    inflated = patch(client, shuffled, "Led an event-driven workflow migration of 30 services", "edit", [fact["id"]]).json()
+    assert [r["code"] for r in inflated["data"]["gate"]["reasons"]] == ["ungrounded_number"]
+    assert inflated["data"]["gate"]["reasons"][0]["numbers"] == ["30"]
 
 
-def test_custom_wording_needs_public_approved_wording(client):
-    fact = approve(client, evidence(client, publication="private"))
-    draft = resume(client, opportunity(client), [fact["id"]])
-    edited = patch(client, draft, "Anything", "accept", [fact["id"]]).json()
-    assert [r["code"] for r in edited["data"]["gate"]["reasons"]] == ["unsupported_section_text"]
-    deferred = patch(client, edited, "Original bullet", "defer", [fact["id"]]).json()
-    assert [r["code"] for r in deferred["data"]["gate"]["reasons"]] == ["deferred", "unsupported_section_text"]
+def test_changed_line_needs_a_usable_linked_fact(client):
+    staged = evidence(client, text="Ran weekly reviews for search coverage")
+    draft = resume(client, opportunity(client))
+    unlinked = patch(client, draft, "Anything", "accept").json()
+    assert [r["code"] for r in unlinked["data"]["gate"]["reasons"]] == ["no_supporting_fact"]
+    cited = patch(client, unlinked, "Ran weekly search coverage reviews", "edit", [staged["id"]]).json()
+    assert cited["data"]["gate"]["ready"] is True
+    assert cited["data"]["gate"]["unconfirmed_fact_ids"] == [staged["id"]]
+    rejected = decide(client, staged, "reject")
+    assert rejected.status_code == 200
+    current = client.get(f"/api/workspace/resumes/{draft['id']}", headers=H()).json()
+    assert [r["code"] for r in current["data"]["gate"]["reasons"]] == ["evidence_not_approved", "no_supporting_fact"]
+    deferred = patch(client, current, "Original bullet", "defer").json()
+    assert [r["code"] for r in deferred["data"]["gate"]["reasons"]] == ["deferred"]
 
 
-def test_kept_original_text_without_approved_wording_cannot_render(client, renderer):
+def test_picked_line_is_auto_linked_to_matching_fact(client):
+    fact = evidence(client, text="Cut price-defect fix time from 90 to under 10 minutes with an agentic triage flow")
+    draft = resume(client, opportunity(client), original="Cut defect fix time")
+    picked = patch(client, draft, "Cut price-defect fix time from 90 to under 10 minutes", "accept").json()
+    assert picked["data"]["sections"][0]["fact_ids"] == [fact["id"]]
+    assert picked["data"]["gate"]["ready"] is True
+
+
+def test_kept_original_text_is_your_own_wording_and_renders(client, renderer):
     opp = opportunity(client)
-    draft = resume(client, opp, original="Improved profit 999%")
-    kept = patch(client, draft, "Improved profit 999%", "keep")
-    assert kept.status_code == 200
-    kept = kept.json()
-    assert [r["code"] for r in kept["data"]["gate"]["reasons"]] == ["unsupported_section_text"]
-    assert candidate(client, kept).status_code == 409 and renderer.calls == 0
-    unworded = approve(client, evidence(client, title="Profit"))
-    cited = patch(client, kept, "Improved profit 999%", "keep", [unworded["id"]]).json()
-    assert [r["code"] for r in cited["data"]["gate"]["reasons"]] == ["unsupported_section_text"]
-    assert candidate(client, cited).status_code == 409 and renderer.calls == 0
-    worded = approve(client, evidence(client, title="Profit two"), "Improved profit 999%")
-    supported = patch(client, cited, "Improved profit 999%", "keep", [worded["id"]]).json()
-    assert supported["data"]["gate"]["ready"] is True
-    assert candidate(client, supported).status_code == 201 and renderer.calls == 1
+    draft = resume(client, opp, original="Improved profit 12%")
+    assert candidate(client, draft).status_code == 409 and renderer.calls == 0  # undecided
+    kept = patch(client, draft, "Improved profit 12%", "keep").json()
+    assert kept["data"]["gate"]["ready"] is True
+    assert candidate(client, kept).status_code == 201 and renderer.calls == 1
 
 
 def test_conflicting_periods_block_release(client):
@@ -645,9 +653,11 @@ def test_title_and_heading_claims_fail_closed(client, renderer):
     opp = opportunity(client)
     invented = resume(client, opp, [fact["id"]], original=wording, title="Award-winning VP of Engineering",
                       heading="Grew revenue 999%")
-    invented = patch(client, invented, wording, "keep", [fact["id"]]).json()
+    body = {"sections": [{"id": "exp-1", "heading": "Award-winning team", "original_text": wording,
+                          "selected_text": wording, "fact_ids": [fact["id"]], "decision": "keep"}]}
+    invented = client.patch(f"/api/workspace/resumes/{invented['id']}", json=body, headers=H(invented["revision"])).json()
     codes = [r["code"] for r in invented["data"]["gate"]["reasons"]]
-    assert codes == ["unsupported_heading", "unsupported_title"]
+    assert codes == ["unsupported_heading"]  # the title is a private label and is never printed
     assert candidate(client, invented).status_code == 409 and renderer.calls == 0
     official = resume(client, opp, [fact["id"]], original=wording, title="Program Manager",
                       heading="professional experience")
@@ -658,12 +668,10 @@ def test_title_and_heading_claims_fail_closed(client, renderer):
     assert worded_heading["data"]["gate"]["ready"] is True
 
 
-def test_title_from_private_or_unapproved_fact_is_not_allowed(client):
-    private = approve(client, evidence(client, title="Internal", official_title="Principal Engineer",
-                                       publication="private"))
-    draft = resume(client, opportunity(client), [private["id"]], title="Principal Engineer")
-    codes = [r["code"] for r in patch(client, draft, "Original bullet", "keep", [private["id"]]).json()["data"]["gate"]["reasons"]]
-    assert "unsupported_title" in codes
+def test_draft_title_is_a_private_label(client):
+    draft = resume(client, opportunity(client), title="Citi · Lead TPM")
+    kept = patch(client, draft, "Original bullet", "keep").json()
+    assert kept["data"]["gate"]["ready"] is True
 
 
 def test_discovery_origin_rechecks_before_candidate_and_package(client, renderer, monkeypatch):

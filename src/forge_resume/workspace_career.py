@@ -1,9 +1,11 @@
 """Career evidence, opportunities, resumes and applications under /api/workspace.
 
-Approval is a user assertion, never independent verification. Candidate and release accept
-section text (custom or kept original) only when it is exactly an approved public wording of a cited,
-currently approved fact: token overlap cannot prove that a sentence means what the evidence supports,
-so anything else blocks. Drafts stay freely editable; only candidate/release are gated.
+Approval is a user assertion, never independent verification. Release gate (decision D-12, 2026-12-01,
+replacing the exact-approved-wording rule): picking a line is the owner's approval of that wording.
+Kept original text is the owner's own résumé wording. A changed line must cite at least one usable fact
+(auto-linked when none is given), every number in it must appear in the original line or a cited fact, and
+no cited fact may be rejected, revoked, disputed, missing or in conflict. A changed heading must be a
+standard label. The draft title is a private label (it is never printed). Drafts stay freely editable.
 """
 from __future__ import annotations
 
@@ -48,6 +50,7 @@ STRUCTURAL_HEADINGS = {
     "projects", "publications", "awards", "languages", "volunteering", "contact",
 }
 STRUCTURAL_TITLES = {"resume", "résumé", "curriculum vitae", "cv"}
+SERVER_SECTION_KEYS = frozenset({"alternatives", "legacy", "needs_resolution", "kind", "original_heading"})
 
 
 class _Body(BaseModel):
@@ -493,7 +496,7 @@ def _create_resume(owner: int, body: ResumeIn) -> dict:
         for section in body.sections:
             if not SECTION_ID.fullmatch(section.id):
                 raise store.DomainError(422, f"invalid section id {section.id!r}")
-            sections.append({"id": section.id, "heading": section.heading,
+            sections.append({"id": section.id, "heading": section.heading, "original_heading": section.heading,
                              "original_text": section.original_text,
                              "selected_text": section.original_text,
                              "fact_ids": _check_fact_ids(owner, section.fact_ids),
@@ -510,23 +513,32 @@ def _create_resume(owner: int, body: ResumeIn) -> dict:
 
 
 def _checked_sections(owner: int, existing: list[dict], proposed: list[SectionPatch]) -> list[dict]:
+    from . import workspace_tailor as tailor
+
     current = {section["id"]: section for section in existing}
     if [section.id for section in proposed] != [section["id"] for section in existing]:
         raise store.DomainError(422, "sections must keep the original ids and order")
     sections = []
+    facts = None
     for patch in proposed:
         original = current[patch.id]
         if patch.original_text != original["original_text"]:
             raise store.DomainError(422, f"section {patch.id} original_text is immutable")
         if patch.decision in UNCHANGED_DECISIONS and patch.selected_text != original["original_text"]:
             raise store.DomainError(422, f"section {patch.id} {patch.decision} must select the original text")
+        fact_ids = _check_fact_ids(owner, patch.fact_ids)
+        changed = patch.selected_text != original["original_text"]
+        if changed and not fact_ids and patch.decision in {"accept", "edit"}:
+            # D-12: a picked line is linked to the facts it rests on; the gate still checks its numbers.
+            facts = facts if facts is not None else store.list_records(owner, EVIDENCE)
+            fact_ids = tailor.link_facts(owner, patch.selected_text, facts=facts)
         section = {"id": patch.id, "heading": patch.heading,
                    "original_text": original["original_text"],
                    "selected_text": patch.selected_text,
-                   "fact_ids": _check_fact_ids(owner, patch.fact_ids),
+                   "fact_ids": fact_ids,
                    "decision": patch.decision}
         # Migrated drafts (UC-01) carry stored alternatives and legacy provenance; a PATCH keeps them.
-        for key in ("alternatives", "legacy"):
+        for key in ("alternatives", "legacy", "kind", "original_heading"):
             if key in original:
                 section[key] = original[key]
         if "needs_resolution" in original:
@@ -557,7 +569,10 @@ def _restorable(owner: int, current: dict, past: dict) -> tuple[dict | None, str
     if not isinstance(title, str) or not 1 <= len(title) <= 200:
         return None, "historical title is not a valid document title"
     try:
-        proposed = [HistoricalSection.model_validate(section) for section in past.get("sections") or []]
+        # Server-managed keys (stored alternatives, provenance, line kind) are not part of what a PATCH sends.
+        proposed = [HistoricalSection.model_validate({k: v for k, v in section.items() if k not in SERVER_SECTION_KEYS}
+                                                     if isinstance(section, dict) else section)
+                    for section in past.get("sections") or []]
     except ValidationError:
         return None, "historical sections do not match the current section format"
     if not proposed:
@@ -660,8 +675,10 @@ def _readiness(owner: int, resume: dict) -> dict:
             reasons.append(_reason("discovery_listing_stale", problem))
     except store.DomainError:
         reasons.append(_reason("opportunity_missing", "the bound opportunity no longer exists"))
+    from . import workspace_tailor as tailor
+
     refs: dict[str, dict] = {}
-    public_cited: list[dict] = []
+    unconfirmed: set[str] = set()
     for section in data["sections"]:
         where = {"section_id": section["id"]}
         if section["decision"] is None:
@@ -678,37 +695,38 @@ def _readiness(owner: int, resume: dict) -> dict:
                 reasons.append(_reason("evidence_missing", "cited evidence no longer exists", fact_id=fact_id, **where))
                 continue
             status = evidence["data"]["status"]
-            if status != "approved":
+            if not tailor.usable(evidence):
                 reasons.append(_reason("evidence_not_approved", f"cited evidence is {status}",
                                        fact_id=fact_id, **where))
                 continue
-            conflicts = _fact_conflicts(owner, fact_id, evidence["data"]["fact"])
-            if conflicts:
-                reasons.append(_reason("evidence_conflict", "cited evidence conflicts on official title or period",
-                                       fact_id=fact_id, conflicts=conflicts, **where))
+            if status == "approved":
+                conflicts = _fact_conflicts(owner, fact_id, evidence["data"]["fact"])
+                if conflicts:
+                    reasons.append(_reason("evidence_conflict", "cited evidence conflicts on official title or period",
+                                           fact_id=fact_id, conflicts=conflicts, **where))
+                refs[fact_id] = _fact_ref(evidence)
+            else:
+                unconfirmed.add(fact_id)
             cited.append(evidence)
-            refs[fact_id] = _fact_ref(evidence)
-        public = [e for e in cited if e["data"]["publication"] == "public" and e["data"]["public_wording_approved"]]
-        wordings = {e["data"]["approved_public_wording"] for e in public}
-        public_cited.extend(public)
-        if section["heading"].strip().casefold() not in STRUCTURAL_HEADINGS and section["heading"] not in wordings:
-            reasons.append(_reason(
-                "unsupported_heading",
-                "headings must be a standard section label or exact approved public wording of a cited fact",
-                **where))
-        if section["selected_text"] not in wordings:
-            reasons.append(_reason(
-                "unsupported_section_text",
-                "released text, including kept original text, must exactly equal approved public wording "
-                "of a cited approved fact; similar wording is not treated as proof of meaning", **where))
-    title_sources = {e["data"]["approved_public_wording"] for e in public_cited}
-    title_sources |= {e["data"]["fact"]["official_title"] for e in public_cited if e["data"]["fact"]["official_title"]}
-    if data["title"].strip().casefold() not in STRUCTURAL_TITLES and data["title"] not in title_sources:
-        reasons.append(_reason(
-            "unsupported_title",
-            "title must be a generic document label, or the exact official title or approved public wording "
-            "of a cited public approved fact"))
+        changed_heading = section["heading"] != section.get("original_heading", section["heading"])
+        if changed_heading and section["heading"].strip().casefold() not in STRUCTURAL_HEADINGS:
+            reasons.append(_reason("unsupported_heading",
+                                   "a changed heading must be a standard section label (Experience, Skills, ...)",
+                                   **where))
+        if section["selected_text"] == section["original_text"]:
+            continue  # your own résumé wording
+        if not cited:
+            reasons.append(_reason("no_supporting_fact",
+                                   "this changed line is not linked to any of your facts; link one, or answer the "
+                                   "line's question so it becomes a fact", **where))
+            continue
+        missing = tailor.ungrounded_numbers(section["selected_text"], section["original_text"], cited)
+        if missing:
+            reasons.append(_reason("ungrounded_number",
+                                   f"number(s) {', '.join(missing)} are not in the original line or a linked fact",
+                                   numbers=missing, **where))
     return {"ready": not reasons, "reasons": reasons, "fact_refs": list(refs.values()),
+            "unconfirmed_fact_ids": sorted(unconfirmed),
             "quality": data["quality"], "semantic_verification": "not performed",
             "content_sha256": _canonical_sha(_document(data))}
 
@@ -765,7 +783,8 @@ def _resume_view(owner: int, resume: dict) -> dict:
     data = resume["data"]
     candidates = [c for c in store.list_records(owner, CANDIDATE) if c["data"]["resume_id"] == resume["id"]]
     data["candidates"] = [_candidate_view(c, resume) for c in candidates]
-    data["gate"] = {"ready": readiness["ready"], "reasons": readiness["reasons"]}
+    data["gate"] = {"ready": readiness["ready"], "reasons": readiness["reasons"],
+                    "unconfirmed_fact_ids": readiness["unconfirmed_fact_ids"]}
     data["issues"] = readiness["reasons"]
     for entry in data["releases"]:
         try:

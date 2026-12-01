@@ -190,11 +190,16 @@ def call_json(system: str, user: str, schema_model: type[T], *, purpose: str | N
     try:
         if ctx and ctx[0] == "subscription":
             full_prompt = full_system + "\n\n" + user
+            # The prompt goes through stdin: on Windows `claude` is a .cmd shim and cmd.exe cuts an
+            # argument at its first newline, so the model would only see the first line.
             proc = subprocess.run(
-                [shutil.which("claude") or "claude", "-p", full_prompt, "--model", _effective_model()],
+                [shutil.which("claude") or "claude", "-p", "--model", _effective_model()],
+                input=full_prompt,
                 capture_output=True,
                 text=True,
-                timeout=120,
+                encoding="utf-8",
+                errors="replace",
+                timeout=300,
             )
             if proc.returncode != 0:
                 raise RuntimeError("claude CLI call failed")
@@ -219,4 +224,6 @@ def call_json(system: str, user: str, schema_model: type[T], *, purpose: str | N
     match = _FENCE.match(text)
     if match:
         text = match.group(1)
+    elif not text.startswith("{") and "{" in text and "}" in text:
+        text = text[text.index("{"): text.rindex("}") + 1]  # a reply that wraps its JSON in a sentence
     return schema_model.model_validate_json(text)

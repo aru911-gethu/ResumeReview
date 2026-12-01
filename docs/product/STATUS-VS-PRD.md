@@ -17,6 +17,17 @@ Full suite **609 passed, 5 skipped**; React build and lint clean. Use-case specs
 | India discovery: freehire, Adzuna, Greenhouse, Lever, Ashby; job-alert email import; safe fetcher | OD-01, OD-03, OD-10, OD-11, JD-02 rules | **Done** (UC-07): live-verified freehire 50 (47 India), Razorpay 22, Paytm 198 (174 India), Sarvam 37; Adzuna needs your key |
 | Still missing | | AI features as reviewed proposals in the new screens (requirement extraction, tailoring, interview); JD URL intake (JD-02 route); CSRF token (OP-02); Docker run; restore drill (A02); accessibility audit (A37); work-graph gap questions; Citi partial-line suggestions; Legacy area removal |
 
+## Update 2026-12-01 evening (UC-08, P0 Resume Studio)
+Full suite **619 passed, 5 skipped**. Spec and evidence: `usecases/UC-08-resume-studio-review.md`.
+| Item | State |
+|---|---|
+| Vercel-style line review beside the live page (PDF template) | **Done**: `#/resumes/<id>`; old compare view at `#/resumes/<id>/compare` |
+| AI suggestions you pick from: tailor whole draft, ask for another version, job-question fine-tune (RS-02) | **Done**; AI is on (subscription, résumé purposes only) |
+| Job link intake (JD-02) and AI requirement extraction (JD-03) | **Done**: LinkedIn guest view and public https pages; Firecrawl optional |
+| Draft from a master, split into line cards | **Done** |
+| Release rule | **Changed (D-12)**: picking approves; numbers must be grounded in the line or a cited fact |
+| Next | Career Evidence as an AI interview plus a read-only graph (the AI walks through the 120 facts); scraper adapters (Apify, Firecrawl) plus a daily `forge discover-run` via Task Scheduler; Learning and Practice fed from the graphs |
+
 ## The main gap: the existing app was not folded in
 
 The PRD says to extend the existing app (PRD §1, §3). TECHNICAL-DESIGN §3.1 gives each old component a new

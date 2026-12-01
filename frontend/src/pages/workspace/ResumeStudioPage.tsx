@@ -5,6 +5,7 @@ import { href, navigate } from "@/hooks/useHashRoute"
 import { arr, evidenceTitle, obj, reasonText, recordStatus, str, when, ws, WsError, type WsRecord } from "@/lib/workspace"
 import { Btn, Empty, ErrorNotice, Field, Loading, Notice, PageHeader, RecordMeta, SaveState, Segmented, StatusTag, type SaveStatus } from "@/components/workspace/ui"
 import { ResumePreview } from "@/pages/workspace/ResumePreview"
+import { ResumeReview } from "@/pages/workspace/ResumeReview"
 
 type Rec = WsRecord<Record<string, unknown>>
 
@@ -123,7 +124,8 @@ export function sectionsOf(data: Record<string, unknown>): Section[] {
 export function ResumeStudioPage({ id, sub }: { id?: string; sub?: string }) {
   if (id === "new") return <NewResume opportunityId={sub} />
   if (id && sub === "preview") return <ResumePreview key={id} id={id} />
-  if (id) return <ResumeCompare id={id} />
+  if (id && sub === "compare") return <ResumeCompare id={id} />
+  if (id) return <ResumeReview key={id} id={id} />
   return <ResumeList />
 }
 
@@ -232,7 +234,10 @@ function NewResume({ opportunityId }: { opportunityId?: string }) {
 
   return (
     <>
-      <PageHeader eyebrow="Resume Studio · new draft" title="Start from your own words" lede="Paste each section of your master résumé exactly as it stands. Nothing is rewritten automatically; the original stays selected until you change it." />
+      <PageHeader eyebrow="Resume Studio · new draft" title="Start from your own words" lede="Pick the job and the master résumé to start from. You then review it line by line with the page beside you, and AI can suggest versions." />
+      <QuickStart roles={confirmed} masters={masters.data ?? []} initialRole={opp} />
+      <details className="ws-details ws-section">
+        <summary>Or paste sections by hand</summary>
       <form className="ws-form ws-section" onSubmit={submit}>
         {opps.error && <ErrorNotice error={opps.error} what="roles" />}
         <Field label="Confirmed role" required hint={confirmed.length === 0 && opps.data ? "No confirmed roles yet — confirm requirements on a role first." : undefined}>
@@ -287,7 +292,52 @@ function NewResume({ opportunityId }: { opportunityId?: string }) {
           <a className="ws-btn ws-btn--ghost" href={href("resumes")}>Cancel</a>
         </div>
       </form>
+      </details>
     </>
+  )
+}
+
+function QuickStart({ roles, masters, initialRole }: { roles: Rec[]; masters: Rec[]; initialRole: string }) {
+  const [role, setRole] = useState(initialRole)
+  const [picked, setMaster] = useState("")
+  const master = picked || (masters[0]?.id ?? "")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  async function start() {
+    setBusy(true)
+    setError(null)
+    try {
+      const r = await ws.post<Rec>("/resumes/from-master", { opportunity_id: role, master_id: master })
+      navigate(href("resumes", r.id))
+    } catch (err) {
+      setError(err instanceof WsError ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <section className="ws-section ws-quick" aria-labelledby="quick">
+      <h2 id="quick" className="ws-h2">Quick start</h2>
+      {roles.length === 0 ? (
+        <Notice tone="info" title="First add the job">Paste the job link in <a href={href("opportunities")}>Opportunities</a> and confirm its requirements; then come back here.</Notice>
+      ) : (
+        <div className="ws-row ws-quick-row">
+          <label className="ws-label">Job
+            <select className="ws-input" value={role} onChange={(e) => setRole(e.target.value)}>
+              <option value="">Choose a job…</option>
+              {roles.map((o) => <option key={o.id} value={o.id}>{str(o.data.company)} — {str(o.data.title)}</option>)}
+            </select>
+          </label>
+          <label className="ws-label">Start from
+            <select className="ws-input" value={master} onChange={(e) => setMaster(e.target.value)}>
+              {masters.map((m) => <option key={m.id} value={m.id}>{str(m.data.name)}</option>)}
+            </select>
+          </label>
+          <Btn disabled={busy || !role || !master} onClick={() => void start()}>{busy ? "Creating…" : "Start review"}</Btn>
+        </div>
+      )}
+      {error && <Notice tone="error" title="Draft not created">{error}</Notice>}
+    </section>
   )
 }
 

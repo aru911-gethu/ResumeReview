@@ -48,21 +48,53 @@ def _open(url: str, headers: dict, timeout: float):
 
 
 def _check(url: str, allowed_hosts) -> None:
+    """allowed_hosts=None means any public host: only for a page the owner pasted themselves (JD-02)."""
     parts = urlsplit(url)
     if parts.scheme != "https":
         raise FetchError("scheme_not_allowed")
-    if not parts.hostname or parts.hostname.lower() not in {h.lower() for h in allowed_hosts}:
+    if not parts.hostname:
+        raise FetchError("host_not_allowed")
+    if allowed_hosts is not None and parts.hostname.lower() not in {h.lower() for h in allowed_hosts}:
         raise FetchError("host_not_allowed")
     for address in _resolve(parts.hostname):
         if not ipaddress.ip_address(address.split("%")[0]).is_global:
             raise FetchError("private_address")
 
 
+def safe_post_json(url: str, payload: dict, *, allowed_hosts, bearer: str, timeout: float = 60,
+                   max_bytes: int = 4_000_000) -> bytes:
+    """POST JSON to a fixed scraper API host (Firecrawl/Apify). No redirects are followed."""
+    import json as _json
+
+    _check(url, allowed_hosts)
+    parts = urlsplit(url)
+    conn = http.client.HTTPSConnection(parts.hostname, parts.port or 443, timeout=timeout,
+                                       context=ssl.create_default_context())
+    path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    try:
+        conn.request("POST", path, body=_json.dumps(payload).encode("utf-8"),
+                     headers={"User-Agent": USER_AGENT, "Content-Type": "application/json",
+                              "Accept": "application/json", "Authorization": f"Bearer {bearer}"})
+        response = conn.getresponse()
+        if response.status >= 400:
+            raise FetchError(f"http_{response.status}")
+        body = response.read(max_bytes + 1)
+    except (socket.timeout, TimeoutError):
+        raise FetchError("timeout") from None
+    except OSError:
+        raise FetchError("network_error") from None
+    finally:
+        conn.close()
+    if len(body) > max_bytes:
+        raise FetchError("too_large")
+    return body
+
+
 def safe_get(url: str, *, allowed_hosts, params: dict | None = None, timeout: float = 15,
-             max_bytes: int = 2_000_000) -> bytes:
+             max_bytes: int = 2_000_000, accept: str = "application/json") -> bytes:
     if params:
         url = f"{url}?{urlencode(params)}"
-    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    headers = {"User-Agent": USER_AGENT, "Accept": accept}
     for _ in range(MAX_REDIRECTS + 1):
         _check(url, allowed_hosts)
         try:

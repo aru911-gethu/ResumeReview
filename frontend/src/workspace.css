@@ -403,3 +403,55 @@ a.ws-index-item:hover { background: var(--ws-sheet); }
 
 .ws-index-btn { width: 100%; text-align: left; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
 .ws-index-btn:hover { background: var(--ws-sheet); }
+
+/* Resume Studio review (P0): Vercel-style line review beside the live page */
+.ws-page:has(.rv) { max-width: 1760px; }
+.rv-bar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 14px 16px 18px; margin: 0 0 16px; background: color-mix(in srgb, var(--ws-paper) 94%, transparent); backdrop-filter: blur(6px);
+  border: 1px solid var(--ws-rule); border-radius: var(--ws-radius); }
+.rv-bar-main { min-width: 0; }
+.rv-back { font-size: 13px; color: var(--ws-ink-3); }
+.rv-title { margin: 2px 0 0; font-family: var(--ws-serif); font-size: 24px; line-height: 1.15; }
+.rv-sub { margin: 4px 0 0; color: var(--ws-ink-2); font-size: 14px; }
+.rv-bar-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.rv-progress { position: absolute; left: 16px; right: 16px; bottom: 8px; height: 4px; background: var(--ws-rule); border-radius: 2px; overflow: hidden; }
+.rv-progress span { display: block; height: 100%; background: var(--ws-accent); transition: width .2s; }
+.rv-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 680px); gap: 24px; align-items: start; }
+.rv-cards { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.rv-filter { font-size: 14px; }
+.rv-fixed { display: flex; gap: 8px; align-items: baseline; padding: 4px 10px; color: var(--ws-ink-3); font-size: 13px; border-left: 2px solid var(--ws-rule); }
+.rv-fixed-h { font-weight: 600; color: var(--ws-ink-2); text-transform: uppercase; letter-spacing: .04em; font-size: 12px; white-space: nowrap; }
+.rv-fixed-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.rv-card { display: flex; flex-direction: column; gap: 8px; padding: 14px; background: var(--ws-sheet); border: 1px solid var(--ws-rule); border-radius: var(--ws-radius); }
+.rv-card--dirty { border-color: var(--ws-accent); }
+.rv-card-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.rv-card-label { font-weight: 600; }
+.rv-why { margin: 0; color: var(--ws-ink-2); font-size: 14px; }
+.rv-opt { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 10px 12px; text-align: left; font: inherit; color: inherit; cursor: pointer;
+  background: var(--ws-paper); border: 1px solid var(--ws-rule); border-radius: var(--ws-radius); }
+.rv-opt:hover { border-color: var(--ws-rule-2); }
+.rv-opt--on { border-color: var(--ws-accent); background: var(--ws-accent-soft); box-shadow: inset 3px 0 0 var(--ws-accent); }
+.rv-opt-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+.rv-opt-label { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--ws-ink-3); }
+.rv-opt-note { font-size: 12px; color: var(--ws-ink-3); }
+.rv-opt-text { font-size: 15px; line-height: 1.45; }
+.rv-edit { font-size: 15px; }
+.rv-links { display: flex; flex-wrap: wrap; gap: 16px; }
+.rv-link { padding: 0; border: 0; background: none; font: inherit; font-size: 13px; font-weight: 600; color: var(--ws-ink-2); cursor: pointer; }
+.rv-link:hover { text-decoration: underline; }
+.rv-link--ai { color: var(--ws-accent); }
+.rv-link:disabled { opacity: .5; cursor: default; }
+.rv-q { padding: 10px; background: var(--ws-info-soft); border-radius: var(--ws-radius); }
+.rv-q-text { margin: 0 0 6px; font-size: 14px; color: var(--ws-info); }
+.rv-q .ws-input { flex: 1; min-width: 0; }
+.rv-issues { margin: 0; padding-left: 18px; color: var(--ws-bad); font-size: 13px; }
+.rv-page { position: sticky; top: 112px; min-width: 0; }
+.rv-page-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--ws-ink-3); }
+.rv-frame { display: block; width: 840px; height: calc((100vh - 150px) / 0.8); zoom: .8; border: 1px solid var(--ws-rule); border-radius: var(--ws-radius); background: #e8e4dc; }
+.ws-quick-row { align-items: end; }
+.ws-quick-row .ws-label { display: flex; flex-direction: column; gap: 4px; }
+@media (max-width: 1280px) {
+  .rv-grid { grid-template-columns: minmax(0, 1fr); }
+  .rv-page { position: static; }
+  .rv-frame { width: 100%; zoom: 1; height: 900px; }
+}
