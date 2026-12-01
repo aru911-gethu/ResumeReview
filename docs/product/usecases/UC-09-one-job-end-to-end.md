@@ -1,0 +1,72 @@
+# UC-09 One job end to end
+
+PRD refs: BUILD-SPEC-2026-12-01 section 4 (Slice 1). Oracle: `tests/test_uc09_one_job.py` (synthetic fixtures in
+`tests/fixtures/uc09/`). Marked `xfail(strict=True)` until S1.10.
+
+## Goal
+For one role, with AI off and with AI mocked, the owner gets an explained fit, a draft whose proposals follow
+that fit, a reviewed PDF, a download with the application link and an application record. Every action can be
+clicked twice without creating a duplicate.
+
+## Context
+Records involved (all in `workspace_store`, scoped by owner):
+- `evidence` (facts): `staged`, `approved`, `rejected`, `revoked`, `disputed`.
+- `opportunity`: JD, confirmed `requirements`, `matches` (the owner's fit), later `compensation` and
+  `match_proposals`.
+- `career_preferences` (S1.3): target pay; never sent to a model.
+- `master_resume` and `resume` (draft with sections, alternatives, candidates and the `release`).
+- `application`: stage history; `applied` needs `confirm_applied`.
+- `model_call`: one per model call, no prompt text (UC-05).
+
+## Flow
+1. Add facts and decide them (approve, reject, or leave staged).
+2. Add the role and confirm its requirements, each with a `kind` (`must`, `nice`, `other`).
+3. Record the role's pay and the owner's target pay. Neither is ever put in a prompt.
+4. Ask for fit proposals (`producer: "offline"` with AI off). Proposals never write the fit itself.
+5. Save the owner's own classification; read the fit summary (counts and coverage).
+6. Start a draft from a master résumé. A second click returns the same draft.
+7. With AI on: tailor the draft. A second click replays without a model call.
+8. Pick changed lines; each cites facts. The gate shows `review_notes` and `release_blockers` beside it.
+9. Render a candidate PDF and release it. The release records every cited fact, staged ones marked.
+10. Record the application, `prepared` then `applied` (owner confirms).
+11. The job workspace shows the next step (`none` when nothing is left).
+12. The trace links requirement, fact, line, release and application.
+13. A fact that is later rejected makes the release stale; the Today queue leads with it.
+
+## Rules
+
+### S1.1 Every cited fact is recorded in the release
+To be filled in when S1.1 lands.
+
+### S1.2 Owner controls which facts go to a model
+To be filled in when S1.2 lands.
+
+### S1.3 Fit the owner confirms
+To be filled in when S1.3 lands.
+
+### S1.4 Fit drives tailoring; repeat clicks are safe
+To be filled in when S1.4 lands.
+
+### S1.5 Budget and write integrity
+To be filled in when S1.5 lands.
+
+### S1.6 Flags and screen text say what the code does
+To be filled in when S1.6 lands.
+
+### S1.7 One screen per job
+To be filled in when S1.7 lands.
+
+### S1.8 "Why is this line here?"
+To be filled in when S1.8 lands.
+
+### S1.9 Today as a decision queue; pilot numbers
+To be filled in when S1.9 lands.
+
+## Fixtures
+- `jd.txt`: made-up TPM role, six requirement lines, one line that tries to instruct a model, no pay line.
+- `master.json`: header, summary, skills, one role with four bullets.
+- `facts.json`: f1 to f4 approved, f5 and f6 staged, f7 rejected, f8 staged and holds pay text.
+
+## Oracle notes
+The walk is written against the shapes the build spec gives for S1.1 to S1.9; where a later step fixes an exact
+field name, the walk is aligned in that step's commit and the change is named in its report.

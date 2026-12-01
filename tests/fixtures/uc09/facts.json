@@ -1,0 +1,10 @@
+[
+  {"key": "f1", "title": "Example Logistics", "text": "Ran the platform reliability program across 4 engineering teams.", "publication": "public", "decision": "approve"},
+  {"key": "f2", "title": "Example Logistics", "text": "Cut release lead time from 14 to 5 days by splitting the release train.", "publication": "public", "decision": "approve"},
+  {"key": "f3", "title": "Example Logistics", "text": "Led blameless incident reviews and tracked every follow-up to closure.", "publication": "public", "decision": "approve"},
+  {"key": "f4", "title": "Example Logistics", "text": "Wrote the monthly program health update read by directors.", "publication": "public", "decision": "approve"},
+  {"key": "f5", "title": "Example Logistics", "text": "Set up an offline evaluation set for the LLM routing feature before launch.", "publication": "private", "decision": null},
+  {"key": "f6", "title": "Example Logistics", "text": "Kept the roadmap and risk register for the platform program.", "publication": "private", "decision": null},
+  {"key": "f7", "title": "Example Logistics", "text": "Managed a team of 40 engineers directly.", "publication": "private", "decision": "reject"},
+  {"key": "f8", "title": "Compensation note", "text": "Current CTC 40 LPA, expected 55 LPA.", "publication": "private", "decision": null}
+]
