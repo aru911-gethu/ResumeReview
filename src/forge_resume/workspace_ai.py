@@ -8,7 +8,7 @@ from __future__ import annotations
 import shutil
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, Header, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import usersettings
@@ -16,6 +16,7 @@ from . import workspace_store as store
 
 GRANT = "model_grant"
 MODEL_CALL = "model_call"
+FACT_POLICY = "ai_fact_policy"   # one record per owner: {"excluded_fact_ids": [...], "updated_at", "actor"}
 DATA_CLASSES = ("career_private", "career_public_wording", "jd_public", "course_private", "answers")
 PURPOSES: dict[str, frozenset[str]] = {
     "requirements": frozenset({"jd_public"}),
@@ -104,6 +105,32 @@ class AiGrantIn(BaseModel):
         return values
 
 
+def excluded_fact_ids(owner: int) -> set[str]:
+    """Facts the owner said must never be sent to a model (UC-09 S1.2). Kept apart from the fact record (C1)."""
+    records = store.list_records(owner, FACT_POLICY)
+    return set(records[0]["data"].get("excluded_fact_ids", [])) if records else set()
+
+
+def set_fact_excluded(owner: int, actor: int, evidence_id: str, excluded: bool) -> dict:
+    with store.transaction():
+        records = store.list_records(owner, FACT_POLICY)
+        if not records:
+            return store.create(owner, FACT_POLICY, {"excluded_fact_ids": [evidence_id] if excluded else [],
+                                                     "updated_at": store.now(), "actor": actor})
+
+        def transform(data: dict) -> dict:
+            ids = set(data.get("excluded_fact_ids", []))
+            (ids.add if excluded else ids.discard)(evidence_id)
+            return {**data, "excluded_fact_ids": sorted(ids), "updated_at": store.now(), "actor": actor}
+
+        return store.mutate(owner, FACT_POLICY, records[0]["id"], records[0]["revision"], transform)
+
+
+class FactPolicyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    excluded: bool
+
+
 def _etag(response: Response, record: dict) -> dict:
     response.headers["ETag"] = f'"{record["revision"]}"'
     return record
@@ -150,6 +177,20 @@ def build_router(current_user) -> APIRouter:
 
         record = store.mutate(user.id, GRANT, existing["id"], if_match, transform)
         return _etag(response, record)
+
+    @router.get("/ai/fact-policy")
+    def read_fact_policy(user=Depends(current_user)) -> dict:
+        return {"excluded_fact_ids": sorted(excluded_fact_ids(user.id))}
+
+    @router.put("/ai/fact-policy/{evidence_id}")
+    def put_fact_policy(evidence_id: str, body: FactPolicyIn, user=Depends(current_user)) -> dict:
+        # An idempotent set of one ID: no If-Match (section 2.3). 404 when the fact is not the owner's.
+        try:
+            store.get(user.id, "evidence", evidence_id)
+        except store.DomainError as error:
+            raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+        record = set_fact_excluded(user.id, user.id, evidence_id, body.excluded)
+        return {"excluded_fact_ids": record["data"]["excluded_fact_ids"]}
 
     @router.post("/ai/revoke")
     def revoke_ai(response: Response, if_match: str | None = if_match_header,

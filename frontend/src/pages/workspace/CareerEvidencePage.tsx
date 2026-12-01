@@ -190,6 +190,7 @@ const ALLOWED: Record<string, string[]> = {
 
 function EvidenceDetail({ id, onChanged }: { id: string; onChanged: () => void }) {
   const rec = useResource<Evidence>(`/evidence/${encodeURIComponent(id)}`)
+  const policy = useResource<{ excluded_fact_ids: string[] }>("/ai/fact-policy")
   const [sourceOpen, setSourceOpen] = useState(false)
   const [wording, setWording] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -208,6 +209,22 @@ function EvidenceDetail({ id, onChanged }: { id: string; onChanged: () => void }
   const publicWording = wording ?? str(fact.proposed_public_wording)
   const allowed = ALLOWED[status] ?? DECISIONS.map((x) => x.value)
   const conflicts = arr(d.conflicts_at_import).map(String)
+
+  const excluded = arr(policy.data?.excluded_fact_ids).map(String).includes(id)
+
+  async function setExcluded(next: boolean) {
+    setBusy(true)
+    setError(null)
+    try {
+      // An idempotent set of one ID: no revision needed, and the fact itself is not changed.
+      await ws.put(`/ai/fact-policy/${encodeURIComponent(id)}`, { excluded: next })
+      await policy.reload()
+    } catch (err) {
+      setError(err instanceof WsError ? err : new WsError(String(err), 0, null))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function decide(decision: string) {
     if (decision === "approve" && !window.confirm("Approve this entry as your own assertion? It is not independently verified.")) return
@@ -249,6 +266,13 @@ function EvidenceDetail({ id, onChanged }: { id: string; onChanged: () => void }
       {status === "staged" && <Notice tone="info" title="Staged">Not used for matching or résumé wording until you approve it.</Notice>}
       {status === "approved" && <Notice tone="good" title="Approved by you">This is your assertion. It has not been independently verified.</Notice>}
       {(status === "revoked" || status === "disputed") && <Notice tone="warn" title={`Evidence ${status}`}>Outputs that relied on it should be treated as stale.</Notice>}
+      <div className="ws-row">
+        <StatusTag status={excluded ? "blocked" : "validated"} label={excluded ? "never sent to AI" : "may be sent to AI"} />
+        <label className="ws-check">
+          <input type="checkbox" checked={excluded} disabled={busy || policy.loading}
+            onChange={(e) => void setExcluded(e.target.checked)} /> Never send this fact to AI
+        </label>
+      </div>
       <dl className="ws-facts">
         {rows.map(([k, v]) => (
           <div key={k}>

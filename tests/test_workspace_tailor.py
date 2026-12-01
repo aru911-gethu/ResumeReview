@@ -174,3 +174,119 @@ def test_preview_is_the_pdf_template(client):
     body = response.text
     assert '<p class="name">ARUN</p>' in body and "<h2>SKILLS</h2>" in body
     assert "<script>" not in body and "script-src 'none'" in response.headers["content-security-policy"]
+
+
+# --- UC-09 S1.2: the owner controls and sees which facts go to a model -------------------------
+
+import json as _json
+import re as _re
+
+from forge_resume import workspace_ai
+
+
+@pytest.fixture
+def ai_client():
+    app = FastAPI()
+    app.include_router(career.build_router(_user))
+    app.include_router(tailor.build_router(_user))
+    app.include_router(workspace_ai.build_router(_user))
+    return TestClient(app)
+
+
+def _capture(monkeypatch, proposals=None):
+    seen = []
+
+    def fake(system, user, schema, *, purpose=None):
+        assert store._active.get() is None
+        seen.append({"purpose": purpose, "user": user})
+        if purpose == "tailor":
+            return schema(proposals=proposals or [])
+        return schema(versions=["A different truthful line."], fact_ids=[])
+
+    monkeypatch.setattr(llm, "call_json", fake)
+    return seen
+
+
+def _draft(client):
+    fact, opp, master = _setup(client)
+    draft = client.post("/api/workspace/resumes/from-master", headers=H(),
+                        json={"opportunity_id": opp["id"], "master_id": master["id"]}).json()
+    return fact, draft
+
+
+def test_excluded_fact_never_reaches_a_prompt(ai_client, monkeypatch):
+    fact, draft = _draft(ai_client)
+    out = ai_client.put(f"/api/workspace/ai/fact-policy/{fact['id']}", headers=H(), json={"excluded": True})
+    assert out.status_code == 200 and out.json() == {"excluded_fact_ids": [fact["id"]]}
+    assert ai_client.get("/api/workspace/ai/fact-policy", headers=H()).json() == {"excluded_fact_ids": [fact["id"]]}
+    seen = _capture(monkeypatch)
+    ai_client.post(f"/api/workspace/resumes/{draft['id']}/tailor", headers=H())
+    ai_client.post(f"/api/workspace/resumes/{draft['id']}/sections/m-5/suggest", headers=H(), json={"mode": "more"})
+    assert [s["purpose"] for s in seen] == ["tailor", "suggest"]
+    for s in seen:
+        assert fact["id"] not in s["user"] and "agentic triage across 15 marketplaces" not in s["user"]
+    assert ai_client.put("/api/workspace/ai/fact-policy/not-a-fact", headers=H(), json={"excluded": True}).status_code == 404
+    back = ai_client.put(f"/api/workspace/ai/fact-policy/{fact['id']}", headers=H(), json={"excluded": False})
+    assert back.json() == {"excluded_fact_ids": []}
+
+
+def test_salary_fact_never_reaches_a_prompt(ai_client, monkeypatch):
+    _, draft = _draft(ai_client)
+    ai_client.post("/api/workspace/evidence", headers=H(), json={"title": "Pay", "text": "Current CTC 40 LPA"})
+    seen = _capture(monkeypatch)
+    ai_client.post(f"/api/workspace/resumes/{draft['id']}/tailor", headers=H())
+    assert "40 LPA" not in seen[0]["user"] and "CTC" not in seen[0]["user"]
+
+
+def test_prompt_prefers_public_wording_and_labels_status(ai_client, monkeypatch):
+    _, draft = _draft(ai_client)
+    made = ai_client.post("/api/workspace/evidence", headers=H(), json={
+        "title": "Evals", "text": "Internal note: built the eval harness for routing", "publication": "public"}).json()
+    approved = ai_client.post(f"/api/workspace/evidence/{made['id']}/decision", headers=H(made["revision"]),
+                              json={"decision": "approve", "public_wording": "Built an LLM evaluation harness"}).json()
+    staged = ai_client.post("/api/workspace/evidence", headers=H(), json={
+        "title": "Docs", "text": "Wrote the runbook for incident triage"}).json()
+    seen = _capture(monkeypatch)
+    ai_client.post(f"/api/workspace/resumes/{draft['id']}/tailor", headers=H())
+    user = seen[0]["user"]
+    assert f"[{approved['id']}] (confirmed) Built an LLM evaluation harness" in user
+    assert "Internal note" not in user
+    assert f"[{staged['id']}] (unconfirmed) Wrote the runbook for incident triage" in user
+
+
+def test_run_entry_lists_exactly_the_facts_sent(ai_client, monkeypatch):
+    fact, draft = _draft(ai_client)
+    seen = _capture(monkeypatch, proposals=[{"section_id": "m-5", "text": "Cut defect fix time from 90 to under 10 minutes.",
+                                             "fact_ids": [fact["id"]]}])
+    out = ai_client.post(f"/api/workspace/resumes/{draft['id']}/tailor", headers=H()).json()
+    run = out["resume"]["data"]["ai_runs"][-1]
+    sent = set(_re.findall(r"^\[([^\]]+)\] \((?:un)?confirmed\)", seen[0]["user"], _re.M))
+    assert set(run["fact_ids_sent"]) == sent and fact["id"] in sent
+    assert run["purpose"] == "tailor" and run["proposed"] == 1 and run["section_id"] is None
+    assert run["model_call_id"] is None and run["id"] == "run-1"
+    stored = _json.dumps(store.get(1, career.RESUME, draft["id"])["data"]["ai_runs"])
+    assert "RÉSUMÉ LINES" not in stored and "job_description" not in stored
+    out = ai_client.post(f"/api/workspace/resumes/{draft['id']}/sections/m-5/suggest", headers=H(), json={"mode": "more"}).json()
+    run = out["resume"]["data"]["ai_runs"][-1]
+    assert run["purpose"] == "suggest" and run["section_id"] == "m-5" and run["proposed"] == 1
+
+
+def test_excluding_a_fact_leaves_its_revision_and_releases_untouched(ai_client, monkeypatch):
+    from test_workspace_career import FakeRenderer
+    fake = FakeRenderer()
+    monkeypatch.setattr(career, "_renderer", lambda: fake)
+    fact, draft = _draft(ai_client)
+    sections = [{"id": s["id"], "heading": s["heading"], "original_text": s["original_text"],
+                 "selected_text": s["original_text"], "fact_ids": [fact["id"]] if s["id"] == "m-5" else [],
+                 "decision": "keep"} for s in draft["data"]["sections"]]
+    draft = ai_client.patch(f"/api/workspace/resumes/{draft['id']}", headers=H(draft["revision"]), json={"sections": sections}).json()
+    cand = ai_client.post(f"/api/workspace/resumes/{draft['id']}/candidate", headers=H(draft["revision"]), json={})
+    assert cand.status_code == 201, cand.text
+    rel = ai_client.post(f"/api/workspace/resumes/{draft['id']}/release", headers=H(draft["revision"]),
+                         json={"candidate_id": cand.json()["id"]})
+    assert rel.status_code == 201, rel.text
+    before = ai_client.get(f"/api/workspace/evidence/{fact['id']}", headers=H()).json()["revision"]
+    ai_client.put(f"/api/workspace/ai/fact-policy/{fact['id']}", headers=H(), json={"excluded": True})
+    assert ai_client.get(f"/api/workspace/evidence/{fact['id']}", headers=H()).json()["revision"] == before
+    view = ai_client.get(f"/api/workspace/resumes/{draft['id']}", headers=H()).json()
+    assert view["data"]["releases"][0]["stale_reasons"] == []

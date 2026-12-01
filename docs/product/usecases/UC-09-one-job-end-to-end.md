@@ -51,7 +51,18 @@ Records involved (all in `workspace_store`, scoped by owner):
 - Tests: `tests/test_workspace_career.py` (S1.1 block), `test_restore_ignores_fact_link_key`.
 
 ### S1.2 Owner controls which facts go to a model
-To be filled in when S1.2 lands.
+- Exclusions live in one per-owner record, kind `ai_fact_policy` (correction C1): excluding a fact never changes
+  the fact's revision, so no release or match turns stale. Routes: GET `/ai/fact-policy`,
+  PUT `/ai/fact-policy/{evidence_id}` `{excluded}`. The fact page has "Never send this fact to AI".
+- `workspace_tailor._prompt_facts` is the only place fact text for a prompt is built: usable, not excluded, no
+  salary terms anywhere in the fact, approved public wording preferred, each line labelled `(confirmed)` or
+  `(unconfirmed)`.
+- Each tailor and suggest run is logged on the draft as `ai_runs` (newest 20): the fact IDs sent, the
+  `model_call` id (`llm.last_call_id()`), the number proposed. No prompt or reply text is stored. The review
+  screen shows "What AI was sent".
+- Owner decision O3, default built: unconfirmed and private fact text may be sent under the `career_private`
+  consent, as before; a "confirmed only" rule would be one line in `_prompt_facts`.
+- Tests: `tests/test_workspace_tailor.py` (S1.2 block), `test_last_call_id_is_set_after_a_granted_call`.
 
 ### S1.3 Fit the owner confirms
 To be filled in when S1.3 lands.

@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { useResource } from "@/hooks/useResource"
 import { useUnsaved } from "@/hooks/useUnsaved"
 import { href } from "@/hooks/useHashRoute"
-import { arr, obj, reasonText, str, ws, WsError, type WsRecord } from "@/lib/workspace"
+import { arr, obj, reasonText, str, when, ws, WsError, type WsRecord } from "@/lib/workspace"
 import { Btn, ErrorNotice, Loading, Notice, StatusTag } from "@/components/workspace/ui"
 import { sectionsOf, type Alternative, type Section } from "@/pages/workspace/ResumeStudioPage"
 
@@ -168,6 +168,23 @@ export function ResumeReview({ id }: { id: string }) {
         <div className="rv-progress" aria-hidden="true"><span style={{ width: `${reviewable.length ? (changed / reviewable.length) * 100 : 0}%` }} /></div>
       </header>
 
+      {arr(data.ai_runs).length > 0 && (
+        <details className="rv-runs">
+          <summary>What AI was sent ({arr(data.ai_runs).length} run{arr(data.ai_runs).length === 1 ? "" : "s"})</summary>
+          <ul className="ws-plain">
+            {arr(data.ai_runs).map(obj).reverse().map((run) => {
+              const sent = arr(run.fact_ids_sent).map(String)
+              return (
+                <li key={str(run.id)}>
+                  {when(str(run.at))} · {str(run.purpose)} · {sent.length} fact{sent.length === 1 ? "" : "s"}
+                  {sent.length > 0 && <>: {sent.map(factTitle).join(", ")}</>}
+                </li>
+              )
+            })}
+          </ul>
+          <p className="ws-hint">Only the facts listed were sent, never your salary. <a href={href("settings")}>Change what AI may use</a></p>
+        </details>
+      )}
       {error && <Notice tone="error" title="That didn't work" role="alert">{error}</Notice>}
       {note && <Notice tone="good" title="Done" role="status">{note}</Notice>}
       {gate.ready === false && reasons.length > 0 && !dirty && (

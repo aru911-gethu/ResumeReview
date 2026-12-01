@@ -217,3 +217,10 @@ def test_catalogue():
                                           "work_import", "research", "interview"}
     assert set(workspace_ai.PURPOSES["profile_import"]) == {"career_private"}
     assert "career_private" in workspace_ai.DATA_CLASSES
+
+
+def test_last_call_id_is_set_after_a_granted_call(client, owner_ctx, sdk):
+    grant(client)
+    assert llm.ask("s", "u", Out, purpose="fit").a == 1
+    [call] = calls_today()
+    assert llm.last_call_id() == call["id"]

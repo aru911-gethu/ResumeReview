@@ -85,7 +85,7 @@ export const ws = {
   get: <T>(path: string) => request<T>("GET", path),
   post: <T>(path: string, body: unknown = {}, revision?: number) => request<T>("POST", path, body, revision),
   patch: <T>(path: string, body: unknown, revision: number) => request<T>("PATCH", path, body, revision),
-  put: <T>(path: string, body: unknown, revision: number) => request<T>("PUT", path, body, revision),
+  put: <T>(path: string, body: unknown, revision?: number) => request<T>("PUT", path, body, revision),
 }
 
 export function candidatePdfUrl(resumeId: string, candidateId: string) {

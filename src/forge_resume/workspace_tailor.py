@@ -197,14 +197,25 @@ def _jd(owner: int, resume: dict) -> tuple[str, dict]:
     return text[:8000], opportunity["data"]
 
 
+def prompt_fact_text(evidence: dict) -> str:
+    """What a model may see of one fact: its approved public wording when it has one, else its source text."""
+    data = evidence["data"]
+    return (data.get("approved_public_wording") or data["source"]["text"])[:600]
+
+
 def _prompt_facts(owner: int, focus: str) -> tuple[list[dict], str]:
-    """Usable facts ranked by overlap with `focus`, salary lines removed, as a numbered block."""
+    """The one place fact text for a prompt is built (UC-09 S1.2): usable facts the owner has not excluded,
+    salary lines removed (checked against the whole fact), ranked by overlap with `focus`."""
+    from . import workspace_ai
+
+    excluded = workspace_ai.excluded_fact_ids(owner)
     facts = [e for e in store.list_records(owner, career.EVIDENCE)
-             if usable(e) and not _PRIVATE.search(fact_text(e))]
+             if usable(e) and e["id"] not in excluded and not _PRIVATE.search(fact_text(e))]
     want = _words(focus)
     facts.sort(key=lambda e: (-len(want & _words(fact_text(e))), e["id"]))
     facts = facts[:MAX_FACTS_IN_PROMPT]
-    lines = [f"[{e['id']}] {e['data']['source']['text'][:600]}" for e in facts]
+    lines = [f"[{e['id']}] ({'confirmed' if e['data']['status'] == 'approved' else 'unconfirmed'}) "
+             f"{prompt_fact_text(e)}" for e in facts]
     return facts, "\n".join(lines)
 
 
@@ -213,7 +224,19 @@ def _clean_ids(ids: list[str], facts: list[dict]) -> list[str]:
     return list(dict.fromkeys(i for i in ids if i in known))[:5]
 
 
-def _append(owner: int, resume_id: str, additions: dict[str, list[dict]]) -> dict:
+MAX_RUNS_KEPT = 20
+
+
+def _run(purpose: str, facts: list[dict], proposed: int, section_id: str | None = None) -> dict:
+    """One AI run as IDs only: never prompt or reply text."""
+    from . import llm
+
+    return {"purpose": purpose, "at": store.now(), "section_id": section_id,
+            "fact_ids_sent": [e["id"] for e in facts], "model_call_id": llm.last_call_id(),
+            "proposed": proposed, "fit_basis": "none", "input_sha256": None}
+
+
+def _append(owner: int, resume_id: str, additions: dict[str, list[dict]], run: dict | None = None) -> dict:
     """Append AI alternatives to sections. Append-only, so it applies to whatever revision is current."""
     with store.transaction():
         current = store.get(owner, career.RESUME, resume_id)
@@ -225,6 +248,10 @@ def _append(owner: int, resume_id: str, additions: dict[str, list[dict]]) -> dic
                     if any(a.get("text") == alt["text"] for a in alts):
                         continue
                     alts.append({**alt, "id": f"ai-{len(alts) + 1}"})
+            if run is not None:
+                runs = data.setdefault("ai_runs", [])
+                runs.append({**run, "id": f"run-{len(runs) + 1}"})
+                del runs[:-MAX_RUNS_KEPT]
             return data
 
         return store.mutate(owner, career.RESUME, resume_id, current["revision"], transform)
@@ -260,7 +287,9 @@ def tailor(owner: int, resume_id: str) -> dict:
         if not section or not p.text.strip() or p.text.strip() == section["selected_text"].strip():
             continue
         additions.setdefault(p.section_id, []).append(_ai_alt(p.text, _clean_ids(p.fact_ids, facts), p.why, p.question))
-    return {"resume": _append(owner, resume_id, additions), "proposed": sum(len(v) for v in additions.values())}
+    proposed = sum(len(v) for v in additions.values())
+    run = _run("tailor", facts, proposed)
+    return {"resume": _append(owner, resume_id, additions, run), "proposed": proposed}
 
 
 def suggest(owner: int, resume_id: str, section_id: str, mode: str, answer: str, current_text: str | None) -> dict:
@@ -296,7 +325,8 @@ def suggest(owner: int, resume_id: str, section_id: str, mode: str, answer: str,
             title=f"Answer: {question[:120] or section_id}", text=answer.strip(), publication="private"))
         for alt in alts:
             alt["fact_ids"] = list(dict.fromkeys([*alt["fact_ids"], fact["id"]]))
-    return {"resume": _append(owner, resume_id, {section_id: alts}), "versions": [a["text"] for a in alts]}
+    run = _run("suggest", facts, len(alts), section_id)
+    return {"resume": _append(owner, resume_id, {section_id: alts}, run), "versions": [a["text"] for a in alts]}
 
 
 # --- job link intake (JD-02) --------------------------------------------------------------------

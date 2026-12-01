@@ -37,3 +37,15 @@ def _auth_override(request):
     app.dependency_overrides[current_user] = lambda: auth.User(id=1, username="tester", role="admin")
     yield
     app.dependency_overrides.pop(current_user, None)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_model(monkeypatch):
+    """Tests never call a real model (build spec 10.2): constructing the SDK client fails loudly.
+    Tests that exercise the gateway replace llm._client or llm.call_json themselves."""
+    import anthropic
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("a test tried to construct a real Anthropic client")
+
+    monkeypatch.setattr(anthropic, "Anthropic", refuse)

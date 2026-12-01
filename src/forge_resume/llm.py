@@ -150,6 +150,12 @@ def _settle(call_id: str | None, status: str, usage=None) -> None:
 
 
 _purpose: contextvars.ContextVar[str | None] = contextvars.ContextVar("forge_llm_purpose", default=None)
+_last_call: contextvars.ContextVar[str | None] = contextvars.ContextVar("forge_llm_last_call", default=None)
+
+
+def last_call_id() -> str | None:
+    """model_call record id of the latest ask() in this context; None when blocked or when a test double ran."""
+    return _last_call.get()
 
 
 def ask(system: str, user: str, schema_model: type[T], *, purpose: str) -> T:
@@ -158,6 +164,7 @@ def ask(system: str, user: str, schema_model: type[T], *, purpose: str) -> T:
     The purpose goes as a keyword when the active call_json accepts one (the real function does), and through
     a context variable otherwise, so simple three-argument test doubles of call_json keep working.
     """
+    _last_call.set(None)
     target = call_json  # module attribute: tests may replace it
     try:
         params = inspect.signature(target).parameters
@@ -179,6 +186,7 @@ def call_json(system: str, user: str, schema_model: type[T], *, purpose: str | N
         revoked = bool(grant and not grant["data"].get("enabled") and grant["data"].get("revoked_at"))
         raise EgressBlocked("blocked_egress_revoked" if revoked else "blocked_egress_not_configured")
     call_id = _reserve(purpose, system, user)
+    _last_call.set(call_id)
     full_system = (
         system
         + "\n\nReply with only JSON (no prose, no code fences) matching this JSON schema:\n"
