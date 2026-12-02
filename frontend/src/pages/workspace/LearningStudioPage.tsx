@@ -109,7 +109,7 @@ export function LearningStudioPage({ id }: { id?: string }) {
             ))}
           </ul>
         </section>
-        <div className="ws-split-detail">{id ? <SessionDetail key={id} id={id} /> : <><ConceptIndex /><DemandView /></>}</div>
+        <div className="ws-split-detail">{id ? <SessionDetail key={id} id={id} /> : <><DueView /><ConceptIndex /><DemandView /></>}</div>
       </div>
     </>
   )
@@ -388,6 +388,10 @@ function SessionDetail({ id }: { id: string }) {
     }
   }
 
+  async function setRevisit(conceptId: string, action: "pause" | "resume") {
+    if (await run(() => ws.post(`/concepts/${encodeURIComponent(conceptId)}/revisit`, { action }))) void concepts.reload()
+  }
+
   async function addNote() {
     const body = noteBody(note, noteType, noteTitle, notePublication, noteCitation)
     if (await run(() => ws.post(`/sessions/${encodeURIComponent(id)}/notes`, body, r.revision))) {
@@ -571,6 +575,8 @@ function SessionDetail({ id }: { id: string }) {
           {mine.map((c) => {
             const cs = conceptSpan(c.data)
             const staleVersion = Number(obj(c.data.span).session_version) !== Number(d.current_version)
+            const revisit = obj(c.data.revisit)
+            const paused = revisit.paused === true
             return (
               <li key={c.id} className="ws-index-item">
                 <span className="ws-index-title">{str(c.data.name)} <StatusTag status="exposure" label="exposure · not mastery" />{str(obj(c.data.origin).producer) === "model" && <> <StatusTag status="provisional" label="AI drafted" /></>}{staleVersion && <StatusTag status="stale" label="older source version" />}</span>
@@ -581,6 +587,7 @@ function SessionDetail({ id }: { id: string }) {
                   <a href={href("practice", "new", c.id)}>Write a question</a>
                   {!staleVersion && !anyRevoked && egress !== false && <> <Btn variant="ghost" disabled={busy} onClick={() => void propose(`/concepts/${encodeURIComponent(c.id)}/propose-questions`, "questions")}>Propose questions (AI)</Btn></>}
                   {" "}<Btn variant="ghost" disabled={busy || anyRevoked} onClick={() => void confirmDrafted(c.id)}>Confirm AI-drafted rubrics</Btn>
+                  {str(revisit.due_at) && <>{" "}{paused ? "Revisits paused" : `Next revisit ${when(str(revisit.due_at))}`}{" "}<Btn variant="ghost" disabled={busy} onClick={() => void setRevisit(c.id, paused ? "resume" : "pause")}>{paused ? "Resume revisits" : "Pause revisits"}</Btn></>}
                 </span>
               </li>
             )
@@ -837,6 +844,55 @@ function DemandView() {
       )}
       {d && d.unassigned_requirements > 0 && <p className="ws-meta">{d.unassigned_requirements} requirement{d.unassigned_requirements === 1 ? " has" : "s have"} no skill.</p>}
       {d && d.unconfirmed_roles > 0 && <p className="ws-meta">{d.unconfirmed_roles} role{d.unconfirmed_roles === 1 ? " is" : "s are"} not confirmed yet; {d.unconfirmed_roles === 1 ? "its" : "their"} requirements are not counted.</p>}
+    </section>
+  )
+}
+
+// UC-13 S4.9: concepts due for a revisit, oldest first. A due concept keeps its stage; time never lowers it.
+interface Due {
+  items: Rec[]
+  message: string | null
+}
+
+function DueView() {
+  const due = useResource<Due>("/learning/due?limit=10")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<WsError | null>(null)
+  const items = due.data?.items ?? []
+
+  async function revisit(conceptId: string, body: { action: "snooze"; days: number } | { action: "pause" }) {
+    setBusy(true)
+    setError(null)
+    try {
+      await ws.post(`/concepts/${encodeURIComponent(conceptId)}/revisit`, body)
+      void due.reload()
+    } catch (err) {
+      setError(err instanceof WsError ? err : new WsError(String(err), 0, null))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section aria-labelledby="lr" className="ws-detail">
+      <h2 id="lr" className="ws-h2">Due to revisit</h2>
+      {due.loading && !due.data && <Loading what="revisits" />}
+      {due.error && <ErrorNotice error={due.error} what="revisits" onRetry={() => void due.reload()} />}
+      {due.data?.message && <p className="ws-hint" role="status">{due.data.message}</p>}
+      {due.data && items.length === 0 && <Empty title="Nothing due" />}
+      {error && <Notice tone="error" title="Not changed">{error.message}</Notice>}
+      <ul className="ws-index">
+        {items.map((c) => (
+          <li key={c.id} className="ws-index-item">
+            <a className="ws-index-title" href={href("learning", str(c.data.session_id))}>{str(c.data.name)}</a>
+            <span className="ws-index-meta">
+              Due {when(str(obj(c.data.revisit).due_at))}{" "}
+              <Btn variant="ghost" disabled={busy} onClick={() => void revisit(c.id, { action: "snooze", days: 1 })}>Snooze 1 day</Btn>{" "}
+              <Btn variant="ghost" disabled={busy} onClick={() => void revisit(c.id, { action: "pause" })}>Pause</Btn>
+            </span>
+          </li>
+        ))}
+      </ul>
     </section>
   )
 }

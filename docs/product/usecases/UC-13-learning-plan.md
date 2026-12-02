@@ -289,6 +289,9 @@ To be filled in when S4.8 lands.
   `snooze` hides it until now plus `days` (1 to `MAX_SNOOZE_DAYS` = 30, default 1; `days` with another action is
   422). The same action twice writes nothing. It returns the concept view and never touches the assessment.
 - Time never changes the stage or the step, and nothing is labelled forgotten: a long gap only makes concepts due.
+- Screen: Learning Studio opens with "Due to revisit" (the message, each due concept with its date, "Snooze 1
+  day" and "Pause"); on a session page a concept with a revisit date shows it, or "Revisits paused", with
+  "Pause revisits" or "Resume revisits".
 ### S4.10 Progress view and "Ask"
 To be filled in when S4.10 lands.
 ### S4.11 The bridge rule stays
