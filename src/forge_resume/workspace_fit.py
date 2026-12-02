@@ -101,13 +101,17 @@ def _item(index: int, classification: str, candidates: list[str], reason: str, g
 
 def _clean_items(items: list[FitItem], requirements: list[dict], facts: list[dict]) -> list[dict]:
     out: dict[int, dict] = {}
+    sent = {e["id"]: e for e in facts}
     for item in items:
         index = item.requirement_index
         if not 0 <= index < len(requirements) or index in out:
             continue
-        reason = item.reason.strip()
+        ids = tailor._clean_ids(item.fact_ids, facts) if item.classification in career.SUPPORTING else []
+        grounded = tailor.numbers(requirements[index]["text"])
+        for fact_id in ids:
+            grounded |= tailor.numbers(tailor.prompt_fact_text(sent[fact_id]))
+        reason = tailor.model_note(item.reason, MAX_REASON, grounded)
         if item.classification in career.SUPPORTING:
-            ids = tailor._clean_ids(item.fact_ids, facts)
             if not ids:
                 out[index] = _item(index, "unknown", [], f"{reason} (no usable fact cited)".strip(), item.gap_type)
                 continue

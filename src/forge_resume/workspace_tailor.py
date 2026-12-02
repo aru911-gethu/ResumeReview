@@ -89,6 +89,7 @@ _FIGURE_WORDS = frozenset("""to up upto and or per a an p year years yr yrs annu
 days week weeks k m mn l cr lpa lakh lakhs lac lacs crore crores million billion fixed variable plus base gross net rs
 approx est from dollar dollars rupee rupees euro euros pound pounds""".split() + re.findall(r"[a-z]+", _PAY_CODES))
 PAY_WITHHELD = "(line withheld: pay wording)"
+_PERCENT = re.compile(r"(?<![A-Za-z])(\d[\d,]*(?:\.\d+)?)\s?%")
 _LABEL_PART = re.compile(r"[|()\[\]·•;]|\s[-–—]\s|,\s")
 _LINKEDIN_JOB = re.compile(r"linkedin\.com/(?:comm/)?jobs/(?:view/(?:[^/?#]*-)?(\d{6,})|.*[?&]currentJobId=(\d{6,}))")
 # Every <name> block a prompt uses: untrusted text may carry none of them, so it cannot forge another block.
@@ -170,6 +171,22 @@ def model_label(text: str | None, limit: int = 200) -> str:
     kept = [part.strip() for part in _LABEL_PART.split(label)
             if part.strip() and not has_pay(part) and not _INJECTION.search(part)]
     return ", ".join(kept) or "(withheld)"
+
+
+def model_note(text: str | None, limit: int = 500, grounded=()) -> str:
+    """A note a model wrote for the owner (a reason, a why, a question). Blank when it has pay wording, an
+    instruction to a model or hiring odds; a percentage stays only when its number is in `grounded`, the numbers
+    of the text the model was given for that item."""
+    from .ingest import _INJECTION
+    from .workspace_discovery import _CHANCE
+
+    note = " ".join((text or "").split())
+    if (has_pay(note) or owner_pay(note) or _INJECTION.search(note)
+            or any(_INJECTION.search(line) for line in (text or "").splitlines())):
+        return ""
+    allowed = set(grounded)
+    rest = _PERCENT.sub(lambda m: " " if numbers(m.group(1)) <= allowed else m.group(0), note)
+    return "" if _CHANCE.search(rest) else note[:limit]
 
 
 def unfenced(text: str | None, tag: str) -> str:
@@ -442,10 +459,10 @@ def _append(owner: int, resume_id: str, additions: dict[str, list[dict]], run: d
 
 
 def _ai_alt(text: str, facts: list[dict], why: str = "", question: str = "", origin: str = "ai",
-            serves: list[int] | None = None) -> dict:
+            serves: list[int] | None = None, grounded: set[str] = frozenset()) -> dict:
     return {"text": text.strip(), "score": None, "origin": origin, "needs_input": "{n}" in text,
-            "why": why.strip()[:500], "question": question.strip()[:500], "fact_ids": facts, "at": store.now(),
-            "serves": serves or []}
+            "why": model_note(why, 500, grounded), "question": model_note(question, 500, grounded), "fact_ids": facts,
+            "at": store.now(), "serves": serves or []}
 
 
 BLOCKED_GAPS = frozenset({"real-experience", "conceptual-knowledge", "constraint"})
@@ -513,12 +530,14 @@ def tailor(owner: int, resume_id: str, force: bool = False) -> dict:
             "and fact_ids you used. Skip lines that are already a strong fit.")
     result = llm.ask(AI_GUARD, user, ProposalList, purpose="tailor")
     ids = {s["id"]: s for s in editable}
+    sent_numbers = set().union(*(numbers(prompt_fact_text(e)) for e in facts))
     additions: dict[str, list[dict]] = {}
     questions: dict[str, list[dict]] = {}
     for p in result.proposals:
         section = ids.get(p.section_id)
         if not section:
             continue
+        grounded = numbers(section["selected_text"]) | sent_numbers
         serves = [i for i in dict.fromkeys(p.requirement_indexes) if i in by_index] if by_index else []
         if p.requirement_indexes and by_index:
             allowed = [i for i in serves if by_index[i]["gap_type"] not in BLOCKED_GAPS]
@@ -527,12 +546,12 @@ def tailor(owner: int, resume_id: str, force: bool = False) -> dict:
             serves = allowed
         text = p.text.strip()
         if not text or text == section["selected_text"].strip():
-            if p.question.strip():                        # a question with no rewrite is kept as a question
-                questions.setdefault(p.section_id, []).append(
-                    {"text": p.question.strip()[:500], "serves": serves, "at": store.now()})
+            question = model_note(p.question, 500, grounded)
+            if question:                                  # a question with no rewrite is kept as a question
+                questions.setdefault(p.section_id, []).append({"text": question, "serves": serves, "at": store.now()})
             continue
         additions.setdefault(p.section_id, []).append(
-            _ai_alt(p.text, _clean_ids(p.fact_ids, facts), p.why, p.question, serves=serves))
+            _ai_alt(p.text, _clean_ids(p.fact_ids, facts), p.why, p.question, serves=serves, grounded=grounded))
     proposed = sum(len(v) for v in additions.values())
     run = _run("tailor", facts, proposed, fit_basis=fit_basis, input_sha256=input_sha)
     return {"resume": _append(owner, resume_id, additions, run, questions=questions), "proposed": proposed,
@@ -567,7 +586,8 @@ def suggest(owner: int, resume_id: str, section_id: str, mode: str, answer: str,
     used = _clean_ids(result.fact_ids, facts)
     versions = [v.strip() for v in result.versions if v.strip() and v.strip() != line.strip()][:3]
     origin = "ai_answer" if mode == "answer" else "ai"
-    alts = [_ai_alt(v, used, origin=origin, why=f"Your answer: {answer[:200]}" if mode == "answer" else "") for v in versions]
+    alts = [_ai_alt(v, used, origin=origin, why=f"Your answer: {answer[:200]}" if mode == "answer" else "",
+                    grounded=numbers(answer)) for v in versions]
     run = _run("suggest", facts, len(alts), section_id)
     # UC-09 S1.5: the answer's fact and the alternatives are written together, after the model replied.
     with store.transaction():

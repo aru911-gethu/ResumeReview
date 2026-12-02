@@ -819,7 +819,7 @@ def _stored_rank(owner: int, intent_id: str, sha: str) -> dict | None:
 def model_rank(owner: int, intent_id: str, force: bool = False) -> dict:
     """One model call for the first 20 ranked groups; cached by listing and fact versions. Never reorders.
     Failure degrades to the deterministic list."""
-    from . import ingest, llm, workspace_tailor as tailor
+    from . import llm, workspace_tailor as tailor
 
     store.get(owner, INTENT, intent_id)
     short, facts, block, sha = _rank_inputs(owner, intent_id)
@@ -843,10 +843,8 @@ def model_rank(owner: int, intent_id: str, force: bool = False) -> dict:
     for item in result.items:
         if item.group_id not in sent_ids or item.group_id in items:
             continue
-        reason = item.reason.strip()[:300]
-        if ingest._INJECTION.search(reason) or tailor.has_pay(reason) or _CHANCE.search(reason):
-            reason = ""
-        items[item.group_id] = {"fit": item.fit, "reason": reason, "fact_ids": tailor._clean_ids(item.fact_ids, facts)}
+        items[item.group_id] = {"fit": item.fit, "reason": tailor.model_note(item.reason, 300),
+                                "fact_ids": tailor._clean_ids(item.fact_ids, facts)}
     for gid in sent_ids:
         items.setdefault(gid, {"fit": "unknown", "reason": "not assessed", "fact_ids": []})
     data = {"intent_id": intent_id, "input_sha256": sha, "at": _iso(now()), "items": items,
