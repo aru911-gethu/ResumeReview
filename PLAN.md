@@ -132,4 +132,13 @@ passes with AI off and with the model mocked; full suite 695 passed, 5 skipped. 
 Still open: a browser walk of the new screens; a live AI walk (needs a key); the S1.1 auto-link-to-owner rule;
 Quick start navigating straight to an existing draft. Next: UC-10 AI routing, then UC-11 to UC-13.
 
-Last updated: 2026-12-02 (UC-09 one job end to end built; awaiting owner review).
+## 10. UC-10 AI routing and UC-11 daily job inbox (2026-12-02)
+
+UC-10 built on `work/uc10-ai-routing` (R0, R1, R2, R4): a model, reply size, connection and daily budget per
+usage, write-only connection keys, no fallback, AI work in the background queue. R3 (other providers) waits for O6.
+UC-11 built on `work/uc11-job-inbox` (S2.0 to S2.6): check all due sources once (interval O5, default 6 hours),
+triage and the inbox in rank order, offline evidence overlap and an optional cached AI opinion that never
+reorders, the daily check through the queue (`forge discover-run`; the owner creates the scheduler entry), and
+prepare up to 5 selected rows (O11) into unconfirmed roles. Both end-to-end tests pass; reviews pending.
+
+Last updated: 2026-12-02 (UC-09 to UC-11 built; awaiting owner review).

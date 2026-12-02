@@ -2,7 +2,7 @@
 
 PRD refs: BUILD-SPEC-2026-12-01 section 6 (Slice 2). Builds on UC-07 (discovery), UC-09 (fit, job page, Today
 queue) and UC-10 (routing, background queue). Oracle: `tests/test_uc11_job_inbox.py` (network faked as in
-`tests/test_discovery_connectors.py`), marked `xfail(strict=True)` until S2.6.
+`tests/test_discovery_connectors.py`); passes since S2.6.
 
 ## Goal
 Each day the owner opens one list of roles from the sources they registered, sees why each role is there
@@ -110,7 +110,14 @@ queue order tests.
   the outcomes with links to each job.
 - Tests: `tests/test_discovery_inbox.py` (S2.5).
 ### S2.6 Today, docs, close
-To be filled in when S2.6 lands.
+- Today's queue gains `inbox_new` (one item with a count: untriaged groups first seen after the check before the
+  latest one, across all searches) and `source_check_failed` (one per source whose latest run failed; it clears
+  after a later success), both after the UC-09 kinds.
+- The oracle passes with AI off and with the model mocked: check, a repeated check with zero requests, the inbox
+  in rank order, triage, the cached AI opinion that never reorders and never sees pay or instruction text,
+  prepare twice (one unconfirmed role, no application), the job page's next step, and Today.
+- Never in this slice: applying, filling forms, logging in to a job site, scraping a site with no official API,
+  or using `firecrawl_key` / `apify_token` for discovery.
 
 ## Spec gaps (from the two planning views)
 1. Line numbers in the steps are about 18 lines behind the code (UC-09/UC-10 landed first); functions are found by name.

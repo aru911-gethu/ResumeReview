@@ -58,10 +58,37 @@ def capabilities(owner: int | None = None):
 
 
 QUEUE_KINDS = ("release_stale", "fact_blocks_release", "draft_needs_decisions", "role_needs_confirmation",
-               "fit_not_assessed", "pdf_needs_approval", "release_not_applied", "facts_to_review")
+               "fit_not_assessed", "pdf_needs_approval", "release_not_applied", "facts_to_review",
+               "inbox_new", "source_check_failed")                 # UC-11 S2.6: after the UC-09 kinds
 QUEUE_LIMIT = 30
 CLOSED_STAGES = {"rejected", "withdrawn"}
 REVIEW_STATUSES = ("staged", "proposed", "needs_clarification")
+
+
+def _discovery_items(owner: int, item) -> list[dict]:
+    """UC-11 S2.6: new inbox roles (one item with a count) and sources whose latest run failed (one per source).
+    "New" means first seen after the check before the latest one, untriaged, across all searches."""
+    from . import workspace_discovery as discovery
+
+    out = []
+    checks = store.list_records(owner, discovery.CHECK)
+    if len(checks) >= 2:
+        since = checks[1]["data"]["started_at"]
+        raws = {r["id"]: r for r in store.list_records(owner, discovery.RAW)}
+        fresh = [g for g in store.list_records(owner, discovery.GROUP)
+                 if discovery.triage_state(g["data"]) == "new" and not g["data"].get("manually_closed")
+                 and min((raws[m["raw_listing_id"]]["data"]["first_seen_at"] for m in g["data"]["members"]
+                          if m["raw_listing_id"] in raws), default="") > since]
+        if fresh:
+            out.append(item("inbox_new", f"{len(fresh)} new role{'' if len(fresh) == 1 else 's'} in your inbox",
+                            "First seen in the latest check.", "#/opportunities/inbox", None,
+                            checks[0]["data"]["started_at"], len(fresh)))
+    for source in store.list_records(owner, discovery.SOURCE):
+        if source["data"].get("last_status") == "failed":
+            out.append(item("source_check_failed", f"Source check failed: {source['data'].get('name')}",
+                            str(source["data"].get("last_error") or "the latest run failed"),
+                            "#/opportunities/discovery/sources", source["id"], source["data"].get("last_attempt_at") or ""))
+    return out
 
 
 def queue(owner: int, records: dict) -> tuple[list[dict], bool]:
@@ -134,6 +161,7 @@ def queue(owner: int, records: dict) -> tuple[list[dict], bool]:
         items.append(item("facts_to_review", "Review your facts",
                           f"{len(waiting)} fact{'' if len(waiting) == 1 else 's'} waiting for your review.",
                           "#/evidence", None, min(e["updated_at"] for e in waiting), len(waiting)))
+    items.extend(_discovery_items(owner, item))
     items.sort(key=lambda i: (QUEUE_KINDS.index(i["kind"]), i["_at"]))
     for i in items:
         del i["_at"]

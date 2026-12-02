@@ -155,7 +155,6 @@ def walk(client, seen, prompts):
     assert caps["features"]["automatic_apply"] is False
 
 
-@pytest.mark.xfail(strict=True, reason="UC-11 in progress")
 def test_job_inbox_end_to_end_ai_off(monkeypatch):
     def refuse(*args, **kwargs):
         raise AssertionError("no model call with AI off")
@@ -165,7 +164,6 @@ def test_job_inbox_end_to_end_ai_off(monkeypatch):
     walk(_client(), seen, None)
 
 
-@pytest.mark.xfail(strict=True, reason="UC-11 in progress")
 def test_job_inbox_end_to_end_ai_mocked(monkeypatch):
     prompts: list[str] = []
 
