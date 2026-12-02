@@ -314,7 +314,7 @@ function AiUse() {
                   <RouteFields label={a.label} route={current.routes.areas[a.id] ?? {}} models={models} allowSame connections={connections} caps
                     onChange={(r) => setRoutes({ ...current.routes, areas: { ...current.routes.areas, [a.id]: r } })} />
                   <td className="ws-min">{a.purposes[0] ? inEffect(a.purposes[0]) : ""}</td>
-                  <td>{String(obj(byArea[a.id]).requests ?? 0)} calls</td>
+                  <td>{String(obj(byArea[a.id]).requests ?? 0)} calls · {Number(obj(byArea[a.id]).tokens ?? 0).toLocaleString()} tokens</td>
                 </tr>
               ))}
             </tbody>

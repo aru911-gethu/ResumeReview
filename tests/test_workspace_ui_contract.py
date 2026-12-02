@@ -255,3 +255,8 @@ def test_connection_row_shows_the_data_classes_it_may_receive():
     row = block[block.index('<li key={c.id} className="ws-row">'):block.index("</li>")]
     line = next(x for x in row.splitlines() if "{arr(d.models).map(String).join" in x)
     assert line.endswith('{arr(d.models).map(String).join(", ")} · {arr(d.allowed_data_classes).map(String).join(", ") || "no data classes"}')
+
+
+def test_used_today_per_area_shows_calls_and_tokens():
+    text = SETTINGS_TSX.read_text(encoding="utf-8")
+    assert "<td>{String(obj(byArea[a.id]).requests ?? 0)} calls · {Number(obj(byArea[a.id]).tokens ?? 0).toLocaleString()} tokens</td>" in text
