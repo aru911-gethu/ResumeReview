@@ -55,8 +55,10 @@ Records involved (all in `workspace_store`, scoped by owner):
   the fact's revision, so no release or match turns stale. Routes: GET `/ai/fact-policy`,
   PUT `/ai/fact-policy/{evidence_id}` `{excluded}`. The fact page has "Never send this fact to AI".
 - `workspace_tailor._prompt_facts` is the only place fact text for a prompt is built: usable, not excluded, no
-  salary terms anywhere in the fact, approved public wording preferred, each line labelled `(confirmed)` or
+  statement of the owner's own pay in the fact (screened with `owner_pay`), approved public wording preferred, each line labelled `(confirmed)` or
   `(unconfirmed)`.
+- Employer text (job description, requirement lines, listing text, title, employer) is screened with `has_pay`. A requirement line with pay wording is sent as `(line withheld: pay wording)` and its fit proposal is `unknown`; the fit matrix names only facts that were sent. Model notes (`reason`, `why`, `question`) are blanked when they carry pay, an instruction or hiring-odds wording. `suggest` on a line or answer that states the owner's own pay answers 422 before any model call.
+- Known limit: the filter is a keyword filter, so a line whose subject is pay (for example "compensation analyst") is withheld too.
 - Each tailor and suggest run is logged on the draft as `ai_runs` (newest 20, plus the newest tailor run when it is older): the fact IDs sent, the
   `model_call` id (`llm.last_call_id()`), the number proposed. No prompt or reply text is stored. The review
   screen shows "What AI was sent".

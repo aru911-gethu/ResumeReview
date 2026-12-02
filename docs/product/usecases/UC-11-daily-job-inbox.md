@@ -80,8 +80,8 @@ queue order tests.
 - New purpose `rank` (area `job_search`). `model_rank` sends the first 20 ranked groups (title, employer, listing
   text cut to 1,500 characters after dropping every sentence about pay and every line that tries to instruct a
   model) and the facts block from `_prompt_facts`; no salary, no preferences. The reply is cleaned (unknown
-  groups and fact IDs dropped, missing groups `unknown`, instruction-like reasons blanked) and stored as
-  `discovery_model_rank` keyed by intent, listing hashes and fact revisions; a repeat replays without a call.
+  groups and fact IDs dropped, missing groups `unknown`, reasons with an instruction, pay wording or hiring-odds wording blanked) and stored as
+  `discovery_model_rank` keyed by intent, listing hashes, fact revisions and the filter version (`RANK_FILTER`); a repeat replays without a call, and the opinion is made again when the filter version changes.
   Failure returns `degraded` and the list stays deterministic. The AI opinion never reorders the list. A search that ranks no group returns `not_requested` (reason `no_listings`) without a call.
 - Background: handler `discovery.rank` (uses_model, purpose `rank`, max_attempts 1). A degraded opinion ends the task `failed` with its reason code and no result id.
 - Screen: "Ask AI for an opinion" when AI is on; each row shows "AI opinion" next to the deterministic reasons.
