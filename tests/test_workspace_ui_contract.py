@@ -311,3 +311,8 @@ def test_prepared_result_is_cleared_when_the_search_or_tab_changes():
     assert "value={intentId} onChange={(e) => { setPicked(e.target.value); setPrepared([]) }}>" in text
     assert 'aria-current={t === tab ? "page" : undefined} onClick={() => setPrepared([])}>' in text
     assert "useEffect" not in text
+
+
+def test_inbox_pay_line_names_the_basis_of_the_pay_figure():
+    text = INBOX_TSX.read_text(encoding="utf-8")
+    assert 'Pay: {SALARY[str(pay.state)] ?? str(pay.state)}{pay.reason ? ` (${str(pay.reason)})` : ""}{str(pay.basis) ? ` (${str(pay.basis).replace(/_/g, " ")})` : ""}' in text

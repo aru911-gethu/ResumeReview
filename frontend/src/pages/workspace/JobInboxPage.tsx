@@ -143,7 +143,7 @@ export function JobInboxPage({ sub }: { sub?: string }) {
               <ul className="ws-plain"><RankedItem item={item} /></ul>
               <p className="ws-meta">
                 {item.is_new === true && <StatusTag status="enabled" label="new since last check" />}{" "}
-                Pay: {SALARY[str(pay.state)] ?? str(pay.state)}{pay.reason ? ` (${str(pay.reason)})` : ""}
+                Pay: {SALARY[str(pay.state)] ?? str(pay.state)}{pay.reason ? ` (${str(pay.reason)})` : ""}{str(pay.basis) ? ` (${str(pay.basis).replace(/_/g, " ")})` : ""}
               </p>
               {item.model_fit != null && (
                 <p className="ws-meta"><StatusTag status="info" label="AI opinion" /> {str(obj(item.model_fit).fit)}{str(obj(item.model_fit).reason) ? `: ${str(obj(item.model_fit).reason)}` : ""}</p>
