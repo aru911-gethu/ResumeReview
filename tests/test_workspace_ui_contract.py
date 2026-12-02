@@ -304,3 +304,10 @@ INBOX_TSX = FRONTEND / "pages" / "workspace" / "JobInboxPage.tsx"
 def test_prepare_names_the_search_the_rows_came_from():
     text = INBOX_TSX.read_text(encoding="utf-8")
     assert 'ws.post<{ results: Obj[] }>("/discovery/prepare", { group_ids: ids, lens: lens || lenses[0]?.id, master_id: master || null, intent_id: intentId || null })' in text
+
+
+def test_prepared_result_is_cleared_when_the_search_or_tab_changes():
+    text = INBOX_TSX.read_text(encoding="utf-8")
+    assert "value={intentId} onChange={(e) => { setPicked(e.target.value); setPrepared([]) }}>" in text
+    assert 'aria-current={t === tab ? "page" : undefined} onClick={() => setPrepared([])}>' in text
+    assert "useEffect" not in text

@@ -78,7 +78,7 @@ export function JobInboxPage({ sub }: { sub?: string }) {
       {intentId && (
         <div className="ws-row">
           <label className="ws-label">Search{" "}
-            <select className="ws-input ws-input--inline" value={intentId} onChange={(e) => setPicked(e.target.value)}>
+            <select className="ws-input ws-input--inline" value={intentId} onChange={(e) => { setPicked(e.target.value); setPrepared([]) }}>
               {(intents.data ?? []).map((i) => <option key={i.id} value={i.id}>{str(i.data.name)}</option>)}
             </select>
           </label>
@@ -93,7 +93,7 @@ export function JobInboxPage({ sub }: { sub?: string }) {
       <nav aria-label="Inbox">
         <ul className="ws-subnav">
           {TABS.map((t) => (
-            <li key={t.sub}><a href={href("opportunities", "inbox", t.sub || undefined)} aria-current={t === tab ? "page" : undefined}>{t.label} ({String(counts[t.state] ?? 0)})</a></li>
+            <li key={t.sub}><a href={href("opportunities", "inbox", t.sub || undefined)} aria-current={t === tab ? "page" : undefined} onClick={() => setPrepared([])}>{t.label} ({String(counts[t.state] ?? 0)})</a></li>
           ))}
         </ul>
       </nav>
