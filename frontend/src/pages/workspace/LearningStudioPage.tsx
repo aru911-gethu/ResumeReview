@@ -86,8 +86,20 @@ function SessionForm({ onCancel, onCreated }: { onCancel: () => void; onCreated:
   const [f, setF] = useState({ title: "", text: "", code: "", code_version: "", source_label: "", publication: "private" as "private" | "public" })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<WsError | null>(null)
-  const dirty = !!(f.title || f.text || f.code || f.code_version || f.source_label)
+  const [link, setLink] = useState("")
+  const [reading, setReading] = useState(false)
+  const [readNote, setReadNote] = useState<string | null>(null)
+  const dirty = !!(f.title || f.text || f.code || f.code_version || f.source_label || link)
   useUnsaved(dirty)
+
+  async function readLink() {
+    setReading(true); setError(null); setReadNote(null)
+    try {
+      const out = await ws.post<Record<string, unknown>>("/sessions/from-link", { url: link.trim() })
+      setF((cur) => ({ ...cur, title: cur.title.trim() ? cur.title : str(out.title), text: str(out.text), source_label: str(out.url) }))
+      setReadNote(`Read ${str(out.text).length.toLocaleString()} characters${out.truncated ? " (trimmed to the source limit)" : ""}. Nothing is saved until you save the session.`)
+    } catch (err) { setError(err instanceof WsError ? err : new WsError(String(err), 0, null)) } finally { setReading(false) }
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
@@ -113,10 +125,19 @@ function SessionForm({ onCancel, onCreated }: { onCancel: () => void; onCreated:
         <Field label="Title" required>{(i) => <input id={i} className="ws-input" value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} required />}</Field>
         <Field label="Source label" hint="Course and lesson name, as you know it.">{(i, d) => <input id={i} aria-describedby={d} className="ws-input" value={f.source_label} onChange={(e) => setF({ ...f, source_label: e.target.value })} />}</Field>
       </div>
+      <Field label="Public link">
+        {(i) => (
+          <div className="ws-row">
+            <input id={i} className="ws-input" type="url" placeholder="https://…" value={link} maxLength={300} onChange={(e) => setLink(e.target.value)} />
+            <Btn variant="quiet" disabled={!link.trim().startsWith("https://") || reading || busy} onClick={() => void readLink()}>{reading ? "Reading…" : "Read page"}</Btn>
+          </div>
+        )}
+      </Field>
+      {readNote && <Notice tone="good" title="Page text loaded">{readNote}</Notice>}
       <Field label="Transcript or notes" required>{(i) => <textarea id={i} className="ws-input ws-textarea" rows={10} value={f.text} onChange={(e) => setF({ ...f, text: e.target.value })} required />}</Field>
       <Field label="Code (optional)" hint="Stored as text for reading. It is never run.">{(i, d) => <textarea id={i} aria-describedby={d} className="ws-input ws-textarea ws-mono" rows={8} value={f.code} onChange={(e) => setF({ ...f, code: e.target.value })} spellCheck={false} />}</Field>
       <Field label="Code version or commit" hint="Optional; leave blank if unknown. Recorded as supplied, not verified. This does not select or read a local repository.">{(i, d) => <input id={i} aria-describedby={d} className="ws-input" value={f.code_version} onChange={(e) => setF({ ...f, code_version: e.target.value })} disabled={!f.code} maxLength={200} />}</Field>
-      <Notice tone="info" title="Intake before walkthrough">One pasted transcript or notes source{f.code ? " and one code text source" : ""}. No files, archives or URLs are read, and no code runs. Missing references remain unresolved; private content stays local. Review the saved source and unknowns before recording concepts.</Notice>
+      <Notice tone="info" title="Intake before walkthrough">One pasted transcript or notes source{f.code ? " and one code text source" : ""}. No files or archives are read, a link only when you click Read page, and no code runs. Missing references remain unresolved; private content stays local. Review the saved source and unknowns before recording concepts.</Notice>
       <fieldset className="ws-fieldset">
         <legend className="ws-label">Publication</legend>
         <Segmented label="Publication" value={f.publication} onChange={(v) => setF({ ...f, publication: v })} options={[{ value: "private", label: "Private" }, { value: "public", label: "Public (exportable)" }]} />
@@ -144,6 +165,7 @@ function SessionDetail({ id }: { id: string }) {
   const [notePublication, setNotePublication] = useState<"private" | "public">("private")
   const [noteCitation, setNoteCitation] = useState<NoteCitation | null>(null)
   const [version, setVersion] = useState<{ text: string; code: string; code_version: string } | null>(null)
+  const [imageSha, setImageSha] = useState<string | null>(null)
   const [error, setError] = useState<WsError | null>(null)
   const [busy, setBusy] = useState(false)
   const [exported, setExported] = useState<{ revision: number; text: string } | null>(null)
@@ -213,6 +235,7 @@ function SessionDetail({ id }: { id: string }) {
   const unknowns = arr(analysis.unknowns).map(String)
   const walkthrough = obj(analysis.generated_walkthrough)
   const versions = arr(d.versions).map(obj)
+  const images = arr(d.images).map(obj)
   const egress = egressFrom(caps.data)
   const isPublic = str(d.publication) === "public"
   const revocation = obj(d.revocation)
@@ -275,11 +298,17 @@ function SessionDetail({ id }: { id: string }) {
     const body: Record<string, unknown> = { text: version.text }
     if (version.code) body.code = version.code
     if (version.code && version.code_version.trim()) body.code_version = version.code_version.trim()
+    if (imageSha) body.image_sha256 = imageSha
     if (await run(() => ws.post(`/sessions/${encodeURIComponent(id)}/versions`, body, r.revision))) {
       setVersion(null)
+      setImageSha(null)
       setSelection(null)
       void rec.reload()
     }
+  }
+
+  async function addImage(file: File) {
+    if (await run(() => ws.upload(`/sessions/${encodeURIComponent(id)}/images`, file))) void rec.reload()
   }
 
   async function setPublication(publication: "private" | "public") {
@@ -449,6 +478,20 @@ function SessionDetail({ id }: { id: string }) {
         <Btn variant="quiet" disabled={busy || !note.trim() || sessionRevoked || rec.loading || !!rec.error || !noteCitationCurrent || (noteType === "glossary" && !noteTitle.trim()) || (noteType === "bookmark" && !noteCitation)} onClick={() => void addNote()}>Save note</Btn>
       </section>
 
+      <section className="ws-section" aria-labelledby="ls-img">
+        <h3 id="ls-img" className="ws-h3">Snapshots</h3>
+        <p className="ws-hint">A snapshot is a reference and cannot be cited; its typed text can.</p>
+        {images.length > 0 && <ul className="ws-plain">{images.map((img) => {
+          const sha = str(img.sha256)
+          const typed = str(img.text_source_id)
+          return <li key={sha}>
+            <span className="ws-mono">{sha.slice(0, 12)}</span> · {str(img.media_type)} · {Number(img.bytes).toLocaleString()} bytes · {when(str(img.added_at))} · {typed ? <>text in source <span className="ws-mono">{typed.slice(0, 12)}</span></> : "text not typed yet"}{" "}
+            {version === null && !anyRevoked && <Btn variant="ghost" onClick={() => { setImageSha(sha); setVersion({ text: sources.transcript?.text ?? "", code: sources.code?.text ?? "", code_version: "" }) }}>Type its text as a new version</Btn>}
+          </li>
+        })}</ul>}
+        <Field label="Add a snapshot (PNG or JPEG, up to 5 MB)">{(i) => <input id={i} className="ws-input" type="file" accept="image/png,image/jpeg" disabled={busy || sessionRevoked || rec.loading || !!rec.error} onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void addImage(file) }} />}</Field>
+      </section>
+
       <section className="ws-section" aria-labelledby="ls-ver">
         <h3 id="ls-ver" className="ws-h3">Source versions</h3>
         <p className="ws-hint">Versions are immutable. Adding one makes concepts recorded on older versions stale rather than rewriting them.</p>
@@ -460,9 +503,10 @@ function SessionDetail({ id }: { id: string }) {
           ))}
         </ol>
         {version === null ? (
-          <Btn variant="quiet" disabled={sessionRevoked || anyRevoked} title={anyRevoked ? "Versions cannot be added while a source is revoked" : undefined} onClick={() => setVersion({ text: sources.transcript?.text ?? "", code: sources.code?.text ?? "", code_version: "" })}>Add a new version</Btn>
+          <Btn variant="quiet" disabled={sessionRevoked || anyRevoked} title={anyRevoked ? "Versions cannot be added while a source is revoked" : undefined} onClick={() => { setImageSha(null); setVersion({ text: sources.transcript?.text ?? "", code: sources.code?.text ?? "", code_version: "" }) }}>Add a new version</Btn>
         ) : (
           <div className="ws-form">
+            {imageSha && <p className="ws-meta">Text for snapshot <span className="ws-mono">{imageSha.slice(0, 12)}</span></p>}
             <Field label="Transcript" required>{(i) => <textarea id={i} className="ws-input ws-textarea" rows={8} value={version.text} onChange={(e) => setVersion({ ...version, text: e.target.value })} />}</Field>
             <Field label="Code (optional, never run)">{(i) => <textarea id={i} className="ws-input ws-textarea ws-mono" rows={8} spellCheck={false} value={version.code} onChange={(e) => setVersion({ ...version, code: e.target.value })} />}</Field>
             <Field label="Code version or commit" hint="Leave blank if unknown; it will be recorded as unknown.">{(i, dsc) => <input id={i} aria-describedby={dsc} className="ws-input" value={version.code_version} onChange={(e) => setVersion({ ...version, code_version: e.target.value })} />}</Field>

@@ -10,18 +10,28 @@ Exposure, assessment and work use are separate dimensions. Assessment stages com
 versioned, provisional policy over owner-reviewed attempts on source-checked items; they are not
 psychometric measures. Bridge proposals only ever produce private learning notes and never touch
 career evidence.
+
+UC-13 S4.5: the one network read is a link preview the owner asks for (a guarded public https
+fetch that stores nothing), and a snapshot image is a stored reference, never a source.
 """
 from __future__ import annotations
 
 import functools
+import hashlib
 import re
 from typing import Literal
+from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
+from . import discovery_fetch as fetch
+from . import workspace_render as render
 from . import workspace_store as store
+from .workspace_discovery import _bounded_body
+from .workspace_tailor import _page_text
 
 POLICY_VERSION = "learning-stage-policy-v0-provisional"
 SESSION, SOURCE, NOTE = "session", "session_source", "session_note"
@@ -38,6 +48,18 @@ MAX_VERSIONS = 20
 # Control characters other than tab/newline/CR mark binary input and would inflate JSON escaping.
 CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 MAX_FIELD = 20_000
+# UC-13 S4.5. A snapshot is a file by hash beside the PDF artifacts; the owner types its text (O8: no extraction).
+# A login wall or a video page carries no lesson text, so the owner is asked to paste the transcript.
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_IMAGES = 20
+IMAGE_TYPES = {"image/png": (b"\x89PNG\r\n\x1a\n", "png"), "image/jpeg": (b"\xff\xd8\xff", "jpg")}
+MIN_LINK_TEXT = 300
+LINK_FETCH_BYTES = 3_000_000
+VIDEO_HOSTS = ("youtube.com", "youtu.be", "vimeo.com", "loom.com")
+LOGIN_FIELD = re.compile(r"<input\b[^>]*\btype\s*=\s*[\"']?password\b", re.IGNORECASE)
+LOGIN_TITLE = re.compile(r"^\s*(?:sign|log)[ -]?(?:in|on)\b", re.IGNORECASE)
+VIDEO_META = re.compile(r"<meta\b(?=[^>]*\bproperty\s*=\s*[\"']og:type[\"'])(?=[^>]*\bcontent\s*=\s*[\"']video)",
+                        re.IGNORECASE)
 
 SECRET_PATTERNS = [
     re.compile(r"AKIA[0-9A-Z]{16}"),
@@ -95,6 +117,13 @@ class VersionIn(Body):
     text: str = Field(max_length=MAX_SOURCE_BYTES)
     code: str | None = Field(default=None, max_length=MAX_SOURCE_BYTES)
     code_version: str | None = Field(default=None, max_length=200)
+    image_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
+class LinkIn(Body):
+    # A preview URL becomes the session source_label, which holds 300 characters.
+    url: str = Field(min_length=1, max_length=300)
+    title: str | None = Field(default=None, max_length=300)
 
 
 class PublicationIn(Body):
@@ -670,6 +699,82 @@ def new_version(owner: int, version: int, text: str, code: str | None, code_vers
     return entry
 
 
+def _paste_instead(reason: str):
+    _fail(422, f"{reason}; paste the transcript instead")
+
+
+def _fit_source(text: str) -> tuple[str, bool]:
+    lines = split_lines(text)
+    fitted = "\n".join(lines[:MAX_SOURCE_LINES]) if len(lines) > MAX_SOURCE_LINES else text
+    if len(fitted.encode("utf-8")) > MAX_SOURCE_BYTES:
+        fitted = fitted.encode("utf-8")[:MAX_SOURCE_BYTES].decode("utf-8", errors="ignore")
+    return fitted, fitted != text
+
+
+def link_preview(url: str, title: str | None = None) -> dict:
+    """Read one public https page the owner named; the preview is returned, never stored."""
+    url = url.strip()
+    if not url.startswith("https://"):
+        _paste_instead("only a public https:// link can be read")
+    host = (urlsplit(url).hostname or "").lower()
+    if any(host == h or host.endswith(f".{h}") for h in VIDEO_HOSTS):
+        _paste_instead("a video page carries no transcript text")
+    try:
+        raw = fetch.safe_get(url, allowed_hosts=None, timeout=20, max_bytes=LINK_FETCH_BYTES,
+                             accept="text/html,application/xhtml+xml")
+    except fetch.FetchError as error:
+        _fail(502, f"could not read the page ({error.code}); paste the transcript instead")
+    page = raw.decode("utf-8", errors="replace")
+    text, page_title = _page_text(raw)
+    if LOGIN_FIELD.search(page) or LOGIN_TITLE.search(page_title):
+        _paste_instead("the link opens a login page")
+    if VIDEO_META.search(page):
+        _paste_instead("a video page carries no transcript text")
+    if CONTROL_CHARS.search(text):
+        _paste_instead("the link did not return a text page")
+    if len(text) < MIN_LINK_TEXT:
+        _paste_instead(f"the page returned under {MIN_LINK_TEXT} characters of text")
+    text, truncated = _fit_source(text)
+    check_source_text(text, "page")
+    return {"url": url, "fetched_at": store.now(), "sha256": store.content_hash(text),
+            "title": ((title or "").strip() or _normalise(page_title) or url)[:300],
+            "text": text, "truncated": truncated}
+
+
+def _listed_image(session: dict, digest: str) -> dict | None:
+    _require_not_revoked(session)
+    images = session["data"].get("images", [])
+    listed = next((image for image in images if image["sha256"] == digest), None)
+    if listed is None and len(images) >= MAX_IMAGES:
+        _fail(413, f"too many snapshots (limit {MAX_IMAGES}); start a new session")
+    return listed
+
+
+def add_image(owner: int, session_id: str, content_type: str | None, raw: bytes) -> tuple[dict, bool]:
+    """Store a PNG or JPEG snapshot by hash. It is a reference: no source ID, nothing can cite it."""
+    declared = (content_type or "").split(";")[0].strip().lower()
+    if declared not in IMAGE_TYPES:
+        _fail(422, "type_mismatch: send a PNG or JPEG with Content-Type image/png or image/jpeg")
+    magic, suffix = IMAGE_TYPES[declared]
+    if not raw.startswith(magic):
+        _fail(422, f"type_mismatch: the bytes are not a {declared} image")
+    if len(raw) > MAX_IMAGE_BYTES:
+        _fail(413, f"snapshot oversize (limit {MAX_IMAGE_BYTES} bytes)")
+    digest = hashlib.sha256(raw).hexdigest()
+    if _listed_image(store.get(owner, SESSION, session_id), digest) is None:
+        render._write_once(owner, digest, raw, suffix)
+    with store.transaction():
+        session = store.get(owner, SESSION, session_id)
+        if _listed_image(session, digest) is not None:
+            return session_view(owner, session), False
+
+        def add(data):
+            data.setdefault("images", []).append({"sha256": digest, "bytes": len(raw), "media_type": declared,
+                                                  "added_at": store.now(), "text_source_id": None})
+            return data
+        return session_view(owner, store.mutate(owner, SESSION, session_id, session["revision"], add)), True
+
+
 def export_markdown(owner: int, session: dict) -> str:
     data, entry = session["data"], _version_entry(session)
     analysis = analyse(owner, session)
@@ -815,6 +920,8 @@ def build_router(current_user):
             _require_not_revoked(session)
             if session["revision"] != expected:
                 _fail(412, f"revision conflict; current revision is {session['revision']}")
+            if body.image_sha256 and not any(i["sha256"] == body.image_sha256 for i in session["data"].get("images", [])):
+                _fail(422, "image_sha256 names no snapshot on this session")
             version = session["data"]["current_version"] + 1
             entry = new_version(user.id, version, body.text, body.code, body.code_version,
                                 stored_session_bytes(user.id, session))
@@ -822,8 +929,29 @@ def build_router(current_user):
             def add(data):
                 data["versions"].append(entry)
                 data["current_version"] = version
+                for image in data.get("images", []):
+                    if image["sha256"] == body.image_sha256:
+                        image["text_source_id"] = entry["transcript"]["source_id"]
                 return data
             return session_view(user.id, store.mutate(user.id, SESSION, session_id, expected, add))
+
+    @router.post("/sessions/from-link")
+    @_domain_errors
+    def preview_link(body: LinkIn, user=Depends(current_user)):
+        return link_preview(body.url, body.title)
+
+    @router.post("/sessions/{session_id}/images", openapi_extra={"requestBody": {"required": True, "content": {
+        media_type: {"schema": {"type": "string", "format": "binary"}} for media_type in IMAGE_TYPES}}})
+    async def add_session_image(session_id: str, request: Request, response: Response,
+                                user=Depends(current_user)):
+        raw = await _bounded_body(request, MAX_IMAGE_BYTES)
+        try:
+            view, created = await run_in_threadpool(add_image, user.id, session_id,
+                                                    request.headers.get("content-type"), raw)
+        except store.DomainError as exc:
+            raise HTTPException(exc.status, exc.detail) from None
+        response.status_code = 201 if created else 200
+        return view
 
     @router.post("/sessions/{session_id}/publication")
     @_domain_errors

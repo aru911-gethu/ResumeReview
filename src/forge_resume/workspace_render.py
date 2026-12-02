@@ -521,11 +521,11 @@ def _check_owner(owner) -> None:
         raise DomainError(400, "invalid owner")
 
 
-def _write_once(owner: int, digest: str, pdf: bytes) -> None:
+def _write_once(owner: int, digest: str, content: bytes, suffix: str = "pdf") -> None:
     folder = _artifact_dir(owner)
     folder.mkdir(parents=True, exist_ok=True)
     os.chmod(folder, 0o700)
-    path = folder / f"{digest}.pdf"
+    path = folder / f"{digest}.{suffix}"
     if path.exists():
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise DomainError(409, "artifact_integrity_failed")
@@ -534,7 +534,7 @@ def _write_once(owner: int, digest: str, pdf: bytes) -> None:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "wb") as fh:
-            fh.write(pdf)
+            fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)

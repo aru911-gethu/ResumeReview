@@ -53,7 +53,8 @@ function describe(status: number, body: unknown): string {
 
 async function request<T>(method: string, path: string, body?: unknown, revision?: number): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" }
-  if (body !== undefined) headers["Content-Type"] = "application/json"
+  const file = body instanceof Blob ? body : null
+  if (body !== undefined) headers["Content-Type"] = file ? file.type : "application/json"
   if (method !== "GET") headers["X-Forge-Request"] = "same-origin"
   if (revision !== undefined) headers["If-Match"] = `"${revision}"`
   let res: Response
@@ -63,7 +64,7 @@ async function request<T>(method: string, path: string, body?: unknown, revision
       headers,
       credentials: "same-origin",
       mode: "same-origin",
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : file ?? JSON.stringify(body),
     })
   } catch {
     throw new WsError(describe(0, null), 0, null)
@@ -84,6 +85,7 @@ async function request<T>(method: string, path: string, body?: unknown, revision
 export const ws = {
   get: <T>(path: string) => request<T>("GET", path),
   post: <T>(path: string, body: unknown = {}, revision?: number) => request<T>("POST", path, body, revision),
+  upload: <T>(path: string, file: Blob) => request<T>("POST", path, file),
   patch: <T>(path: string, body: unknown, revision: number) => request<T>("PATCH", path, body, revision),
   put: <T>(path: string, body: unknown, revision?: number) => request<T>("PUT", path, body, revision),
   del: <T>(path: string, revision?: number) => request<T>("DELETE", path, undefined, revision),

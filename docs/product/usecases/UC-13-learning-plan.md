@@ -155,7 +155,32 @@ To be filled in when S4.3 lands.
 ### S4.4 Learning plan
 To be filled in when S4.4 lands.
 ### S4.5 Material from links and snapshots
-To be filled in when S4.5 lands.
+- `link_preview(url, title)` behind POST `/sessions/from-link` `{url, title?}` (URL up to 300 characters, the
+  `source_label` limit) reads one page through `discovery_fetch.safe_get` (`allowed_hosts=None`, 3 MB, every
+  redirect rechecked, so a private, loopback or link-local address is 502 `private_address`) and `_page_text`.
+  No Firecrawl, no model, no record, no event. Every other fetch error is 502 naming its code.
+- 422 "...; paste the transcript instead" before any fetch for a non-https link or a video host (YouTube,
+  youtu.be, Vimeo, Loom), and after it for a login page (a password field, or a title starting "Sign in" or
+  "Log in"), an `og:type` video page, binary text or under 300 characters (`MIN_LINK_TEXT`).
+- The text is cut to the source limits (`MAX_SOURCE_LINES`, `MAX_SOURCE_BYTES`) with `truncated: true`, then
+  `check_source_text` runs (secrets 422). The reply is `{url, fetched_at, sha256, title, text, truncated}`;
+  `sha256` is the hash of the returned text, so it equals the source hash once the owner posts it through POST
+  `/sessions` with `source_label` = URL. Title: the owner's, else the page title, else the URL.
+- POST `/sessions/{id}/images` takes the raw file (no multipart; `Content-Type` `image/png` or `image/jpeg`,
+  parameters ignored). The bytes must start with that type's signature (422 `type_mismatch` otherwise, other types
+  422) and stay within `MAX_IMAGE_BYTES` = 5 MiB (413, also while streaming). At most `MAX_IMAGES` = 20 per session
+  (413); a revoked session is 409; another owner's session is 404. No If-Match: the route appends by hash.
+- The file is written once by hash beside the PDF artifacts (`workspace_artifacts/<owner>/<sha256>.png|.jpg`,
+  `_write_once` with a suffix) before the entry is appended in a transaction. `session.images` lists
+  `{sha256, bytes, media_type, added_at, text_source_id}`; the same bytes again are one entry (200, revision
+  unchanged); a new one is 201. The route returns the session view.
+- A snapshot is a reference, not a source: it has no source ID, `derived.sources` never lists it, and the source
+  read, concepts and notes cannot cite it. The owner types its text as a new version (POST `/sessions/{id}/versions`
+  with `image_sha256`, which must name a listed image, else 422 before anything is stored); that version's
+  transcript source ID goes into the entry's `text_source_id`. No model reads images (O8 off in code).
+- Screen: "Public link" and "Read page" on the new-session form fill title (when empty), text and source label
+  for the owner to save; "Snapshots" on the session page uploads a file and "Type its text as a new version"
+  sends `image_sha256` with that version. The app has no route that serves the image back.
 ### S4.6 Assess the current level
 To be filled in when S4.6 lands.
 ### S4.7 Teach at that level
