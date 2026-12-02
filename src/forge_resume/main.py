@@ -95,6 +95,16 @@ async def _egress_blocked(request: Request, error: llm.EgressBlocked):
                                                   "message": _EGRESS_MESSAGES.get(error.code, "AI call blocked.")})
 
 
+@app.exception_handler(llm.ReplyTruncated)
+async def _reply_truncated(request: Request, error: llm.ReplyTruncated):
+    # UC-10 R1: the model stopped at the reply limit. Tokens were spent; say how to fix it.
+    from fastapi.responses import JSONResponse
+    return JSONResponse(status_code=502, content={
+        "detail": "model_reply_truncated",
+        "message": "The AI reply was cut off at the size limit. Raise the reply size for this usage in Settings, "
+                   "or tailor fewer lines at once."})
+
+
 @app.exception_handler(RequestValidationError)
 async def _validation_error(request: Request, error: RequestValidationError):
     # FastAPI's default validation body includes rejected input. Never reflect credentials.

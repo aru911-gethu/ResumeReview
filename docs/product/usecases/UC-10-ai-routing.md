@@ -30,7 +30,18 @@ or another provider on its own.
 ## Rules
 
 ### R1 A model and a reply size per usage
-To be filled in when R1 lands.
+- `workspace_ai.AREAS` groups every purpose into exactly one area (`test_every_purpose_has_exactly_one_area`
+  fails when a later step adds a purpose without an area).
+- The grant stores optional `routes` (default, per area, per purpose). `resolve_route` picks each field on its
+  own: purpose, area, default, then the owner's model setting and `llm.MAX_TOKENS` (4096).
+- `llm.call_json` resolves the route once; the estimate, the `model_call` record (`area`, `model`, `max_tokens`)
+  and the SDK request all use it. The `claude` CLI has no reply-limit flag; its reservation still uses the
+  route's size.
+- A reply that stops at the limit is settled as spent and raises `ReplyTruncated`, shown as 502
+  `model_reply_truncated` with how to fix it.
+- Settings → AI use has "Which model does what": model and reply size per area, a per-task override, what is
+  in effect and where it came from, and calls used today per area.
+- Tests: `tests/test_ai_routing.py` (R1).
 
 ### R2 Named connections, keys and a budget per usage
 To be filled in when R2 lands.

@@ -26,7 +26,7 @@ from forge_resume.config import settings
 
 T = TypeVar("T", bound=BaseModel)
 
-MAX_TOKENS = 4096
+MAX_TOKENS = 4096   # UC-10 R1: only the fallback reply size; a route can set another per usage
 
 # Matches a whole reply wrapped in a ```json (or bare ```) fence, on one line or many.
 _FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
@@ -43,6 +43,10 @@ class EgressBlocked(RuntimeError):
     def __init__(self, code: str):
         super().__init__(code)
         self.code = code
+
+
+class ReplyTruncated(RuntimeError):
+    """The model stopped at the reply limit (UC-10 R1). str(error) is the purpose."""
 
 
 # The request's owner, kept apart from the backend tuple so set_owner() works alongside set_context().
@@ -105,7 +109,17 @@ def _egress_permitted() -> bool:
     return bool(grant and grant["data"].get("enabled"))
 
 
-def _reserve(purpose: str | None, system: str, user: str) -> str | None:
+def _route(purpose: str | None) -> dict:
+    """The model and reply size for this call (UC-10 R1), resolved once and used for estimate, record and request."""
+    owner = _owner()
+    if owner is None or not purpose:
+        return {"area": None, "model": _effective_model(), "max_tokens": MAX_TOKENS, "resolved_from": {}}
+    from forge_resume import workspace_ai
+    return workspace_ai.resolve_route(owner, purpose, fallback_model=_effective_model(),
+                                      fallback_max_tokens=MAX_TOKENS)
+
+
+def _reserve(purpose: str | None, system: str, user: str, route: dict | None = None) -> str | None:
     """Send-time checks for an owner context (UC-05 steps 3-5). Returns the model_call record id."""
     owner = _owner()
     if owner is None:
@@ -120,7 +134,8 @@ def _reserve(purpose: str | None, system: str, user: str) -> str | None:
     backend = ctx[0] if ctx else "api"
     if (backend == "subscription" and shutil.which("claude") is None) or (backend != "subscription" and not _effective_api_key()):
         raise EgressBlocked("blocked_egress_not_configured")
-    estimate = math.ceil((len(system) + len(user)) / 4) + MAX_TOKENS
+    route = route or _route(purpose)
+    estimate = math.ceil((len(system) + len(user)) / 4) + route["max_tokens"]
     # UC-09 S1.5: read usage, check the cap and reserve in one transaction (BEGIN IMMEDIATE makes a second
     # reservation wait). It ends before anything is sent; never widen it across the model call.
     with store.transaction():
@@ -128,8 +143,8 @@ def _reserve(purpose: str | None, system: str, user: str) -> str | None:
         if used["requests"] + 1 > grant["daily_request_cap"] or used["tokens"] + estimate > grant["daily_token_cap"]:
             raise EgressBlocked("blocked_budget")            # rolls back; nothing is written
         record = store.create(owner, workspace_ai.MODEL_CALL, {
-            "purpose": purpose, "data_classes": sorted(required), "backend": backend, "model": _effective_model(),
-            "status": "dispatched", "reserved_tokens": estimate, "tokens_in": None, "tokens_out": None,
+            "purpose": purpose, "data_classes": sorted(required), "backend": backend, "model": route["model"],
+            "area": route["area"], "max_tokens": route["max_tokens"], "status": "dispatched", "reserved_tokens": estimate, "tokens_in": None, "tokens_out": None,
             "usage_estimated": None, "day": workspace_ai.today(), "at": store.now()})
     return record["id"]
 
@@ -194,7 +209,8 @@ def call_json(system: str, user: str, schema_model: type[T], *, purpose: str | N
         grant = _grant()
         revoked = bool(grant and not grant["data"].get("enabled") and grant["data"].get("revoked_at"))
         raise EgressBlocked("blocked_egress_revoked" if revoked else "blocked_egress_not_configured")
-    call_id = _reserve(purpose, system, user)
+    route = _route(purpose)
+    call_id = _reserve(purpose, system, user, route)
     _last_call.set(call_id)
     full_system = (
         system
@@ -210,7 +226,8 @@ def call_json(system: str, user: str, schema_model: type[T], *, purpose: str | N
             # The prompt goes through stdin: on Windows `claude` is a .cmd shim and cmd.exe cuts an
             # argument at its first newline, so the model would only see the first line.
             proc = subprocess.run(
-                [shutil.which("claude") or "claude", "-p", "--model", _effective_model()],
+                # The CLI has no reply-limit flag; the reservation still used route["max_tokens"] (UC-10 R1).
+                [shutil.which("claude") or "claude", "-p", "--model", route["model"]],
                 input=full_prompt,
                 capture_output=True,
                 text=True,
@@ -225,13 +242,18 @@ def call_json(system: str, user: str, schema_model: type[T], *, purpose: str | N
             if not _effective_api_key():
                 raise RuntimeError("ANTHROPIC_API_KEY is not set")
             resp = _client().messages.create(
-                model=_effective_model(),
-                max_tokens=MAX_TOKENS,
+                model=route["model"],
+                max_tokens=route["max_tokens"],
                 system=full_system,
                 messages=[{"role": "user", "content": user}],
             )
             usage = getattr(resp, "usage", None)
             text = "".join(block.text for block in resp.content if hasattr(block, "text"))
+            if getattr(resp, "stop_reason", None) == "max_tokens":
+                _settle(call_id, "succeeded", usage)       # the tokens were spent
+                raise ReplyTruncated(purpose or "")
+    except ReplyTruncated:
+        raise
     except BaseException:
         _settle(call_id, "uncertain")  # the reservation keeps counting: spend is never under-counted
         raise

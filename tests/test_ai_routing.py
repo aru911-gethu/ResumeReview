@@ -7,17 +7,14 @@ import pytest
 from forge_resume import llm, workspace_ai, workspace_store as store
 from test_ai_consent import GRANT, Out, calls_today, client, grant, owner_ctx, sdk  # noqa: F401  (fixtures)
 
-R1_PENDING = pytest.mark.xfail(strict=True, reason="UC-10 R1 not built yet")
 
 
-@R1_PENDING
 def test_every_purpose_has_exactly_one_area():
     names = [p for purposes in workspace_ai.AREAS.values() for p in purposes]
     assert len(names) == len(set(names))
     assert set(names) == set(workspace_ai.PURPOSES)
 
 
-@R1_PENDING
 def test_route_resolution_is_per_field(client):
     grant(client, routes={"areas": {"resume": {"model": "claude-haiku-5-5"}}, "purposes": {"fit": {"max_tokens": 1024}}})
     fit = workspace_ai.resolve_route(1, "fit", fallback_model="claude-sonnet-5-5", fallback_max_tokens=4096)
@@ -30,7 +27,6 @@ def test_route_resolution_is_per_field(client):
     assert research["resolved_from"] == {"model": "settings", "max_tokens": "settings"}
 
 
-@R1_PENDING
 def test_no_routes_means_todays_behaviour(client, owner_ctx, sdk):
     grant(client)
     llm.call_json("s", "u", Out, purpose="fit")
@@ -39,7 +35,6 @@ def test_no_routes_means_todays_behaviour(client, owner_ctx, sdk):
     assert call["data"]["area"] == "resume" and call["data"]["max_tokens"] == 4096
 
 
-@R1_PENDING
 def test_resolved_model_and_size_reach_the_sdk(client, owner_ctx, sdk):
     grant(client, routes={"default": {"model": "claude-opus-5-5"}, "purposes": {"fit": {"max_tokens": 512}}})
     llm.call_json("s", "u", Out, purpose="fit")
@@ -49,15 +44,14 @@ def test_resolved_model_and_size_reach_the_sdk(client, owner_ctx, sdk):
     assert call["data"]["reserved_tokens"] == math.ceil((len("s") + len("u")) / 4) + 512
 
 
-@R1_PENDING
 def test_put_without_routes_keeps_stored_routes(client):
     routes = {"areas": {"resume": {"model": "claude-haiku-5-5"}}}
-    grant(client, routes=routes)
-    grant(client)
+    made = grant(client, routes=routes)
+    again = client.put("/api/workspace/ai", json=GRANT, headers={"If-Match": f'"{made["revision"]}"'})
+    assert again.status_code == 200, again.text
     assert client.get("/api/workspace/ai").json()["routes"]["areas"] == routes["areas"]
 
 
-@R1_PENDING
 def test_unknown_model_area_or_purpose_is_422(client):
     ok = client.put("/api/workspace/ai", json={**GRANT, "routes": {"areas": {"resume": {"max_tokens": 1024}}}})
     assert ok.status_code == 200, ok.text
@@ -68,7 +62,6 @@ def test_unknown_model_area_or_purpose_is_422(client):
         assert out.status_code == 422 and field in out.text, (routes, out.text)
 
 
-@R1_PENDING
 def test_usage_today_shape_is_unchanged(client, owner_ctx, sdk):
     grant(client)
     llm.call_json("s", "u", Out, purpose="fit")
@@ -79,7 +72,6 @@ def test_usage_today_shape_is_unchanged(client, owner_ctx, sdk):
     assert body["usage_by_area"]["interview"] == {"requests": 0, "tokens": 0}
 
 
-@R1_PENDING
 def test_truncated_reply_is_settled_and_reported(client, owner_ctx, monkeypatch):
     grant(client)
 

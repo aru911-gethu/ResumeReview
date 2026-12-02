@@ -51,7 +51,44 @@ const BLOCK_TEXT: Record<string, string> = {
   blocked_egress_revoked: "AI is switched off (revoked).",
 }
 
-interface Draft { enabled: boolean; purposes: string[]; data_classes: string[]; daily_request_cap: number; daily_token_cap: number }
+// UC-10 R1: which model and reply size answers each usage. Empty fields mean "same as default".
+interface Route { model?: string; max_tokens?: number }
+interface Routes { default: Route; areas: Record<string, Route>; purposes: Record<string, Route> }
+interface Draft { enabled: boolean; purposes: string[]; data_classes: string[]; daily_request_cap: number; daily_token_cap: number; routes: Routes }
+
+function routeOf(v: unknown): Route {
+  const o = obj(v)
+  return { ...(typeof o.model === "string" ? { model: o.model } : {}), ...(typeof o.max_tokens === "number" ? { max_tokens: o.max_tokens } : {}) }
+}
+function routesOf(v: unknown): Routes {
+  const o = obj(v)
+  const map = (x: unknown) => Object.fromEntries(Object.entries(obj(x)).map(([k, r]) => [k, routeOf(r)]))
+  return { default: routeOf(o.default), areas: map(o.areas), purposes: map(o.purposes) }
+}
+// Drop empty entries so the stored object stays small.
+function cleanRoutes(r: Routes): Routes {
+  const keep = (m: Record<string, Route>) => Object.fromEntries(Object.entries(m).filter(([, x]) => x.model || x.max_tokens))
+  return { default: r.default, areas: keep(r.areas), purposes: keep(r.purposes) }
+}
+
+function RouteFields({ label, route, models, allowSame, onChange }: { label: string; route: Route; models: string[]; allowSame: boolean; onChange: (r: Route) => void }) {
+  return (
+    <>
+      <td>
+        <select className="ws-input ws-input--inline" aria-label={`${label} model`} value={route.model ?? ""}
+          onChange={(e) => onChange({ ...route, model: e.target.value || undefined })}>
+          <option value="">{allowSame ? "Same as default" : "From your model setting"}</option>
+          {models.map((m) => <option key={m} value={m}>{m}</option>)}
+        </select>
+      </td>
+      <td>
+        <input className="ws-input ws-input--inline" type="number" min={256} max={8192} step={256} aria-label={`${label} reply size`}
+          placeholder={allowSame ? "same as default" : "4096"} value={route.max_tokens ?? ""}
+          onChange={(e) => onChange({ ...route, max_tokens: e.target.value ? Number(e.target.value) : undefined })} />
+      </td>
+    </>
+  )
+}
 
 function AiUse() {
   const ai = useResource<Record<string, unknown>>("/ai")
@@ -77,6 +114,16 @@ function AiUse() {
     data_classes: arr(g.data_classes).map(String),
     daily_request_cap: typeof g.daily_request_cap === "number" ? g.daily_request_cap : 50,
     daily_token_cap: typeof g.daily_token_cap === "number" ? g.daily_token_cap : 200_000,
+    routes: routesOf(g.routes),
+  }
+  const models = arr(d.models).map(String)
+  const areas = Object.entries(obj(d.areas)).map(([k, v]) => ({ id: k, label: str(obj(v).label, k), purposes: arr(obj(v).purposes).map(String) }))
+  const resolved = obj(d.resolved)
+  const byArea = obj(d.usage_by_area)
+  const setRoutes = (routes: Routes) => edit({ routes })
+  const inEffect = (purpose: string) => {
+    const r = obj(resolved[purpose]); const from = obj(r.resolved_from)
+    return r.model ? `${str(r.model)} (${str(from.model)}) · ${String(r.max_tokens)} (${str(from.max_tokens)})` : ""
   }
   const edit = (patch: Partial<Draft>) => { setSaved(false); setDraft({ ...current, ...patch }) }
   const toggle = (list: string[], value: string, on: boolean) => (on ? [...new Set([...list, value])] : list.filter((x) => x !== value))
@@ -85,7 +132,7 @@ function AiUse() {
   async function save(enabled: boolean) {
     setBusy(true); setError(null)
     try {
-      await ws.put<Rec>("/ai", { ...current, enabled }, grant ? grant.revision : (undefined as unknown as number))
+      await ws.put<Rec>("/ai", { ...current, routes: cleanRoutes(current.routes), enabled }, grant ? grant.revision : (undefined as unknown as number))
       setDraft(null); setSaved(true)
       await Promise.all([ai.reload(), summary.reload()])
     } catch (err) {
@@ -139,6 +186,45 @@ function AiUse() {
         <Field label="Calls per day" hint="1 to 1,000">{(i, dsc) => <input id={i} aria-describedby={dsc} type="number" min={1} max={1000} className="ws-input" value={current.daily_request_cap} onChange={(e) => edit({ daily_request_cap: Number(e.target.value) })} />}</Field>
         <Field label="Tokens per day" hint="1,000 to 2,000,000; each call reserves its full size first">{(i, dsc) => <input id={i} aria-describedby={dsc} type="number" min={1000} max={2000000} step={1000} className="ws-input" value={current.daily_token_cap} onChange={(e) => edit({ daily_token_cap: Number(e.target.value) })} />}</Field>
       </div>
+      {models.length > 0 && (
+        <div className="ws-table-wrap">
+          <table className="ws-table">
+            <caption className="ws-label">Which model does what</caption>
+            <thead><tr><th scope="col">Usage</th><th scope="col">Model</th><th scope="col">Reply size</th><th scope="col">In effect</th><th scope="col">Used today</th></tr></thead>
+            <tbody>
+              <tr>
+                <th scope="row">Default</th>
+                <RouteFields label="Default" route={current.routes.default} models={models} allowSame={false}
+                  onChange={(r) => setRoutes({ ...current.routes, default: r })} />
+                <td></td><td></td>
+              </tr>
+              {areas.map((a) => (
+                <tr key={a.id}>
+                  <th scope="row">
+                    {a.label}
+                    <span className="ws-min"> {a.purposes.map((p) => PURPOSE_LABEL[p] ?? p).join(" · ")}</span>
+                    <details>
+                      <summary className="ws-min">Override one task</summary>
+                      {a.purposes.map((p) => (
+                        <table key={p} className="ws-table"><tbody><tr>
+                          <th scope="row" className="ws-min">{PURPOSE_LABEL[p] ?? p}</th>
+                          <RouteFields label={p} route={current.routes.purposes[p] ?? {}} models={models} allowSame
+                            onChange={(r) => setRoutes({ ...current.routes, purposes: { ...current.routes.purposes, [p]: r } })} />
+                        </tr></tbody></table>
+                      ))}
+                    </details>
+                  </th>
+                  <RouteFields label={a.label} route={current.routes.areas[a.id] ?? {}} models={models} allowSame
+                    onChange={(r) => setRoutes({ ...current.routes, areas: { ...current.routes.areas, [a.id]: r } })} />
+                  <td className="ws-min">{a.purposes[0] ? inEffect(a.purposes[0]) : ""}</td>
+                  <td>{String(obj(byArea[a.id]).requests ?? 0)} calls</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="ws-hint">Larger replies reserve more of the daily budget. An empty field uses the row above; nothing falls back to a model you did not choose.</p>
+        </div>
+      )}
       {error && <Notice tone="error" title="Not saved — your choices are still here">{error.message}</Notice>}
       {saved && <p className="ws-hint" role="status">Saved.</p>}
       <div className="ws-row">
