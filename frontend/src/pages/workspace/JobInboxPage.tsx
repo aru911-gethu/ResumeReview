@@ -60,7 +60,8 @@ export function JobInboxPage({ sub }: { sub?: string }) {
   const aiOn = str(obj(summary.data).ai) === "enabled"
   const opinion = (force: boolean) => run("ai", async () => {
     const out = await ws.post<Obj>("/discovery/inbox/model-rank", { intent_id: intentId, force })
-    setNote(str(out.state) === "degraded" ? `No AI opinion: ${str(out.reason).replace(/_/g, " ")}. The list is unchanged.`
+    setNote(str(out.state) === "not_requested" ? "No AI opinion: this search has no listings."
+      : str(out.state) === "degraded" ? `No AI opinion: ${str(out.reason).replace(/_/g, " ")}. The list is unchanged.`
       : out.replayed === true ? "Nothing changed since the last AI opinion; showing it again." : "AI opinion added to each row. The order is unchanged.")
   })
   const triage = (groupId: string, state: string) => run(groupId, async () => {

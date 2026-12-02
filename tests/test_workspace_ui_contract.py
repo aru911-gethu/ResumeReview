@@ -318,6 +318,13 @@ def test_inbox_pay_line_names_the_basis_of_the_pay_figure():
     assert 'Pay: {SALARY[str(pay.state)] ?? str(pay.state)}{pay.reason ? ` (${str(pay.reason)})` : ""}{str(pay.basis) ? ` (${str(pay.basis).replace(/_/g, " ")})` : ""}' in text
 
 
+def test_inbox_says_when_no_opinion_was_requested():
+    opinion = _inner(INBOX_TSX.read_text(encoding="utf-8"), "opinion")
+    assert 'setNote(str(out.state) === "not_requested" ? "No AI opinion: this search has no listings."' in opinion
+    added = opinion.index('"AI opinion added to each row. The order is unchanged."')
+    assert opinion.index('"not_requested"') < opinion.index('"degraded"') < added
+
+
 WORKSPACE_CSS = FRONTEND / "workspace.css"
 
 
