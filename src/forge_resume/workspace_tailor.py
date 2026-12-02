@@ -553,7 +553,8 @@ def extract_requirements(jd: str) -> list[dict]:
     from .ingest import extract_requirements as extract
 
     out = []
-    for req in extract(jd[:MAX_JD_CHARS]):
+    # The model reads the JD without its pay sentences and cannot close the block; quotes are checked on the JD.
+    for req in extract(unfenced(without_pay(jd[:MAX_JD_CHARS]), "job_description")):
         text = req.text.strip()
         if text:
             out.append({"text": text[:1000], "kind": req.kind, "quote": text if text in jd else None})
