@@ -552,6 +552,16 @@ def test_prepare_twice_creates_nothing_new(client, net):
     assert len(store.list_records(1, career.OPPORTUNITY)) == 1
 
 
+def test_two_simultaneous_prepares_make_one_role(client, net):
+    gid = _groups(client)[0]
+    body = wd.PrepareIn(group_ids=[gid], lens="technical-program-manager")
+    first = wd._prepare_one(1, 1, gid, body, {})
+    second = wd._prepare_one(1, 1, gid, body, {})        # both requests read the roles before either committed
+    assert first["outcome"] == "created" and second["outcome"] == "already_prepared"
+    assert second["opportunity_id"] == first["opportunity_id"]
+    assert len(store.list_records(1, career.OPPORTUNITY)) == 1
+
+
 def test_prepare_rejects_more_than_the_batch_cap(client):
     out = _prepare(client, [f"g{i}" for i in range(wd.MAX_PREPARE_BATCH + 1)])
     assert out.status_code == 422

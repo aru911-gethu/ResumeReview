@@ -888,6 +888,10 @@ def _prepare_one(owner: int, actor: int, group_id: str, body: PrepareIn, roles_b
     data = raw["data"]
     try:
         with store.transaction():
+            # Another prepare may have committed a role for this group after roles_by_raw was read.
+            for other in store.list_records(owner, career.OPPORTUNITY):
+                if (other["data"].get("discovery_origin") or {}).get("raw_listing_id") in members:
+                    return {**result, "outcome": "already_prepared", "opportunity_id": other["id"]}
             role = career._create_opportunity(owner, career.OpportunityIn(
                 title=data["fields"]["title"], company=data["fields"]["employer"], jd=data["raw"],
                 url=data["fields"]["apply_url"], lens=body.lens, discovery_raw_listing_id=raw["id"],
