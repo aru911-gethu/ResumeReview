@@ -461,3 +461,7 @@ a.ws-index-item:hover { background: var(--ws-sheet); }
   .rv-page { position: static; }
   .rv-frame { width: 100%; zoom: 1; height: 900px; }
 }
+.ws-inbox-row { padding: 10px 8px; border-bottom: 1px solid var(--ws-rule); }
+.rv-runs { border: 1px solid var(--ws-rule); border-radius: var(--ws-radius); padding: 10px 14px; margin: 0 0 12px; background: var(--ws-sheet); }
+.rv-why-line { padding: 4px 10px; border-left: 2px solid var(--ws-rule); font-size: 13px; color: var(--ws-ink-3); }
+.ws-employer-link { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; }

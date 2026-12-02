@@ -316,3 +316,12 @@ def test_prepared_result_is_cleared_when_the_search_or_tab_changes():
 def test_inbox_pay_line_names_the_basis_of_the_pay_figure():
     text = INBOX_TSX.read_text(encoding="utf-8")
     assert 'Pay: {SALARY[str(pay.state)] ?? str(pay.state)}{pay.reason ? ` (${str(pay.reason)})` : ""}{str(pay.basis) ? ` (${str(pay.basis).replace(/_/g, " ")})` : ""}' in text
+
+
+WORKSPACE_CSS = FRONTEND / "workspace.css"
+
+
+def test_classes_used_by_the_new_screens_have_a_css_rule():
+    css = WORKSPACE_CSS.read_text(encoding="utf-8")
+    for name in ("ws-inbox-row", "rv-runs", "rv-why-line", "ws-employer-link"):
+        assert re.search(rf"^\.{name} \{{[^}}]+\}}$", css, re.M), name
