@@ -278,7 +278,7 @@ def _model_prompt(requirements: list[dict], matches: dict[int, dict], lines: lis
     shown = []
     for section, _ in lines:
         text = " ".join((section["selected_text"] or "").split())
-        text = tailor.PAY_WITHHELD if tailor.owner_pay(text) else _fenced(text)
+        text = tailor.PAY_WITHHELD if tailor.has_pay(text) or tailor.owner_pay(text) else _fenced(text)
         shown.append(f"[{section['id']}] {text}")
         texts.append(text)
     user = ("<requirements>\n" + "\n".join(rows) + "\n</requirements>\n\n<resume_lines>\n"

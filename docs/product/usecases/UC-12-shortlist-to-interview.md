@@ -81,7 +81,7 @@ Existing tests that could be affected: `test_workspace_ui_contract.py::test_stag
   `llm.ask(INTERVIEW_GUARD, user, PackDraft, purpose="interview")`. The prompt holds the requirement lines
   `[R<i>] (<kind>; match: <class>; facts: <sent IDs>)` in `<requirements>`, the released lines that cite facts
   `[<section ID>] <text>` in `<resume_lines>` (gap 14) and the fact block of `tailor._prompt_facts`. Pay wording is
-  withheld (`has_pay` for requirements, `owner_pay` for lines), tags are fenced (`unfenced`); no preferences, no
+  withheld (`has_pay` for requirements, `has_pay` or `owner_pay` for lines), tags are fenced (`unfenced`); no preferences, no
   compensation, no JD body, title or employer.
 - The reply is cleaned by code: fact IDs only from those sent; a `resume_line` question must name a sent section
   ID; a talking point with no sent fact ID, or with a number its facts do not hold, is dropped; groups other than
