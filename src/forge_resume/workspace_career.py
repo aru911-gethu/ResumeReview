@@ -639,6 +639,10 @@ def _restorable(owner: int, current: dict, past: dict) -> tuple[dict | None, str
         if error.status == 404:
             return None, "historical revision cites evidence that is not available to you"
         return None, f"historical revision is not restorable: {error.detail}"
+    for section, old in zip(sections, past["sections"]):
+        # The past link was not the owner's; restoring its text does not confirm it.
+        if section["fact_ids"] and old.get("fact_link") == "auto" and section["fact_ids"] == old.get("fact_ids"):
+            section["fact_link"] = "auto"
     if title == current["title"] and sections == current["sections"]:
         return None, "matches the current draft"
     return {"title": title, "sections": sections}, None

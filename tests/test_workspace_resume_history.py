@@ -211,3 +211,23 @@ def test_restore_ignores_fact_link_key(client):
     response = restore(client, kept, edited["revision"])
     assert response.status_code == 200, response.text
     assert response.json()["data"]["sections"][0]["selected_text"] == line
+
+
+def test_restore_keeps_an_automatic_fact_link_automatic(client):
+    fact = evidence(client, text="Led the payments API rollout across four regional teams")
+    draft = resume(client, opportunity(client))
+    line = "Led the payments API rollout across regional teams"
+    linked = patch(client, draft, line, "accept").json()
+    assert linked["data"]["sections"][0]["fact_link"] == "auto"
+    edited = patch(client, linked, "Wrote the quarterly newsletter", "edit").json()
+    assert "fact_link" not in edited["data"]["sections"][0] and edited["data"]["review_notes"] == []
+
+    response = restore(client, edited, linked["revision"])
+    assert response.status_code == 200, response.text
+    section = response.json()["data"]["sections"][0]
+    assert section["selected_text"] == line and section["fact_ids"] == [fact["id"]]
+    assert section["fact_link"] == "auto"
+    assert stored(draft["id"])["data"]["sections"][0]["fact_link"] == "auto"
+    notes = response.json()["data"]["review_notes"]
+    assert [(note["code"], note["section_id"], note["fact_ids"]) for note in notes] == [
+        ("auto_linked_fact", "exp-1", [fact["id"]])]
