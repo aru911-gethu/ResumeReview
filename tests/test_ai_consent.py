@@ -215,7 +215,7 @@ def test_call_sites_pass_their_purpose(monkeypatch, module, func, args, purpose)
 def test_catalogue():
     assert set(workspace_ai.PURPOSES) == {"requirements", "fit", "tailor", "refine", "suggest", "profile_import",
                                           "work_import", "research", "interview", "interview_feedback", "rank", "diagnose",
-                                          "question_gen", "teach", "tutor", "grade"}
+                                          "question_gen", "teach", "tutor", "grade", "query"}
     assert set(workspace_ai.PURPOSES["profile_import"]) == {"career_private"}
     assert "career_private" in workspace_ai.DATA_CLASSES
 

@@ -44,6 +44,7 @@ const PURPOSE_LABEL: Record<string, string> = {
   teach: "Teach a concept from your course lines at a chosen level (steps not from your material are marked added guidance)",
   tutor: "Answer your question about a concept from your course lines (saved as a private note)",
   grade: "Propose a grade for your practice answer (a point is met only with a quote from your answer; you accept or change it)",
+  query: "Answer your question about your skills, gaps and plan from record IDs and short labels (never fact text or pay; cites only what it was sent)",
 }
 const CLASS_LABEL: Record<string, string> = {
   jd_public: "Job descriptions (public)",

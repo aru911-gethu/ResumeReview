@@ -347,7 +347,25 @@ Existing tests that could be affected:
   day" and "Pause"); on a session page a concept with a revisit date shows it, or "Revisits paused", with
   "Pause revisits" or "Resume revisits".
 ### S4.10 Progress view and "Ask"
-To be filled in when S4.10 lands.
+- No model. GET `/learning/progress` (`progress`) gives one row per live, unmerged skill: `demand` (its
+  `demand(scope="saved")` row, or null), `work_facts` `{confirmed, unconfirmed}` (usable facts that name it,
+  counted by `evidence_use`; merged IDs and the migration's `sources` count), `learning_stage` (highest over its
+  concepts), `last_practised_at` (newest attempt), `next_due_at` (earliest revisit: `due_at`, or a later
+  `snoozed_until`; none while paused or on a revoked source) and `plan_status` (plan item, else `proposed`, else
+  null). Skills saved roles ask for come first, in demand order. Work facts and stage are never combined into one
+  number and neither changes the other. It writes nothing.
+- POST `/ask` `{question}` (`ask`, purpose `query` in area `ask`, needs `jd_public`, `career_private` and
+  `course_private`; AI off is 403 and nothing is stored). A blank question, pay wording or a secret is 422. The
+  context holds IDs and short labels only (`model_label`): the progress rows without the facts excluded from
+  models, the roles behind them and `gap_actions(..., ask_questions=False)`; never a fact's text or ID or pay. The
+  question is fenced (`unfenced`) inside `<question>`. With nothing to cite it answers `NO_RECORDS_ANSWER` without
+  a call.
+- The reply `{answer, cited_ids}` is cleaned by code: a cited ID that was not sent is dropped (at most
+  `MAX_CITATIONS` = 10, each `{kind, id, label, href}` with an in-app link); a sentence naming pay, a hiring
+  chance or percentage, an instruction or an unsent ID is removed, and an answer with nothing left is
+  `WITHHELD_ANSWER`. Ask writes nothing but the `model_call`.
+- Screen: Learning Studio's "Progress" choice shows the table (a stage bar with its label, never a percentage)
+  and the Ask panel; the answer is text marked "AI drafted" and its citations link to the skill or role.
 ### S4.11 The bridge rule stays
 To be filled in when S4.11 lands.
 
@@ -425,3 +443,7 @@ To be filled in when S4.11 lands.
     no record" is checked over every kind the walk touches.
 17. Open (owner): O8 (image text by a model), O12 (count accepted AI grades), whether an owner may plan a skill
     whose only gap is real experience, and the S4.1 resolve-by-name rule in gap 4.
+18. S4.10: progress lists every live skill (a skill nobody asks for still shows its facts and stage), and a
+    proposal counts as plan status `proposed`. Ask's work-fact counts leave out excluded facts; only skill and
+    role IDs can be cited, since fact IDs are never sent. With S4.10 both oracle walks pass, so their strict
+    `xfail` reports XPASS until S4.11 removes it.

@@ -7,6 +7,7 @@ import { sliceLines } from "@/lib/source"
 import { NOTE_TYPES, noteTypeLabel, noteBody, type NoteType, type NoteCitation } from "@/lib/learning-notes"
 import { egressFrom } from "@/lib/capabilities"
 import { SkillPicker, skillName } from "@/components/workspace/SkillPicker"
+import { AskPanel, ProgressView } from "@/components/workspace/LearningProgress"
 import { SourceView, type SpanRef } from "@/components/workspace/SourceView"
 import { Btn, Drawer, Empty, ErrorNotice, Field, Loading, Notice, PageHeader, RecordMeta, Segmented, StatusTag } from "@/components/workspace/ui"
 
@@ -898,11 +899,11 @@ function DueView() {
 }
 
 function LandingTabs() {
-  const [tab, setTab] = useState<"overview" | "plan">("overview")
+  const [tab, setTab] = useState<"overview" | "plan" | "progress">("overview")
   return (
     <>
-      <Segmented label="View" value={tab} onChange={setTab} options={[{ value: "overview", label: "Concepts and demand" }, { value: "plan", label: "Plan" }]} />
-      {tab === "plan" ? <PlanView /> : <><DueView /><ConceptIndex /><DemandView /></>}
+      <Segmented label="View" value={tab} onChange={setTab} options={[{ value: "overview", label: "Concepts and demand" }, { value: "plan", label: "Plan" }, { value: "progress", label: "Progress" }]} />
+      {tab === "plan" ? <PlanView /> : tab === "progress" ? <><ProgressView /><AskPanel /></> : <><DueView /><ConceptIndex /><DemandView /></>}
     </>
   )
 }

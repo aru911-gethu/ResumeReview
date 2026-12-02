@@ -36,6 +36,7 @@ PURPOSES: dict[str, frozenset[str]] = {
     "teach": frozenset({"course_private"}),                         # UC-13 S4.7: a lesson on one concept
     "tutor": frozenset({"course_private"}),                         # UC-13 S4.7: an answer to the owner's question
     "grade": frozenset({"course_private", "answers"}),              # UC-13 S4.8: a proposed grade, never a review
+    "query": frozenset({"jd_public", "career_private", "course_private"}),   # UC-13 S4.10: Ask, IDs and labels only
 }
 # UC-10 R1: every purpose belongs to exactly one area. A step that adds a purpose adds it to its area too.
 AREAS: dict[str, tuple[str, ...]] = {
@@ -45,7 +46,7 @@ AREAS: dict[str, tuple[str, ...]] = {
     "import":     ("profile_import", "work_import"),
     "teaching":   ("diagnose", "teach", "tutor"),
     "practice":   ("question_gen", "grade"),
-    "ask":        (),                                 # S4.10 adds "query"
+    "ask":        ("query",),
 }
 AREA_LABELS = {"resume": "Résumé", "job_search": "Job search", "interview": "Interview",
                "import": "Import", "teaching": "Teaching", "practice": "Practice and grading", "ask": "Ask"}
