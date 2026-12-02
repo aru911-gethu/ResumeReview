@@ -244,3 +244,57 @@ def test_pilot_metrics_are_owner_scoped_and_read_only(monkeypatch):
     assert [(r["id"], r["revision"]) for r in store.list_records(1, "resume")] == before
     other = client.get(f"{W}/metrics/pilot", headers={"X-Test-User": "2"}).json()
     assert other["released_drafts"] == [] and other["totals"]["median_minutes_to_first_release"] is None
+
+
+# --- UC-11 S2.6: new inbox roles on Today ----------------------------------------------------------
+
+
+def test_today_counts_new_inbox_roles_after_the_uc09_kinds(monkeypatch):
+    import json
+    import socket
+    from datetime import timedelta
+
+    from forge_resume import discovery_adapters as da, workspace_discovery as wd
+    from test_discovery_connectors import GREENHOUSE
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("network access attempted")
+
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    monkeypatch.setattr(da, "safe_get", lambda url, **kwargs: json.dumps(GREENHOUSE).encode("utf-8"))
+    client = _job_client(monkeypatch)
+    _fact(client, "A staged fact", decision=None)
+    client.post(f"{W}/opportunities", headers=H(), json={"title": "Unconfirmed", "company": "N", "jd": "Lead programs.",
+                                                         "lens": "technical-program-manager"})
+
+    def paste(run_key, title):
+        source = wd.create_source(1, wd.SourceIn(name=title, capability="manual_import", enabled=True))
+        wd.record_run(1, source["id"], wd.RunIn(run_key=run_key, outcome="succeeded", listings=[
+            wd.ListingIn(raw="Own roadmaps.", employer="Fixture Co", title=title)]))
+
+    def inbox_new():
+        return [i for i in _queue(client) if i["kind"] == "inbox_new"]
+
+    paste("paste-run-0001", "Program Manager, Data")
+    assert inbox_new() == []
+    wd.check_sources(1)
+    later = wd.now() + timedelta(minutes=1)
+    monkeypatch.setattr(wd, "now", lambda: later)
+    paste("paste-run-0002", "Program Lead")
+    assert inbox_new() == []
+    wd.create_source(1, wd.SourceIn(name="GH", capability="greenhouse", board_id="fixtureco", enabled=True,
+                                    acknowledge_terms=True))
+    assert wd.check_sources(1)["data"]["new"] == 2
+    kinds = [i["kind"] for i in _queue(client)]
+    [item] = inbox_new()
+    assert item["count"] == 3 and item["href"] == "#/opportunities/inbox"
+    assert {"facts_to_review", "role_needs_confirmation"} <= set(kinds)
+    assert kinds.index("inbox_new") > max(n for n, kind in enumerate(kinds) if kind in QUEUE_ORDER)
+    by_title = {store.get(1, wd.RAW, g["data"]["members"][0]["raw_listing_id"])["data"]["fields"]["title"]: g
+                for g in store.list_records(1, wd.GROUP)}
+    tpm, pm = by_title["Technical Program Manager"], by_title["Product Manager"]
+    wd.set_triage(1, 1, tpm["id"], tpm["revision"], "dismissed")
+    wd.close_group(1, pm["id"], pm["revision"], wd.CloseIn())
+    [item] = inbox_new()
+    assert item["count"] == 1

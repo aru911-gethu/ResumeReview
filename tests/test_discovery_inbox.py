@@ -207,6 +207,17 @@ def test_inbox_keeps_rank_order_and_adds_salary_fit(client, net):
     assert inbox["excluded_count"] == len(ranked["excluded"]) and "coverage" in inbox and inbox["ranking_version"]
 
 
+def test_inbox_is_new_only_for_listings_first_seen_after_the_earlier_check(client, net, monkeypatch):
+    _paste(client, {"title": "Program Manager, Data", "raw": "Own roadmaps."})
+    _check(client)
+    later = wd.now() + timedelta(minutes=1)
+    monkeypatch.setattr(wd, "now", lambda: later)
+    _gh(client)
+    assert _check(client)["data"]["new"] == 2
+    is_new = {i["title"]: i["is_new"] for i in _inbox(client, _intent(client)["id"])["items"]}
+    assert is_new == {"Program Manager, Data": False, "Technical Program Manager": True, "Product Manager": True}
+
+
 def test_salary_fit_uses_the_listing_pay_without_conversion():
     listing = {"min": 3000000, "max": 3600000, "currency": "INR", "pay_period": "year"}
     target = {"salary": {"min": 3300000, "currency": "INR", "pay_period": "year"}}
