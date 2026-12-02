@@ -291,6 +291,52 @@ def test_no_prompt_ever_contains_compensation_or_preferences(client, monkeypatch
         assert "4747474" not in text and "5858585" not in text
 
 
+def test_requirement_lines_with_pay_wording_are_withheld_from_every_prompt(client, monkeypatch):
+    fact = _fact(client, "Led incident reviews across four engineering teams for the platform")
+    opp = _role(client, [{"text": "Run incident reviews", "kind": "must"},
+                         {"text": "Compensation band ₹47,47,474 a year", "kind": "other"},
+                         {"text": "Pays 5858585 INR", "kind": "nice"}])
+    seen = []
+
+    def fake(system, user, schema, *, purpose=None):
+        seen.append(system + "\n" + user)
+        if purpose == "fit":
+            return schema(items=[{"requirement_index": i, "classification": "direct", "fact_ids": [fact["id"]],
+                                  "reason": "the fact covers it", "gap_type": "none"} for i in range(3)])
+        return schema(proposals=[])
+
+    monkeypatch.setattr(llm, "call_json", fake)
+    out = client.post(f"{W}/opportunities/{opp['id']}/fit/propose", headers=H(), json={"producer": "model"})
+    assert out.status_code == 200, out.text
+    items = out.json()["opportunity"]["data"]["match_proposals"]["items"]
+    assert items[0]["classification"] == "direct" and items[0]["candidate_fact_ids"] == [fact["id"]]
+    for index in (1, 2):
+        assert items[index] == {"requirement_index": index, "classification": "unknown", "candidate_fact_ids": [],
+                                "reason": "not sent to AI: the line has pay wording; assess it yourself",
+                                "gap_type": "unknown"}
+    master = store.create(1, "master_resume", {"name": "PM", "sections": MASTER})
+    draft = client.post(f"{W}/resumes/from-master", headers=H(),
+                        json={"opportunity_id": opp["id"], "master_id": master["id"]}).json()
+    url = f"{W}/resumes/{draft['id']}/tailor"
+    assert client.post(url, headers=H()).json()["fit_basis"] == "none"
+    current = client.get(f"{W}/opportunities/{opp['id']}", headers=H()).json()
+    saved = client.post(f"{W}/opportunities/{opp['id']}/matches", headers=H(current["revision"]), json={"matches": [
+        _match(0, "direct", [fact["id"]]), _match(1, "unknown", gap="unknown"), _match(2, "unknown", gap="unknown")]})
+    assert saved.status_code == 200, saved.text
+    assert client.post(url, headers=H()).json()["fit_basis"] == "matches"
+    assert len(seen) == 3
+    for text in seen:
+        assert "4747474" not in text and "5858585" not in text and "47,47,474" not in text
+    fit_prompt, generic, matrix = seen
+    assert "[R0] (must) Run incident reviews\n" in fit_prompt
+    assert "[R1] (other) (line withheld: pay wording)\n[R2] (nice) (line withheld: pay wording)\n" in fit_prompt
+    assert ("Confirmed requirements:\n- Run incident reviews\n- (line withheld: pay wording)\n"
+            "- (line withheld: pay wording)\n") in generic
+    assert f"[R0] (must) Run incident reviews | fit: direct | gap: none | facts: {fact['id']}" in matrix
+    assert "[R1] (other) (line withheld: pay wording) | fit: unknown" in matrix
+    assert "[R2] (nice) (line withheld: pay wording) | fit: unknown" in matrix
+
+
 # --- UC-09 S1.7: one screen per job --------------------------------------------------------------
 
 

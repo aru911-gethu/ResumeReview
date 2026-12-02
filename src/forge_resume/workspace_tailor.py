@@ -54,6 +54,7 @@ PAY_TEXT = re.compile(
     r"|\b\d[\d,.]*\s?k\s?(?:/\s?|per\s+|a\s+)(?:yr|year|annum|month|mo|hour|hr)\b",   # 90k/yr
     re.I)
 _PAY_SENTENCE = re.compile(r"(?<=[.!?])\s+")
+PAY_WITHHELD = "(line withheld: pay wording)"
 _LABEL_PART = re.compile(r"[|()\[\]·•;]|\s[-–—]\s|,\s")
 _LINKEDIN_JOB = re.compile(r"linkedin\.com/(?:comm/)?jobs/(?:view/(?:[^/?#]*-)?(\d{6,})|.*[?&]currentJobId=(\d{6,}))")
 
@@ -348,7 +349,8 @@ def _fit_matrix(opp: dict, resume: dict) -> tuple[str, dict[int, dict], str]:
     lines = []
     for r in opp["requirements"]:
         m = by_index.get(r["index"], {})
-        lines.append(f"[R{r['index']}] ({r.get('kind', 'other')}) {r['text']} | fit: "
+        text = PAY_WITHHELD if has_pay(r["text"]) else r["text"]
+        lines.append(f"[R{r['index']}] ({r.get('kind', 'other')}) {text} | fit: "
                      f"{m.get('classification', 'unknown')} | gap: {m.get('gap_type', 'unknown')} | "
                      f"facts: {', '.join(m.get('fact_ids', [])) or 'none'}")
     return "\n".join(lines), by_index, "matches"
@@ -386,7 +388,8 @@ def tailor(owner: int, resume_id: str, force: bool = False) -> dict:
     if fit_basis == "matches":
         fit_part = f"<fit_matrix>\n{matrix}\n</fit_matrix>\n{FIT_INSTRUCTIONS}"
     else:
-        requirements = "\n".join(f"- {r['text']}" for r in (opp.get("requirements") or opp.get("proposed_requirements") or []))
+        requirements = "\n".join(f"- {PAY_WITHHELD if has_pay(r['text']) else r['text']}"
+                                 for r in (opp.get("requirements") or opp.get("proposed_requirements") or []))
         fit_part = f"Confirmed requirements:\n{requirements or '(none confirmed yet)'}"
     user = (f"Role: {opp.get('company')} — {opp.get('title')}\n<job_description>\n{jd}\n</job_description>\n"
             f"{fit_part}\n\nFACTS:\n{block}\n\n"

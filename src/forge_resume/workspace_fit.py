@@ -23,6 +23,7 @@ from . import workspace_tailor as tailor
 FIT_RUBRIC = "fit-coverage-1"
 PREFERENCES = "career_preferences"                 # one record per owner
 OFFLINE_REASON = "keyword overlap only, not assessed"
+PAY_WITHHELD_REASON = "not sent to AI: the line has pay wording; assess it yourself"
 BASIS_TEXT = ("your own classification of your own facts; not machine-verified; "
               "not a hiring probability and not an ATS score")
 CLASSES = ("direct", "partial", "adjacent", "none", "unknown")
@@ -120,12 +121,15 @@ def _clean_items(items: list[FitItem], requirements: list[dict], facts: list[dic
 def _model_items(requirements: list[dict], facts: list[dict], block: str) -> list[dict]:
     from . import llm
 
-    lines = "\n".join(f"[R{r['index']}] ({r.get('kind', 'other')}) {r['text']}" for r in requirements)
+    withheld = {r["index"] for r in requirements if tailor.has_pay(r["text"])}
+    lines = "\n".join(f"[R{r['index']}] ({r.get('kind', 'other')}) "
+                      f"{tailor.PAY_WITHHELD if r['index'] in withheld else r['text']}" for r in requirements)
     user = (f"<requirements>\n{lines}\n</requirements>\n\nFACTS:\n{block or '(none)'}\n\n"
             "For every requirement give requirement_index (the number after R), classification (direct, partial, "
             "adjacent, none or unknown), the fact_ids that support it, a one-sentence reason and gap_type.")
     result = llm.ask(FIT_GUARD, user, FitItemList, purpose="fit")
-    return _clean_items(result.items, requirements, facts)
+    return [_item(i["requirement_index"], "unknown", [], PAY_WITHHELD_REASON, "unknown")
+            if i["requirement_index"] in withheld else i for i in _clean_items(result.items, requirements, facts)]
 
 
 def propose_matches(owner: int, opportunity_id: str, producer: str, force: bool = False) -> dict:
