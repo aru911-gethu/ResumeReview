@@ -29,6 +29,8 @@ SYSTEM_PROMPT = (
 
 
 def interview_prep(job: jobs.Job, profile: Profile) -> InterviewPrep:
-    lines = "\n".join(f"{r.n}. [{r.kind}] {r.text}" for r in job.requirements)
+    from forge_resume.workspace_tailor import requirement_for_prompt
+
+    lines = "\n".join(f"{r.n}. [{r.kind}] {requirement_for_prompt(r.text)}" for r in job.requirements)
     user = f"<profile>\n{profile.model_dump_json()}\n</profile>\n<requirements>\n{lines}\n</requirements>"
     return llm.ask(SYSTEM_PROMPT, user, InterviewPrep, purpose="interview")

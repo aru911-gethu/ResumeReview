@@ -64,7 +64,9 @@ def posting_guard(text: str) -> tuple[str, list[str]]:
 
 
 def extract_requirements(jd_text: str) -> list[Requirement]:
-    cleaned, _flags = posting_guard(jd_text)
-    user = f"<job_description>\n{cleaned}\n</job_description>"
+    from forge_resume.workspace_tailor import unfenced, without_pay
+
+    cleaned, _flags = posting_guard(without_pay(jd_text))
+    user = f"<job_description>\n{unfenced(cleaned, 'job_description')}\n</job_description>"
     result = llm.ask(SYSTEM_PROMPT, user, RequirementList, purpose="requirements")
     return result.requirements

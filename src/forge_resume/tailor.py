@@ -84,9 +84,11 @@ def _entry_unit(
 
 
 def tailor(profile: Profile, requirements: list[Requirement], user_id: int | str = "default") -> list[Unit]:
+    from forge_resume.workspace_tailor import requirement_for_prompt
+
     g = workgraph.load(user_id)
     evidence = workgraph.evidence(g)
-    lines = "\n".join(f"{r.n}. [{r.kind}] {r.text}" for r in requirements)
+    lines = "\n".join(f"{r.n}. [{r.kind}] {requirement_for_prompt(r.text)}" for r in requirements)
     user = f"<profile>\n{profile.model_dump_json()}\n</profile>\n<requirements>\n{lines}\n</requirements>"
     if evidence:
         user += (

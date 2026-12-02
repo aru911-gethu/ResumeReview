@@ -200,6 +200,12 @@ def unfenced(text: str | None, tag: str) -> str:
     return text
 
 
+def requirement_for_prompt(text: str) -> str:
+    """A stored requirement line for the older prompt builders: withheld in its place when it has pay wording,
+    because their replies are matched to requirements by position."""
+    return PAY_WITHHELD if has_pay(text) else text
+
+
 # --- fact helpers (also used by the release gate) ----------------------------------------------
 
 

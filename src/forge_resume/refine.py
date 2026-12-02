@@ -60,8 +60,10 @@ def _user_message(
     request: str,
     history: list[dict] | None,
 ) -> str:
+    from forge_resume.workspace_tailor import requirement_for_prompt
+
     unit_blocks = "\n\n".join(f"[{u.id}] {u.label}\n{u.text}" for u in units)
-    lines = "\n".join(f"{r.n}. [{r.kind}] {r.text}" for r in requirements)
+    lines = "\n".join(f"{r.n}. [{r.kind}] {requirement_for_prompt(r.text)}" for r in requirements)
     turns = "\n".join(f"{turn['role']}: {turn['content']}" for turn in history or [])
     return (
         f"<units>\n{unit_blocks}\n</units>\n"

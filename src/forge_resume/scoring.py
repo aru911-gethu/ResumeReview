@@ -56,7 +56,9 @@ SYSTEM_PROMPT = (
 
 
 def score_fit(profile: Profile, requirements: list[Requirement]) -> Answers:
-    lines = "\n".join(f"{r.n}. [{r.kind}] {r.text}" for r in requirements)
+    from forge_resume.workspace_tailor import requirement_for_prompt
+
+    lines = "\n".join(f"{r.n}. [{r.kind}] {requirement_for_prompt(r.text)}" for r in requirements)
     user = f"<profile>\n{profile.model_dump_json()}\n</profile>\n<requirements>\n{lines}\n</requirements>"
     return llm.ask(SYSTEM_PROMPT, user, Answers, purpose="fit")
 
