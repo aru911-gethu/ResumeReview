@@ -669,6 +669,7 @@ def test_without_pay_drops_the_sentence_and_keeps_the_lines():
     ("We are Acme Inc. We build robots. Salary 40 LPA. Apply now.", ["40 LPA"],
      ["We are Acme Inc.", "We build robots.", "Apply now."]),
     ("Lead 3 teams. Own the roadmap for v2.0 and e.g. the API.", [], []),
+    ("Lead launches.\nSalary 40 LPA", ["40 LPA"], ["Lead launches."]),
 ])
 def test_without_pay_removes_the_figure_with_its_sentence(text, gone, stays):
     out = tailor.without_pay(text)

@@ -98,7 +98,7 @@ def without_pay(text: str | None) -> str:
     figure right after it ("Salary range" then "150,000 - 180,000"). Pay wording that spans pieces removes every
     piece it touches. Lines are kept, so a job description keeps its shape."""
     rows = []                                       # per line: (piece, the separator after it)
-    for line in (text or "").splitlines():
+    for line in (text or "").split("\n"):
         parts = _PAY_PIECE.split(line) + [""]
         rows.append([(parts[i], parts[i + 1]) for i in range(0, len(parts), 2)])
     spanned: set[tuple[int, int]] = set()
