@@ -438,14 +438,23 @@ def build_router(current_user) -> APIRouter:
     @router.delete("/ai/connections/{connection_id}", status_code=204)
     def delete_connection(connection_id: str, if_match: str | None = if_match_header,
                           user=Depends(current_user)) -> Response:
-        _named(user.id, connection_id)
+        record = _named(user.id, connection_id)
         used = routes_naming(user.id, connection_id)
         if used:
             raise HTTPException(409, f"still used by: {', '.join(used)}")
-        _domain(lambda: store.mutate(user.id, CONNECTION, connection_id, if_match,
-                                     lambda d: {**d, "deleted_at": store.now(), "enabled": False, "has_key": False,
-                                                "actor": user.id}))
+        _domain(lambda: store.require_version(if_match))
+        if store.require_version(if_match) != record["revision"]:
+            raise HTTPException(412, f"revision conflict; current revision is {record['revision']}")
+        previous = usersettings.get_connection_key(user.id, connection_id)
         usersettings.clear_connection_key(user.id, connection_id)
+        try:
+            _domain(lambda: store.mutate(user.id, CONNECTION, connection_id, if_match,
+                                         lambda d: {**d, "deleted_at": store.now(), "enabled": False, "has_key": False,
+                                                    "actor": user.id}))
+        except Exception:                                    # the record did not change, so neither may the secret
+            if previous is not None:
+                usersettings.set_connection_key(user.id, connection_id, previous)
+            raise
         return Response(status_code=204)
 
     @router.post("/ai/connections/{connection_id}/test")

@@ -341,6 +341,40 @@ def test_key_put_whose_record_update_fails_restores_the_previous_key(client, mon
         assert workspace_ai.connection(1, conn["id"])["data"]["has_key"] is (before is not None)
 
 
+def test_delete_key_failure_leaves_the_record_truthful(client, monkeypatch):
+    from fastapi.testclient import TestClient
+    conn = _conn(client)
+
+    def broken_clear(owner, connection_id):
+        raise OSError("disk I/O error")
+
+    monkeypatch.setattr(usersettings, "clear_connection_key", broken_clear)
+    out = TestClient(app, raise_server_exceptions=False).delete(
+        f"{C}/{conn['id']}", headers={"If-Match": f'"{conn["revision"]}"'})
+    assert out.status_code == 500 and KEY not in out.text
+    record = workspace_ai.connection(1, conn["id"])
+    assert record is not None and record["revision"] == conn["revision"] and record["data"]["has_key"] is True
+    assert usersettings.get_connection_key(1, conn["id"]) == KEY
+
+
+def test_delete_whose_record_update_fails_keeps_the_key(client, monkeypatch):
+    conn = _conn(client)
+    real_mutate = store.mutate
+    seen = []
+
+    def conflict_once(owner, kind, record_id, expected, transform):
+        if kind == workspace_ai.CONNECTION and not seen:
+            seen.append(usersettings.get_connection_key(owner, record_id))
+            raise store.DomainError(412, "revision conflict; current revision is 9")
+        return real_mutate(owner, kind, record_id, expected, transform)
+
+    monkeypatch.setattr(store, "mutate", conflict_once)
+    out = client.delete(f"{C}/{conn['id']}", headers={"If-Match": f'"{conn["revision"]}"'})
+    assert out.status_code == 412 and seen == [None]
+    assert usersettings.get_connection_key(1, conn["id"]) == KEY
+    assert workspace_ai.connection(1, conn["id"])["data"]["has_key"] is True
+
+
 def test_key_custody_counts_connection_keys(client):
     before = usersettings.key_status()["encrypted_api_keys"]
     _conn(client)
