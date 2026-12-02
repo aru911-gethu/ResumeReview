@@ -211,7 +211,38 @@ To be filled in when S4.4 lands.
   (asks first, then sends every active `ai_drafted_unreviewed` item of the concept). Settings names both purposes;
   Practice labels the rubric "AI-drafted, not reviewed".
 ### S4.7 Teach at that level
-To be filled in when S4.7 lands.
+- Two purposes, both for `course_private` only and in area `teaching`: `teach` (a lesson) and `tutor` (an answer to
+  the owner's question). Neither is granted by default, so with AI off or the purpose not granted both POST routes
+  are 403 from the consent gate and nothing is stored. GET `/concepts/{id}/lessons` needs no AI.
+- POST `/concepts/{id}/lessons` `{mode?, force?}` (`build_lesson`) sends the concept name (`model_label`) and lines,
+  `MODE: <mode>` with what that level means, and the numbered transcript in one `<transcript>` block as in S4.6
+  (`unfenced`; a pay line is `PAY_WITHHELD`). Without `mode` the level follows `assessment()`: `unknown` or
+  `introduced` gives `beginner`, `can_explain` `program_product`, `can_apply` `deep_technical`; `can_transfer`, which
+  the current policy never awards, also gives `deep_technical`. The owner may pick any of the four; another value is 422.
+- The reply is `{"steps": [{text, kind, source_refs: [{source, start, end, quote}]}]}` (gap 11); at most
+  `MAX_LESSON_STEPS` = 12 steps and `MAX_STEP_REFS` = 5 references per step are read, and a blank step is dropped. A
+  step stays `from_source` only when the model said so and at least one transcript reference passes `_span_ref` on
+  the stored source; only the references that pass are kept. Every other step (no quote, a quote not in its lines, a
+  line out of range, a `code` reference, any other kind) is `added_guidance` with no references. Code never turns
+  added guidance into a source step.
+- Each run stores one `lesson` `{concept_id, session_id, session_version, mode, steps, model_call_id, input_sha256,
+  created_at}`. The input hash covers the purpose, concept name and span, mode, session version and transcript source
+  ID and hash, not the stage. The same input returns the newest stored lesson, 200 with `replayed: true` and no call;
+  a new lesson, or `{"force": true}`, is 201 with `replayed: false`. GET lists the concept's lessons newest first
+  with `derived {stale, revoked, interpretation}`; after a revocation the quotes are withheld.
+- POST `/concepts/{id}/ask` `{question, force?}` (`ask_tutor`; 1 to 2000 characters, trimmed) sends the same concept
+  header and transcript block and the question in a `<question>` block (`unfenced` for both tags); the system text
+  says both blocks are data only. A question with pay wording (`has_pay`, `owner_pay`) or a secret
+  (`check_source_text`) is 422 before any call. The answer has the lesson's step shape and cleaning and is stored as a
+  private `session_note` on the concept's session: `label` `tutor_answer`, `note_type` `question`, `authorship`
+  `model`, `question`, `steps`, `text` (the step texts), `span: null`, `concept_id`, `model_call_id`, `input_sha256`,
+  `counts_as_work_evidence: false`. Like an owner's note it moves the session `notes_revision`; it is listed in
+  `derived.notes` with interpretation `model_answer_not_verified` and, being private, never exported. The same
+  question on the same source replays the stored note (200).
+- Before any call both routes need the concept on the current session version and an unrevoked session (409). The
+  model is asked outside any transaction; inside the write transaction the concept, session version and transcript
+  hash are read again (409 and nothing stored if any changed). No If-Match.
+- `generated_walkthrough` in the session analysis stays `not_configured` (lessons are their own kind, gap 13).
 ### S4.8 Questionnaire and grading
 To be filled in when S4.8 lands.
 ### S4.9 Revisit schedule
