@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     # Apify runs Naukri/LinkedIn job-search actors. Set FORGE_FIRECRAWL_KEY / FORGE_APIFY_TOKEN in .env.
     firecrawl_key: str = ""
     apify_token: str = ""
+    # UC-11 S2.1 (owner decision O5): a source is fetched again by "check" only after this many hours.
+    discovery_min_check_interval_hours: float = 6.0
     # Production must never silently fall back to the legacy browser UI.
     require_workspace_ui: bool = False
     # UC-09 S1.1, proposed decision D-13 (owner decision O1): block release while a cited fact is unconfirmed.

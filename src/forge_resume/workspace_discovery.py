@@ -16,7 +16,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
@@ -497,6 +497,67 @@ def fetch_source(owner: int, source_id: str) -> dict:
     return _record_run(owner, source_id, body, method="network_fetch", network_requests=1)
 
 
+CHECK = "discovery_check"
+MAX_SOURCES_PER_CHECK = 25
+FORCE_FLOOR_MINUTES = 5
+
+
+def check_sources(owner: int, force: bool = False, trigger: str = "manual") -> dict:
+    """UC-11 S2.1: fetch every due source once and record one summary. Decided before fetching: a skipped
+    source makes no request. Sources are fetched one after another with no store transaction open."""
+    from .config import settings
+
+    started = now()
+    interval = (timedelta(minutes=FORCE_FLOOR_MINUTES) if force
+                else timedelta(hours=settings.discovery_min_check_interval_hours))
+    results, fetched, requests = [], 0, 0
+    new = new_version = 0
+    for source in sorted(store.list_records(owner, SOURCE), key=lambda s: s["created_at"]):
+        data = source["data"]
+        entry = {"source_id": source["id"]}
+        if data["capability"] not in FETCHABLE:
+            results.append({**entry, "outcome": "skipped", "reason": "manual_source"})
+            continue
+        if not data.get("enabled"):
+            results.append({**entry, "outcome": "skipped", "reason": "source_disabled"})
+            continue
+        if data.get("terms_review") != "acknowledged":
+            results.append({**entry, "outcome": "skipped", "reason": CONNECTOR_BLOCK})
+            continue
+        last = data.get("last_attempt_at")
+        if last and started - _parse_moment(last) < interval:
+            results.append({**entry, "outcome": "skipped", "reason": "checked_recently",
+                            "next_due_at": (_parse_moment(last) + interval).isoformat()})
+            continue
+        if fetched >= MAX_SOURCES_PER_CHECK:
+            results.append({**entry, "outcome": "skipped", "reason": "batch_limit"})
+            continue
+        fetched += 1
+        try:
+            run = fetch_source(owner, source["id"])
+        except store.DomainError as error:           # one failing source never stops the others
+            results.append({**entry, "outcome": "failed", "run_id": None, "counts": {}, "error_code": f"domain_error_{error.status}"})
+            continue
+        except Exception as error:                   # the class name only: messages may carry listing text
+            results.append({**entry, "outcome": "failed", "run_id": None, "counts": {},
+                            "error_code": f"fetch_error_{type(error).__name__}"[:64]})
+            continue
+        run_data = run["data"]
+        counts = run_data.get("counts") or {}
+        requests += int(run_data.get("network_requests") or 0)
+        new += int(counts.get("new") or 0)
+        new_version += int(counts.get("new_version") or 0)
+        results.append({**entry, "outcome": run_data["status"], "run_id": run["id"], "counts": counts,
+                        "error_code": run_data.get("error_code")})
+    return store.create(owner, CHECK, {"started_at": started.isoformat(), "finished_at": now().isoformat(),
+                                       "trigger": trigger, "force": force, "results": results,
+                                       "network_requests": requests, "new": new, "new_version": new_version})
+
+
+class CheckIn(_Body):
+    force: bool = False
+
+
 def import_alert(owner: int, source_id: str, text: str) -> dict:
     """UC-07: job-alert email (Naukri, iimjobs, LinkedIn) pasted by the owner -> listings on a manual source."""
     parsed = discovery_adapters.parse_alert(text)
@@ -922,6 +983,16 @@ def build_router(current_user) -> APIRouter:
     @_domain_errors
     def post_alert(source_id: str, body: AlertIn, user=Depends(current_user)) -> dict:
         return import_alert(user.id, source_id, body.text)
+
+    @router.post("/check", status_code=201)
+    @_domain_errors
+    def post_check(body: CheckIn, user=Depends(current_user)) -> dict:
+        return check_sources(user.id, force=body.force)
+
+    @router.get("/checks")
+    @_domain_errors
+    def get_checks(limit: int = Query(default=10, ge=1, le=100), user=Depends(current_user)) -> list[dict]:
+        return store.list_records(user.id, CHECK)[:limit]
 
     @router.get("/intents")
     @_domain_errors
