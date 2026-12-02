@@ -6,6 +6,7 @@ import { arr, obj, str, when, ws, WS, WsError, type WsRecord } from "@/lib/works
 import { sliceLines } from "@/lib/source"
 import { NOTE_TYPES, noteTypeLabel, noteBody, type NoteType, type NoteCitation } from "@/lib/learning-notes"
 import { egressFrom } from "@/lib/capabilities"
+import { SkillPicker, skillName } from "@/components/workspace/SkillPicker"
 import { SourceView, type SpanRef } from "@/components/workspace/SourceView"
 import { Btn, Drawer, Empty, ErrorNotice, Field, Loading, Notice, PageHeader, RecordMeta, Segmented, StatusTag } from "@/components/workspace/ui"
 
@@ -133,6 +134,7 @@ function SessionDetail({ id }: { id: string }) {
   const rec = useResource<Rec & { derived?: unknown }>(`/sessions/${encodeURIComponent(id)}`)
   const concepts = useResource<Rec[]>(`/concepts?session_id=${encodeURIComponent(id)}`)
   const caps = useResource<Record<string, unknown>>("/capabilities")
+  const skills = useResource<Rec[]>("/skills")
   const [tab, setTab] = useState<"transcript" | "code">("transcript")
   const [selection, setSelection] = useState<(NoteCitation & { range: SpanRef }) | null>(null)
   const [concept, setConcept] = useState({ name: "", skill_id: "" })
@@ -380,7 +382,7 @@ function SessionDetail({ id }: { id: string }) {
             <blockquote className="ws-quote"><span className="ws-label">{tab} lines {span.start}–{span.end}</span>{quote}</blockquote>
             <div className="ws-grid-2">
               <Field label="Concept name" required>{(i) => <input id={i} className="ws-input" value={concept.name} onChange={(e) => setConcept({ ...concept, name: e.target.value })} />}</Field>
-              <Field label="Skill ID" hint="Optional canonical skill identifier.">{(i, dsc) => <input id={i} aria-describedby={dsc} className="ws-input" value={concept.skill_id} onChange={(e) => setConcept({ ...concept, skill_id: e.target.value })} />}</Field>
+              <Field label="Skill">{(i, dsc) => <SkillPicker id={i} describedBy={dsc} skills={skills.data ?? []} value={concept.skill_id ? [concept.skill_id] : []} onChange={(ids) => setConcept({ ...concept, skill_id: ids[0] ?? "" })} onAdded={() => void skills.reload()} limit={1} />}</Field>
             </div>
             <Btn disabled={busy || rec.loading || !!rec.error || !concept.name.trim() || !quote.trim()} onClick={() => void addConcept()}>Record exposure</Btn>
           </>
@@ -401,7 +403,7 @@ function SessionDetail({ id }: { id: string }) {
               <li key={c.id} className="ws-index-item">
                 <span className="ws-index-title">{str(c.data.name)} <StatusTag status="exposure" label="exposure · not mastery" />{staleVersion && <StatusTag status="stale" label="older source version" />}</span>
                 <span className="ws-index-meta">
-                  {str(c.data.skill_id) || "no skill ID"} · {cs ? `${cs.source} lines ${cs.start}–${cs.end}` : "span not reported"}{" "}
+                  {skillName(skills.data, str(c.data.skill_id)) || "no skill ID"} · {cs ? `${cs.source} lines ${cs.start}–${cs.end}` : "span not reported"}{" "}
                   {cs && !staleVersion && sources[cs.source] && !sources[cs.source]!.revoked && <Btn variant="ghost" onClick={() => setDrawer(cs)}>Show source</Btn>}
                   {cs && sources[cs.source]?.revoked && <StatusTag status="revoked" label="source withheld" />}
                   <a href={href("practice", "new", c.id)}>Write a question</a>
@@ -558,8 +560,9 @@ function RevokePanel({ sessionId, revision, sources, onRevoked }: { sessionId: s
 
 function ConceptIndex() {
   const concepts = useResource<Rec[]>("/concepts")
+  const skills = useResource<Rec[]>("/skills")
   const [q, setQ] = useState("")
-  const shown = (concepts.data ?? []).filter((c) => `${str(c.data.name)} ${str(c.data.skill_id)}`.toLowerCase().includes(q.toLowerCase()))
+  const shown = (concepts.data ?? []).filter((c) => `${str(c.data.name)} ${skillName(skills.data, str(c.data.skill_id))}`.toLowerCase().includes(q.toLowerCase()))
   return (
     <section aria-labelledby="ci" className="ws-detail">
       <h2 id="ci" className="ws-h2">Concept map</h2>
@@ -572,7 +575,7 @@ function ConceptIndex() {
           <li key={c.id}>
             <a className="ws-index-item" href={href("learning", str(c.data.session_id))}>
               <span className="ws-index-title">{str(c.data.name)}</span>
-              <span className="ws-index-meta">{str(c.data.skill_id) || "no skill ID"} · <StatusTag status="exposure" label="exposure · open the practice item for review state" /></span>
+              <span className="ws-index-meta">{skillName(skills.data, str(c.data.skill_id)) || "no skill ID"} · <StatusTag status="exposure" label="exposure · open the practice item for review state" /></span>
             </a>
           </li>
         ))}

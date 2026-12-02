@@ -4,6 +4,7 @@ import { useUnsaved } from "@/hooks/useUnsaved"
 import { filterEvidence } from "@/lib/evidence-search"
 import { href, navigate } from "@/hooks/useHashRoute"
 import { arr, evidenceTitle, obj, recordStatus, str, when, ws, WsError, type WsRecord } from "@/lib/workspace"
+import { SkillPicker, skillName } from "@/components/workspace/SkillPicker"
 import { SourceView } from "@/components/workspace/SourceView"
 import { Btn, Drawer, Empty, ErrorNotice, Field, Loading, Notice, PageHeader, RecordMeta, Segmented, StatusTag } from "@/components/workspace/ui"
 
@@ -89,15 +90,16 @@ const EMPTY_FORM = {
   outcome: "",
   metric_context: "",
   public_wording: "",
-  skills: "",
   publication: "private" as "private" | "public",
 }
 
 function EvidenceForm({ onCancel, onCreated }: { onCancel: () => void; onCreated: (r: Evidence) => void }) {
   const [f, setF] = useState(EMPTY_FORM)
+  const [skillIds, setSkillIds] = useState<string[]>([])
+  const skills = useResource<WsRecord[]>("/skills")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<WsError | null>(null)
-  const dirty = JSON.stringify(f) !== JSON.stringify(EMPTY_FORM)
+  const dirty = JSON.stringify(f) !== JSON.stringify(EMPTY_FORM) || skillIds.length > 0
   useUnsaved(dirty)
   const set = (k: keyof typeof EMPTY_FORM) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value })
 
@@ -109,7 +111,7 @@ function EvidenceForm({ onCancel, onCreated }: { onCancel: () => void; onCreated
       title: f.title.trim(),
       text: f.text,
       publication: f.publication,
-      skill_ids: f.skills.split(",").map((s) => s.trim()).filter(Boolean),
+      skill_ids: skillIds,
     }
     for (const k of ["official_title", "period", "contribution", "mechanism", "outcome", "metric_context", "public_wording"] as const) {
       if (f[k].trim()) body[k] = f[k].trim()
@@ -117,6 +119,7 @@ function EvidenceForm({ onCancel, onCreated }: { onCancel: () => void; onCreated
     try {
       const r = await ws.post<Evidence>("/evidence", body)
       setF(EMPTY_FORM)
+      setSkillIds([])
       onCreated(r)
     } catch (err) {
       setError(err instanceof WsError ? err : new WsError(String(err), 0, null))
@@ -144,7 +147,7 @@ function EvidenceForm({ onCancel, onCreated }: { onCancel: () => void; onCreated
         <Field label="Metric context" hint="Baseline, period, denominator and your share.">{(id, d) => <textarea id={id} aria-describedby={d} className="ws-input" rows={2} value={f.metric_context} onChange={set("metric_context")} />}</Field>
       </div>
       <Field label="Proposed public wording" hint="Released only after you explicitly approve it.">{(id, d) => <textarea id={id} aria-describedby={d} className="ws-input" rows={2} value={f.public_wording} onChange={set("public_wording")} />}</Field>
-      <Field label="Skill IDs" hint="Comma-separated canonical skill identifiers, optional.">{(id, d) => <input id={id} aria-describedby={d} className="ws-input" value={f.skills} onChange={set("skills")} />}</Field>
+      <Field label="Skills">{(id, d) => <SkillPicker id={id} describedBy={d} skills={skills.data ?? []} value={skillIds} onChange={setSkillIds} onAdded={() => void skills.reload()} />}</Field>
       <fieldset className="ws-fieldset">
         <legend className="ws-label">Publication</legend>
         <Segmented
@@ -218,6 +221,7 @@ function FactUses({ id, revision }: { id: string; revision: number }) {
 function EvidenceDetail({ id, onChanged }: { id: string; onChanged: () => void }) {
   const rec = useResource<Evidence>(`/evidence/${encodeURIComponent(id)}`)
   const policy = useResource<{ excluded_fact_ids: string[] }>("/ai/fact-policy")
+  const skills = useResource<WsRecord[]>("/skills")
   const [sourceOpen, setSourceOpen] = useState(false)
   const [wording, setWording] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -279,7 +283,7 @@ function EvidenceDetail({ id, onChanged }: { id: string; onChanged: () => void }
     ["Technical mechanism", str(fact.mechanism)],
     ["Outcome", str(fact.outcome)],
     ["Metric context", str(fact.metric_context)],
-    ["Skills", arr(fact.skill_ids).map(String).join(", ")],
+    ["Skills", arr(fact.skill_ids).map((v) => skillName(skills.data, String(v))).join(", ")],
     ["Approved public wording", d.public_wording_approved === true ? str(d.approved_public_wording) : ""],
   ]
 

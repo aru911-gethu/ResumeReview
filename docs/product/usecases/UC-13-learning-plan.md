@@ -129,6 +129,8 @@ Existing tests that could be affected:
   learning kinds in the event log. Concept text that names no live skill therefore stays as typed. Also decided:
   `+` and `#` survive `normalise`, a merged ID in a new write is stored as its target, and merge leaves
   `proposed_requirements` alone (a merged ID there becomes its target on confirm).
+- UI: `SkillPicker.tsx` lists live skills by name and stores registry IDs on requirements, facts and concepts;
+  "Add skill" sends the typed name to `POST /skills` on the owner's click. Stored values that are not IDs show as typed.
 - Tests: `tests/test_workspace_skills.py` (the six S4.1 tests).
 ### S4.2 Demand view across roles
 To be filled in when S4.2 lands.

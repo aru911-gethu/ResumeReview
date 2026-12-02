@@ -228,7 +228,7 @@ export function OpportunityDetail({ id, onChanged }: { id: string; onChanged: ()
   const status = recordStatus(d)
   const jdObj = obj(d.jd)
   const jd = typeof d.jd === "string" ? d.jd : str(jdObj.text)
-  const toReq = (q: Record<string, unknown>): Requirement => ({ text: str(q.text), kind: asKind(q.kind), quote: typeof q.quote === "string" ? q.quote : undefined })
+  const toReq = (q: Record<string, unknown>): Requirement => ({ text: str(q.text), kind: asKind(q.kind), quote: typeof q.quote === "string" ? q.quote : undefined, skill_ids: arr(q.skill_ids).map(String) })
   const confirmed = status === "confirmed" || status === "stale"
   const reqs = arr(confirmed ? d.requirements : d.proposed_requirements).map(obj).map(toReq)
   const matches = arr(d.matches).map(obj)

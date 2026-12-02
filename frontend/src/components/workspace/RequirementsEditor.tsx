@@ -1,5 +1,8 @@
 import { useState } from "react"
+import { useResource } from "@/hooks/useResource"
 import { sliceLines } from "@/lib/source"
+import type { WsRecord } from "@/lib/workspace"
+import { SkillPicker } from "@/components/workspace/SkillPicker"
 import { SourceView, type SpanRef } from "@/components/workspace/SourceView"
 import { Btn } from "@/components/workspace/ui"
 import { asKind, type RequirementKind } from "@/lib/requirements"
@@ -8,6 +11,7 @@ export interface Requirement {
   text: string
   quote?: string
   kind?: RequirementKind
+  skill_ids?: string[]
 }
 
 const KIND_OPTIONS: { value: RequirementKind; label: string }[] = [
@@ -18,6 +22,7 @@ const KIND_OPTIONS: { value: RequirementKind; label: string }[] = [
 
 export function RequirementsEditor({ jd, value, onChange }: { jd: string; value: Requirement[]; onChange: (next: Requirement[]) => void }) {
   const [span, setSpan] = useState<SpanRef | null>(null)
+  const skills = useResource<WsRecord[]>("/skills")
   const selected = span ? sliceLines(jd, span.start, span.end) : ""
 
   const update = (i: number, patch: Partial<Requirement>) => onChange(value.map((r, j) => (j === i ? { ...r, ...patch } : r)))
@@ -48,6 +53,8 @@ export function RequirementsEditor({ jd, value, onChange }: { jd: string; value:
               <select id={`req-kind-${i}`} className="ws-input" value={asKind(r.kind)} onChange={(e) => update(i, { kind: asKind(e.target.value) })}>
                 {KIND_OPTIONS.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
               </select>
+              <label className="ws-label" htmlFor={`req-skills-${i}`}>Skills</label>
+              <SkillPicker id={`req-skills-${i}`} skills={skills.data ?? []} value={r.skill_ids ?? []} onChange={(ids) => update(i, { skill_ids: ids })} onAdded={() => void skills.reload()} />
               {r.quote !== undefined && (
                 <blockquote className="ws-quote">
                   <span className="ws-label">Quoted from JD</span>
@@ -70,8 +77,11 @@ export function RequirementsEditor({ jd, value, onChange }: { jd: string; value:
 
 export function cleanRequirements(value: Requirement[]): Requirement[] {
   return value
-    .map((r) => (r.quote !== undefined && r.quote !== ""
-      ? { text: r.text.trim(), quote: r.quote, kind: asKind(r.kind) }
-      : { text: r.text.trim(), kind: asKind(r.kind) }))
+    .map((r) => {
+      const base: Requirement = r.quote !== undefined && r.quote !== ""
+        ? { text: r.text.trim(), quote: r.quote, kind: asKind(r.kind) }
+        : { text: r.text.trim(), kind: asKind(r.kind) }
+      return r.skill_ids?.length ? { ...base, skill_ids: r.skill_ids } : base
+    })
     .filter((r) => r.text)
 }
