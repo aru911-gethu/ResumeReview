@@ -219,3 +219,16 @@ def test_one_job_end_to_end_ai_mocked(monkeypatch):
     monkeypatch.setattr(llm, "call_json", fake)
     client, _ = _client(monkeypatch)
     walk(client, prompts)
+
+
+def test_docs_say_the_walk_passes_and_list_its_settings():
+    from forge_resume.config import Settings
+
+    root = Path(__file__).resolve().parents[1]
+    usecase = (root / "docs/product/usecases/UC-09-one-job-end-to-end.md").read_text(encoding="utf-8")
+    header = usecase.split("## Goal")[0]
+    assert "Passes since S1.9" in header and "xfail(strict=True)" not in header
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    for name in ("require_confirmed_facts_for_release", "allow_unconfirmed_facts_in_fit"):
+        default = str(Settings.model_fields[name].default).lower()
+        assert f"| `FORGE_{name.upper()}` | `{default}` |" in readme

@@ -83,6 +83,8 @@ All settings come from `.env` (copy `.env.example`). Env vars use the `FORGE_` p
 | `FORGE_CONTACT_EMAIL` | `aru91190@gmail.com` | contact email on the resume |
 | `ANTHROPIC_API_KEY` | — | the model (from Stage 2) |
 | `FORGE_DISCOVERY_MIN_CHECK_INTERVAL_HOURS` | `6` | a source is fetched again by a check only after this many hours |
+| `FORGE_REQUIRE_CONFIRMED_FACTS_FOR_RELEASE` | `false` | block release while a cited fact is unconfirmed (owner decision O1) |
+| `FORGE_ALLOW_UNCONFIRMED_FACTS_IN_FIT` | `false` | let unconfirmed facts support a fit match, labelled as unconfirmed (owner decision O2) |
 
 **Daily job inbox check (you create the schedule).** Nothing is scheduled for you. To check your sources
 every morning, create one scheduler entry yourself, for example Windows Task Scheduler running

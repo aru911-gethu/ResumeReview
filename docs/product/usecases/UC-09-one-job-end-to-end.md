@@ -1,7 +1,7 @@
 # UC-09 One job end to end
 
 PRD refs: BUILD-SPEC-2026-12-01 section 4 (Slice 1). Oracle: `tests/test_uc09_one_job.py` (synthetic fixtures in
-`tests/fixtures/uc09/`). Marked `xfail(strict=True)` until S1.10.
+`tests/fixtures/uc09/`). Passes since S1.9 (no xfail mark).
 
 ## Goal
 For one role, with AI off and with AI mocked, the owner gets an explained fit, a draft whose proposals follow
