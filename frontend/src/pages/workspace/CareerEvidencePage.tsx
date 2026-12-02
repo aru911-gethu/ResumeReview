@@ -16,10 +16,11 @@ export function sourceHash(data: Record<string, unknown>): string | undefined {
 
 export function CareerEvidencePage({ id }: { id?: string }) {
   const list = useResource<Evidence[]>("/evidence")
+  const skills = useResource<WsRecord[]>("/skills")
   const [creating, setCreating] = useState(false)
   const [query, setQuery] = useState("")
   const [statusFilter, setStatusFilter] = useState("")
-  const filtered = filterEvidence(list.data ?? [], query, statusFilter)
+  const filtered = filterEvidence(list.data ?? [], query, statusFilter, skills.data ?? [])
 
   return (
     <>
