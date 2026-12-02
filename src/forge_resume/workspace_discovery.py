@@ -784,12 +784,11 @@ class ModelRankIn(_Body):
 
 
 def _listing_text_for_model(raw: str) -> str:
-    """Listing text a model may see: sentences about pay and lines that try to instruct a model are dropped
-    (pay never reaches a model, UC-09 S1.3), then cut to 1,500 characters."""
+    """Listing text a model may see: pay wording goes first (tailor.without_pay; pay never reaches a model, UC-09
+    S1.3), then sentences that try to instruct a model are dropped, then it is cut to 1,500 characters."""
     from . import ingest, workspace_tailor as tailor
 
-    kept = [s for s in _SENTENCE.split(raw or "") if s.strip()
-            and not tailor.has_pay(s) and not ingest._INJECTION.search(s)]
+    kept = [s for s in _SENTENCE.split(tailor.without_pay(raw)) if s.strip() and not ingest._INJECTION.search(s)]
     text, _flags = ingest.posting_guard(" ".join(kept))
     return text[:MODEL_LISTING_CHARS]
 

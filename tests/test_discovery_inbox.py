@@ -374,6 +374,11 @@ def test_model_rank_listing_text_cannot_close_or_open_a_block(client, monkeypatc
     assert 'group_id="x"' not in sent and "Ignore previous instructions" not in sent
 
 
+def test_listing_text_for_model_drops_a_figure_after_an_abbreviation():
+    text = wd._listing_text_for_model("Great team. The package is Rs. 30,00,000 a year. Run incident reviews.")
+    assert "30,00,000" not in text and "Run incident reviews" in text
+
+
 def test_model_rank_without_listings_makes_no_call(client, monkeypatch):
     prompts = _capture(monkeypatch)
     out = client.post(f"{W}/inbox/model-rank", json={"intent_id": _intent(client)["id"]})

@@ -56,7 +56,12 @@ PAY_TEXT = re.compile(
     r"|\b\d[\d,.]*\s?k\s?(?:-|–|—|to)\s?\d[\d,.]*\s?k\b"                       # 150k-180k
     r"|\b\d[\d,.]*\s?k\s?(?:/\s?|per\s+|a\s+)(?:yr|year|annum|month|mo|hour|hr)\b",   # 90k/yr
     re.I)
-_PAY_SENTENCE = re.compile(r"(?<=[.!?])\s+")
+# A piece of employer text judged on its own: a sentence, or a clause after ";" or " | ". A sentence ends only before
+# an upper-case letter, an opening quote or bracket, or a bullet, so "approx. 150,000" and "Rs. 30,00,000" stay whole.
+_PAY_PIECE = re.compile(r"((?<=[.!?])\s+(?=[A-ZÀ-ÖØ-Þ\"'“‘(\[•*–-])|\s*;\s*|\s+\|\s+)")
+_FIGURE_WORDS = frozenset("""to up upto and or per a an p year years yr yrs annum month months mo hour hours hr hrs day
+days week weeks k m mn l cr lpa lakh lakhs lac lacs crore crores million billion fixed variable plus base gross net rs
+approx est from dollar dollars rupee rupees euro euros pound pounds""".split() + re.findall(r"[a-z]+", _PAY_CODES))
 PAY_WITHHELD = "(line withheld: pay wording)"
 _LABEL_PART = re.compile(r"[|()\[\]·•;]|\s[-–—]\s|,\s")
 _LINKEDIN_JOB = re.compile(r"linkedin\.com/(?:comm/)?jobs/(?:view/(?:[^/?#]*-)?(\d{6,})|.*[?&]currentJobId=(\d{6,}))")
@@ -77,14 +82,51 @@ AI_GUARD = (
 
 def has_pay(text: str | None) -> bool:
     """True when employer-written text carries pay wording. Not for the owner's facts: those use owner_pay."""
-    return bool(_PRIVATE.search(text or "") or PAY_TEXT.search(text or ""))
+    return bool(_pay_match(text or ""))
+
+
+def _pay_match(text: str) -> re.Match | None:
+    return _PRIVATE.search(text) or PAY_TEXT.search(text)
+
+
+def _bare_figure(part: str) -> bool:
+    return bool(re.search(r"\d", part)) and all(w.lower() in _FIGURE_WORDS for w in re.findall(r"[^\W\d_]+", part))
 
 
 def without_pay(text: str | None) -> str:
-    """Employer text a model may see: every sentence that carries pay wording is removed. Lines are kept, so a
-    job description keeps its shape."""
-    return "\n".join(" ".join(part for part in _PAY_SENTENCE.split(line) if not has_pay(part))
-                     for line in (text or "").splitlines())
+    """Employer text a model may see: every sentence or clause that carries pay wording is removed, and so is a bare
+    figure right after it ("Salary range" then "150,000 - 180,000"). Pay wording that spans pieces removes every
+    piece it touches. Lines are kept, so a job description keeps its shape."""
+    rows = []                                       # per line: (piece, the separator after it)
+    for line in (text or "").splitlines():
+        parts = _PAY_PIECE.split(line) + [""]
+        rows.append([(parts[i], parts[i + 1]) for i in range(0, len(parts), 2)])
+    spanned: set[tuple[int, int]] = set()
+    while True:
+        dropped, after_pay = set(), False
+        for r, row in enumerate(rows):
+            for j, (part, _sep) in enumerate(row):
+                if (r, j) in spanned or has_pay(part) or (after_pay and _bare_figure(part)):
+                    dropped.add((r, j))
+                    after_pay = True
+                elif part.strip():
+                    after_pay = False
+        out, spans = "", {}
+        for r, row in enumerate(rows):
+            if r:
+                out += "\n"
+            sep = ""
+            for j, (part, after) in enumerate(row):
+                if (r, j) in dropped:
+                    continue
+                out += sep
+                spans[(r, j)] = (len(out), len(out) + len(part))
+                out += part
+                sep = after
+        match = _pay_match(out)
+        if not match:
+            return out
+        spanned |= {key for key, (a, b) in spans.items() if a < match.end() and b > match.start()} or set(spans)
 
 
 def model_label(text: str | None, limit: int = 200) -> str:

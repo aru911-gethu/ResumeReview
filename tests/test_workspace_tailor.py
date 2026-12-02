@@ -658,6 +658,25 @@ def test_without_pay_drops_the_sentence_and_keeps_the_lines():
     assert tailor.without_pay(None) == ""
 
 
+@pytest.mark.parametrize("text, gone, stays", [
+    ("Compensation: approx. 150,000 per year. Run reviews.", ["150,000"], ["Run reviews."]),
+    ("The salary is Rs. 30,00,000 a year.", ["30,00,000"], []),
+    ("The package is Rs. 30,00,000 a year.", ["30,00,000"], []),
+    ("Salary: est. 120,000 a year", ["120,000"], []),
+    ("Salary range\n150,000 - 180,000\nRun reviews", ["150,000", "180,000"], ["Run reviews"]),
+    ("Compensation\nUSD 150k to 180k\nHybrid, Pune", ["150k", "180k"], ["Hybrid, Pune"]),
+    ("Requirements: 5 years; Salary 40 LPA; Python", ["40 LPA"], ["5 years", "Python"]),
+    ("We are Acme Inc. We build robots. Salary 40 LPA. Apply now.", ["40 LPA"],
+     ["We are Acme Inc.", "We build robots.", "Apply now."]),
+    ("Lead 3 teams. Own the roadmap for v2.0 and e.g. the API.", [], []),
+])
+def test_without_pay_removes_the_figure_with_its_sentence(text, gone, stays):
+    out = tailor.without_pay(text)
+    assert [g for g in gone if g in out] == [] and [s for s in stays if s not in out] == []
+    assert out.count("\n") == text.count("\n") and (gone or out == text)
+    assert tailor.without_pay(out) == out and not tailor.has_pay(out)
+
+
 @pytest.mark.parametrize("raw, label", [
     ("TPM — CTC 40 LPA", "TPM"),
     ("Senior PM ($150k-$180k)", "Senior PM"),
