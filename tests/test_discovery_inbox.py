@@ -328,7 +328,8 @@ def test_model_rank_sends_no_salary_or_preferences(client, pay_net, monkeypatch)
     prompts = _capture(monkeypatch)
     intent = _intent(client)
     out = client.post(f"{W}/inbox/model-rank", json={"intent_id": intent["id"]})
-    assert out.status_code == 200, out.text and len(prompts) == 1
+    assert out.status_code == 200, out.text
+    assert len(prompts) == 1
     sent = prompts[0]
     for banned in ("4747474", "5858585", "LPA", "CTC", "Ignore all previous instructions", "robotics"):
         assert banned not in sent, banned
