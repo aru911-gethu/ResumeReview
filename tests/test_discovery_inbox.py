@@ -328,6 +328,14 @@ def test_model_rank_listing_text_cannot_close_or_open_a_block(client, monkeypatc
     assert 'group_id="x"' not in sent and "Ignore previous instructions" not in sent
 
 
+def test_model_rank_without_listings_makes_no_call(client, monkeypatch):
+    prompts = _capture(monkeypatch)
+    out = client.post(f"{W}/inbox/model-rank", json={"intent_id": _intent(client)["id"]})
+    assert out.status_code == 200, out.text
+    assert out.json() == {"state": "not_requested", "reason": "no_listings", "replayed": False}
+    assert prompts == [] and store.list_records(1, wd.MODEL_RANK) == []
+
+
 def test_model_rank_is_cached_by_listing_and_fact_versions(client, pay_net, monkeypatch):
     _gh(client)
     _check(client)

@@ -82,7 +82,7 @@ queue order tests.
   model) and the facts block from `_prompt_facts`; no salary, no preferences. The reply is cleaned (unknown
   groups and fact IDs dropped, missing groups `unknown`, instruction-like reasons blanked) and stored as
   `discovery_model_rank` keyed by intent, listing hashes and fact revisions; a repeat replays without a call.
-  Failure returns `degraded` and the list stays deterministic. The AI opinion never reorders the list.
+  Failure returns `degraded` and the list stays deterministic. The AI opinion never reorders the list. A search that ranks no group returns `not_requested` (reason `no_listings`) without a call.
 - Background: handler `discovery.rank` (uses_model, purpose `rank`, max_attempts 1).
 - Screen: "Ask AI for an opinion" when AI is on; each row shows "AI opinion" next to the deterministic reasons.
 - Tests: `tests/test_discovery_inbox.py` (S2.3); `test_catalogue` and `REGISTERED_KINDS` updated.

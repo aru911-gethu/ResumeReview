@@ -819,6 +819,8 @@ def model_rank(owner: int, intent_id: str, force: bool = False) -> dict:
 
     store.get(owner, INTENT, intent_id)
     short, facts, block, sha = _rank_inputs(owner, intent_id)
+    if not short:                                   # the prompt would hold only the owner's facts
+        return {"state": "not_requested", "reason": "no_listings", "replayed": False}
     stored = _stored_rank(owner, intent_id, sha)
     if stored and not force:
         return {"state": "applied", "replayed": True, "record_id": stored["id"], **stored["data"]}
