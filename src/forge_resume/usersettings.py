@@ -51,6 +51,12 @@ def init_db() -> None:
         cols = {row[1] for row in conn.execute("PRAGMA table_info(user_settings)")}
         if "model" not in cols:
             conn.execute("ALTER TABLE user_settings ADD COLUMN model TEXT")
+        # UC-10 R2: keys of named AI connections, under the same Fernet key (backup and custody cover them).
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS connection_secrets ("
+            "user_id INTEGER NOT NULL, connection_id TEXT NOT NULL, api_key_enc TEXT NOT NULL, "
+            "PRIMARY KEY (user_id, connection_id))"
+        )
         conn.commit()
 
 
@@ -135,10 +141,15 @@ def _stored_ciphertexts(db: Path) -> list[str]:
         return []
     conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
     try:
-        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_settings'").fetchone():
-            return []
-        return [r[0] for r in conn.execute(
-            "SELECT api_key_enc FROM user_settings WHERE api_key_enc IS NOT NULL AND api_key_enc<>''")]
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        tokens = []
+        if "user_settings" in tables:
+            tokens += [r[0] for r in conn.execute(
+                "SELECT api_key_enc FROM user_settings WHERE api_key_enc IS NOT NULL AND api_key_enc<>''")]
+        if "connection_secrets" in tables:
+            tokens += [r[0] for r in conn.execute(
+                "SELECT api_key_enc FROM connection_secrets WHERE api_key_enc IS NOT NULL AND api_key_enc<>''")]
+        return tokens
     finally:
         conn.close()
 
@@ -198,6 +209,11 @@ def _refuse_if_ciphertext_exists() -> None:
             row = conn.execute("SELECT 1 FROM user_settings WHERE api_key_enc IS NOT NULL LIMIT 1").fetchone()
         except sqlite3.OperationalError:  # table not created yet
             return
+        if not row:
+            try:
+                row = conn.execute("SELECT 1 FROM connection_secrets LIMIT 1").fetchone()
+            except sqlite3.OperationalError:
+                row = None
     if row:
         raise RuntimeError("encryption key missing but encrypted API keys exist; restore the key or clear keys")
 
@@ -234,6 +250,40 @@ def clear_api_key(user_id: int) -> None:
     init_db()
     with closing(sqlite3.connect(profile.db_path())) as conn:
         conn.execute("UPDATE user_settings SET api_key_enc = NULL WHERE user_id = ?", (user_id,))
+        conn.commit()
+
+
+# --- named AI connection keys (UC-10 R2): write-only from the API ------------
+
+def set_connection_key(user_id: int, connection_id: str, api_key: str) -> None:
+    init_db()
+    token = _fernet().encrypt(api_key.encode("utf-8")).decode("ascii")
+    with closing(sqlite3.connect(profile.db_path())) as conn:
+        conn.execute(
+            "INSERT INTO connection_secrets (user_id, connection_id, api_key_enc) VALUES (?, ?, ?) "
+            "ON CONFLICT(user_id, connection_id) DO UPDATE SET api_key_enc = excluded.api_key_enc",
+            (user_id, connection_id, token),
+        )
+        conn.commit()
+
+
+def get_connection_key(user_id: int, connection_id: str) -> str | None:
+    init_db()
+    with closing(sqlite3.connect(profile.db_path())) as conn:
+        row = conn.execute("SELECT api_key_enc FROM connection_secrets WHERE user_id = ? AND connection_id = ?",
+                           (user_id, connection_id)).fetchone()
+    if row is None or not row[0]:
+        return None
+    try:
+        return _fernet().decrypt(row[0].encode("ascii")).decode("utf-8")
+    except InvalidToken:
+        return None
+
+
+def clear_connection_key(user_id: int, connection_id: str) -> None:
+    init_db()
+    with closing(sqlite3.connect(profile.db_path())) as conn:
+        conn.execute("DELETE FROM connection_secrets WHERE user_id = ? AND connection_id = ?", (user_id, connection_id))
         conn.commit()
 
 

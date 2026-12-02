@@ -11,7 +11,9 @@ Anthropic SDK with the context key or the settings key; 'subscription' shells ou
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
+from dataclasses import dataclass
 import inspect
 import json
 import math
@@ -66,6 +68,40 @@ def set_owner(owner: int | None) -> None:
 def clear_context() -> None:
     _ctx.set(None)
     _owner_var.set(None)
+    _role_var.set(None)
+
+
+# UC-10 R2: the caller's role (the claude CLI is for an administrator only), the resolved target of the
+# current call, and a one-off route override used by the connection test route.
+_role_var: contextvars.ContextVar[str | None] = contextvars.ContextVar("forge_llm_role", default=None)
+_route_override: contextvars.ContextVar[dict | None] = contextvars.ContextVar("forge_llm_route_override", default=None)
+
+
+def set_role(role: str | None) -> None:
+    _role_var.set(role)
+
+
+@dataclass(frozen=True)
+class _Target:
+    connection_id: str
+    provider: str            # "anthropic_api" | "claude_cli"
+    key: str | None
+    model: str
+    max_tokens: int
+    area: str | None
+    caps: tuple
+
+
+_target: contextvars.ContextVar[_Target | None] = contextvars.ContextVar("forge_llm_target", default=None)
+
+
+@contextlib.contextmanager
+def route_override(**fields):
+    token = _route_override.set(fields)
+    try:
+        yield
+    finally:
+        _route_override.reset(token)
 
 
 def _owner() -> int | None:
@@ -73,6 +109,9 @@ def _owner() -> int | None:
 
 
 def _effective_api_key() -> str:
+    t = _target.get()
+    if t is not None and t.connection_id != "default":
+        return t.key or ""          # a named connection uses only its own key: never the default one
     ctx = _ctx.get()
     if ctx and ctx[1]:
         return ctx[1]
@@ -115,8 +154,53 @@ def _route(purpose: str | None) -> dict:
     if owner is None or not purpose:
         return {"area": None, "model": _effective_model(), "max_tokens": MAX_TOKENS, "resolved_from": {}}
     from forge_resume import workspace_ai
-    return workspace_ai.resolve_route(owner, purpose, fallback_model=_effective_model(),
-                                      fallback_max_tokens=MAX_TOKENS)
+    route = workspace_ai.resolve_route(owner, purpose, fallback_model=_effective_model(),
+                                       fallback_max_tokens=MAX_TOKENS)
+    override = _route_override.get()
+    if override:
+        route = {**route, **override, "caps": (None, None)}
+    return route
+
+
+def _resolve_target(purpose: str | None, required: frozenset) -> _Target:
+    """Which connection, key, model and reply size answer this call (UC-10 R2). Fails closed: no fallback."""
+    route = _route(purpose)
+    caps = tuple(route.get("caps") or (None, None))
+    connection_id = route.get("connection_id") or "default"
+    if connection_id == "default":
+        ctx = _ctx.get()
+        backend = ctx[0] if ctx else "api"
+        return _Target("default", "claude_cli" if backend == "subscription" else "anthropic_api",
+                       None, route["model"], route["max_tokens"], route["area"], caps)
+    from forge_resume import usersettings, workspace_ai
+    record = workspace_ai.connection(_owner(), connection_id)
+    if record is None or not record["data"].get("enabled") or record["data"].get("deleted_at"):
+        raise EgressBlocked("blocked_route_not_configured")
+    data = record["data"]
+    if not required <= set(data["allowed_data_classes"]):
+        raise EgressBlocked("blocked_data_class_not_permitted")
+    if route["model"] not in data["models"]:
+        raise EgressBlocked("blocked_route_not_configured")
+    if data["provider"] == "claude_cli" and _role_var.get() != "admin":
+        raise EgressBlocked("blocked_route_not_configured")     # the claude CLI is for an administrator only
+    key = usersettings.get_connection_key(_owner(), connection_id) if data["provider"] == "anthropic_api" else None
+    return _Target(connection_id, data["provider"], key, route["model"], route["max_tokens"], route["area"], caps)
+
+
+def route_problems() -> list[dict]:
+    """For every granted purpose, the block code its route would give now. Sends nothing, writes nothing."""
+    owner = _owner()
+    grant = _grant()
+    if owner is None or not grant:
+        return []
+    from forge_resume import workspace_ai
+    problems = []
+    for purpose in grant["data"].get("purposes", []):
+        try:
+            _resolve_target(purpose, workspace_ai.PURPOSES.get(purpose) or frozenset())
+        except EgressBlocked as error:
+            problems.append({"purpose": purpose, "code": error.code})
+    return problems
 
 
 def _reserve(purpose: str | None, system: str, user: str, route: dict | None = None) -> str | None:
@@ -132,17 +216,26 @@ def _reserve(purpose: str | None, system: str, user: str, route: dict | None = N
         raise EgressBlocked("blocked_data_class_not_permitted")
     ctx = _ctx.get()
     backend = ctx[0] if ctx else "api"
-    if (backend == "subscription" and shutil.which("claude") is None) or (backend != "subscription" and not _effective_api_key()):
+    target = _target.get()
+    provider = target.provider if target else ("claude_cli" if backend == "subscription" else "anthropic_api")
+    if (provider == "claude_cli" and shutil.which("claude") is None) or (provider != "claude_cli" and not _effective_api_key()):
         raise EgressBlocked("blocked_egress_not_configured")
     route = route or _route(purpose)
     estimate = math.ceil((len(system) + len(user)) / 4) + route["max_tokens"]
+    area_caps = target.caps if target else (None, None)
     # UC-09 S1.5: read usage, check the cap and reserve in one transaction (BEGIN IMMEDIATE makes a second
     # reservation wait). It ends before anything is sent; never widen it across the model call.
     with store.transaction():
         used = workspace_ai.usage_today(owner)
         if used["requests"] + 1 > grant["daily_request_cap"] or used["tokens"] + estimate > grant["daily_token_cap"]:
             raise EgressBlocked("blocked_budget")            # rolls back; nothing is written
+        if any(cap is not None for cap in area_caps):        # UC-10 R2: one scan more, only with an area cap
+            area_used = workspace_ai.usage_by_area(owner)[route["area"]]
+            if ((area_caps[0] is not None and area_used["requests"] + 1 > area_caps[0])
+                    or (area_caps[1] is not None and area_used["tokens"] + estimate > area_caps[1])):
+                raise EgressBlocked("blocked_route_budget")
         record = store.create(owner, workspace_ai.MODEL_CALL, {
+            "connection_id": target.connection_id if target else "default", "provider": provider,
             "purpose": purpose, "data_classes": sorted(required), "backend": backend, "model": route["model"],
             "area": route["area"], "max_tokens": route["max_tokens"], "status": "dispatched", "reserved_tokens": estimate, "tokens_in": None, "tokens_out": None,
             "usage_estimated": None, "day": workspace_ai.today(), "at": store.now()})
@@ -209,6 +302,18 @@ def call_json(system: str, user: str, schema_model: type[T], *, purpose: str | N
         grant = _grant()
         revoked = bool(grant and not grant["data"].get("enabled") and grant["data"].get("revoked_at"))
         raise EgressBlocked("blocked_egress_revoked" if revoked else "blocked_egress_not_configured")
+    target_token = None
+    if _owner() is not None:
+        from forge_resume import workspace_ai
+        target_token = _target.set(_resolve_target(purpose, workspace_ai.PURPOSES.get(purpose) or frozenset()))
+    try:
+        return _call(system, user, schema_model, purpose)
+    finally:
+        if target_token is not None:
+            _target.reset(target_token)
+
+
+def _call(system: str, user: str, schema_model: type[T], purpose: str | None) -> T:
     route = _route(purpose)
     call_id = _reserve(purpose, system, user, route)
     _last_call.set(call_id)
@@ -219,9 +324,11 @@ def call_json(system: str, user: str, schema_model: type[T], *, purpose: str | N
     )
 
     ctx = _ctx.get()
+    target = _target.get()
+    cli = target.provider == "claude_cli" if target else bool(ctx and ctx[0] == "subscription")
     usage = None
     try:
-        if ctx and ctx[0] == "subscription":
+        if cli:
             full_prompt = full_system + "\n\n" + user
             # The prompt goes through stdin: on Windows `claude` is a .cmd shim and cmd.exe cuts an
             # argument at its first newline, so the model would only see the first line.

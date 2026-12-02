@@ -52,13 +52,18 @@ const BLOCK_TEXT: Record<string, string> = {
 }
 
 // UC-10 R1: which model and reply size answers each usage. Empty fields mean "same as default".
-interface Route { model?: string; max_tokens?: number }
+interface Route { model?: string; max_tokens?: number; connection_id?: string; daily_request_cap?: number; daily_token_cap?: number }
 interface Routes { default: Route; areas: Record<string, Route>; purposes: Record<string, Route> }
 interface Draft { enabled: boolean; purposes: string[]; data_classes: string[]; daily_request_cap: number; daily_token_cap: number; routes: Routes }
 
 function routeOf(v: unknown): Route {
   const o = obj(v)
-  return { ...(typeof o.model === "string" ? { model: o.model } : {}), ...(typeof o.max_tokens === "number" ? { max_tokens: o.max_tokens } : {}) }
+  return {
+    ...(typeof o.model === "string" ? { model: o.model } : {}), ...(typeof o.max_tokens === "number" ? { max_tokens: o.max_tokens } : {}),
+    ...(typeof o.connection_id === "string" ? { connection_id: o.connection_id } : {}),
+    ...(typeof o.daily_request_cap === "number" ? { daily_request_cap: o.daily_request_cap } : {}),
+    ...(typeof o.daily_token_cap === "number" ? { daily_token_cap: o.daily_token_cap } : {}),
+  }
 }
 function routesOf(v: unknown): Routes {
   const o = obj(v)
@@ -67,13 +72,20 @@ function routesOf(v: unknown): Routes {
 }
 // Drop empty entries so the stored object stays small.
 function cleanRoutes(r: Routes): Routes {
-  const keep = (m: Record<string, Route>) => Object.fromEntries(Object.entries(m).filter(([, x]) => x.model || x.max_tokens))
+  const keep = (m: Record<string, Route>) => Object.fromEntries(Object.entries(m).filter(([, x]) => x.model || x.max_tokens || x.connection_id || x.daily_request_cap || x.daily_token_cap))
   return { default: r.default, areas: keep(r.areas), purposes: keep(r.purposes) }
 }
 
-function RouteFields({ label, route, models, allowSame, onChange }: { label: string; route: Route; models: string[]; allowSame: boolean; onChange: (r: Route) => void }) {
+function RouteFields({ label, route, models, allowSame, onChange, connections, caps }: { label: string; route: Route; models: string[]; allowSame: boolean; onChange: (r: Route) => void; connections: { id: string; name: string }[]; caps?: boolean }) {
   return (
     <>
+      <td>
+        <select className="ws-input ws-input--inline" aria-label={`${label} connection`} value={route.connection_id ?? ""}
+          onChange={(e) => onChange({ ...route, connection_id: e.target.value || undefined })}>
+          <option value="">{allowSame ? "Same as default" : "Default connection"}</option>
+          {connections.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+      </td>
       <td>
         <select className="ws-input ws-input--inline" aria-label={`${label} model`} value={route.model ?? ""}
           onChange={(e) => onChange({ ...route, model: e.target.value || undefined })}>
@@ -86,7 +98,84 @@ function RouteFields({ label, route, models, allowSame, onChange }: { label: str
           placeholder={allowSame ? "same as default" : "4096"} value={route.max_tokens ?? ""}
           onChange={(e) => onChange({ ...route, max_tokens: e.target.value ? Number(e.target.value) : undefined })} />
       </td>
+      {caps !== undefined && (
+        <td>
+          {caps && <>
+            <input className="ws-input ws-input--inline" type="number" min={1} max={1000} aria-label={`${label} calls per day`} placeholder="calls/day"
+              value={route.daily_request_cap ?? ""} onChange={(e) => onChange({ ...route, daily_request_cap: e.target.value ? Number(e.target.value) : undefined })} />
+            <input className="ws-input ws-input--inline" type="number" min={1000} max={2000000} step={1000} aria-label={`${label} tokens per day`} placeholder="tokens/day"
+              value={route.daily_token_cap ?? ""} onChange={(e) => onChange({ ...route, daily_token_cap: e.target.value ? Number(e.target.value) : undefined })} />
+          </>}
+        </td>
+      )}
     </>
+  )
+}
+
+// UC-10 R2: named AI connections. A key is write-only: the field is never pre-filled and is cleared after saving.
+function Connections({ onChanged }: { onChanged: () => void }) {
+  const list = useResource<Rec[]>("/ai/connections")
+  const [form, setForm] = useState<{ id?: string; revision?: number; name: string; provider: string; enabled: boolean; models: string; classes: string[] } | null>(null)
+  const [keys, setKeys] = useState<Record<string, string>>({})
+  const [note, setNote] = useState("")
+  const [error, setError] = useState<WsError | null>(null)
+  const run = async (fn: () => Promise<unknown>, done?: string) => {
+    setError(null); setNote("")
+    try { await fn(); await list.reload(); onChanged(); if (done) setNote(done) } catch (err) { setError(err instanceof WsError ? err : new WsError(String(err), 0, null)) }
+  }
+  const rows = list.data ?? []
+  return (
+    <div className="ws-section">
+      <h3 className="ws-h3">Connections</h3>
+      {list.error && <ErrorNotice error={list.error} what="connections" />}
+      <ul className="ws-plain">
+        {rows.map((c) => {
+          const d = obj(c.data)
+          const builtin = c.id === "default"
+          return (
+            <li key={c.id} className="ws-row">
+              <strong>{str(d.name)}</strong> · {str(d.provider) === "claude_cli" ? "Claude CLI (admin)" : "Anthropic API"} · {d.enabled === true ? "on" : "off"} · {arr(d.models).map(String).join(", ")}
+              {" "}<StatusTag status={d.has_key === true ? "enabled" : "disabled"} label={d.has_key === true ? "key saved" : "no key"} />
+              {builtin ? <a href={legacyHref("settings")}>Edit in settings</a> : <>
+                <Btn variant="quiet" onClick={() => setForm({ id: c.id, revision: c.revision, name: str(d.name), provider: str(d.provider), enabled: d.enabled === true, models: arr(d.models).map(String).join(","), classes: arr(d.allowed_data_classes).map(String) })}>Edit</Btn>
+                {str(d.provider) === "anthropic_api" && <>
+                  <input className="ws-input ws-input--inline" type="password" autoComplete="off" aria-label={`New key for ${str(d.name)}`} placeholder="Replace key"
+                    value={keys[c.id] ?? ""} onChange={(e) => setKeys({ ...keys, [c.id]: e.target.value })} />
+                  <Btn variant="quiet" disabled={!keys[c.id]} onClick={() => void run(async () => { await ws.put(`/ai/connections/${encodeURIComponent(c.id)}/key`, { api_key: keys[c.id] }, c.revision); setKeys({ ...keys, [c.id]: "" }) }, "Key saved.")}>Save key</Btn>
+                </>}
+                <Btn variant="danger" onClick={() => window.confirm(`Delete ${str(d.name)}?`) && void run(() => ws.del(`/ai/connections/${encodeURIComponent(c.id)}`, c.revision), "Deleted.")}>Delete</Btn>
+              </>}
+              <Btn variant="ghost" onClick={() => void run(async () => {
+                const out = await ws.post<{ ok: boolean; code: string | null }>(`/ai/connections/${encodeURIComponent(c.id)}/test`, {})
+                setNote(out.ok ? `${str(d.name)}: test call worked.` : `${str(d.name)}: ${String(out.code)}`)
+              })}>Test</Btn>
+            </li>
+          )
+        })}
+      </ul>
+      {form ? (
+        <div className="ws-form">
+          <Field label="Name">{(i) => <input id={i} className="ws-input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />}</Field>
+          <Field label="Provider">{(i) => <select id={i} className="ws-input" value={form.provider} onChange={(e) => setForm({ ...form, provider: e.target.value })}><option value="anthropic_api">Anthropic API</option><option value="claude_cli">Claude CLI (admin only)</option></select>}</Field>
+          <Field label="Models (comma separated)">{(i) => <input id={i} className="ws-input" value={form.models} onChange={(e) => setForm({ ...form, models: e.target.value })} />}</Field>
+          <label className="ws-check"><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} /> On</label>
+          <fieldset className="ws-fieldset"><legend className="ws-label">Data it may receive</legend>
+            {Object.keys(CLASS_LABEL).map((k) => <label key={k} className="ws-check"><input type="checkbox" checked={form.classes.includes(k)} onChange={(e) => setForm({ ...form, classes: e.target.checked ? [...form.classes, k] : form.classes.filter((x) => x !== k) })} /> {CLASS_LABEL[k]}</label>)}
+          </fieldset>
+          <div className="ws-row">
+            <Btn onClick={() => void run(async () => {
+              const body = { name: form.name.trim(), provider: form.provider, enabled: form.enabled, allowed_data_classes: form.classes, models: form.models.split(",").map((m) => m.trim()).filter(Boolean) }
+              if (form.id) await ws.put(`/ai/connections/${encodeURIComponent(form.id)}`, body, form.revision)
+              else await ws.post("/ai/connections", body)
+              setForm(null)
+            }, "Saved.")}>Save connection</Btn>
+            <Btn variant="ghost" onClick={() => setForm(null)}>Cancel</Btn>
+          </div>
+        </div>
+      ) : <Btn variant="quiet" onClick={() => setForm({ name: "", provider: "anthropic_api", enabled: true, models: "claude-sonnet-5-5", classes: ["jd_public"] })}>Add connection</Btn>}
+      {note && <p className="ws-hint" role="status">{note}</p>}
+      {error && <Notice tone="error" title="Not saved">{error.message}</Notice>}
+    </div>
   )
 }
 
@@ -121,6 +210,8 @@ function AiUse() {
   const resolved = obj(d.resolved)
   const byArea = obj(d.usage_by_area)
   const setRoutes = (routes: Routes) => edit({ routes })
+  const connections = arr(d.connections).map(obj).filter((c) => str(c.id) !== "default").map((c) => ({ id: str(c.id), name: str(obj(c.data).name) }))
+  const problems = arr(d.route_problems).map(obj)
   const inEffect = (purpose: string) => {
     const r = obj(resolved[purpose]); const from = obj(r.resolved_from)
     return r.model ? `${str(r.model)} (${str(from.model)}) · ${String(r.max_tokens)} (${str(from.max_tokens)})` : ""
@@ -186,15 +277,19 @@ function AiUse() {
         <Field label="Calls per day" hint="1 to 1,000">{(i, dsc) => <input id={i} aria-describedby={dsc} type="number" min={1} max={1000} className="ws-input" value={current.daily_request_cap} onChange={(e) => edit({ daily_request_cap: Number(e.target.value) })} />}</Field>
         <Field label="Tokens per day" hint="1,000 to 2,000,000; each call reserves its full size first">{(i, dsc) => <input id={i} aria-describedby={dsc} type="number" min={1000} max={2000000} step={1000} className="ws-input" value={current.daily_token_cap} onChange={(e) => edit({ daily_token_cap: Number(e.target.value) })} />}</Field>
       </div>
+      <Connections onChanged={() => void ai.reload()} />
+      {problems.length > 0 && <Notice tone="warn" title="Some usages cannot run">
+        <ul className="ws-plain">{problems.map((p, i) => <li key={i}>{PURPOSE_LABEL[str(p.purpose)] ?? str(p.purpose)}: {str(p.code).replace(/_/g, " ")}</li>)}</ul>
+      </Notice>}
       {models.length > 0 && (
         <div className="ws-table-wrap">
           <table className="ws-table">
             <caption className="ws-label">Which model does what</caption>
-            <thead><tr><th scope="col">Usage</th><th scope="col">Model</th><th scope="col">Reply size</th><th scope="col">In effect</th><th scope="col">Used today</th></tr></thead>
+            <thead><tr><th scope="col">Usage</th><th scope="col">Connection</th><th scope="col">Model</th><th scope="col">Reply size</th><th scope="col">Daily budget</th><th scope="col">In effect</th><th scope="col">Used today</th></tr></thead>
             <tbody>
               <tr>
                 <th scope="row">Default</th>
-                <RouteFields label="Default" route={current.routes.default} models={models} allowSame={false}
+                <RouteFields label="Default" route={current.routes.default} models={models} allowSame={false} connections={connections} caps={false}
                   onChange={(r) => setRoutes({ ...current.routes, default: r })} />
                 <td></td><td></td>
               </tr>
@@ -208,13 +303,13 @@ function AiUse() {
                       {a.purposes.map((p) => (
                         <table key={p} className="ws-table"><tbody><tr>
                           <th scope="row" className="ws-min">{PURPOSE_LABEL[p] ?? p}</th>
-                          <RouteFields label={p} route={current.routes.purposes[p] ?? {}} models={models} allowSame
+                          <RouteFields label={p} route={current.routes.purposes[p] ?? {}} models={models} allowSame connections={connections}
                             onChange={(r) => setRoutes({ ...current.routes, purposes: { ...current.routes.purposes, [p]: r } })} />
                         </tr></tbody></table>
                       ))}
                     </details>
                   </th>
-                  <RouteFields label={a.label} route={current.routes.areas[a.id] ?? {}} models={models} allowSame
+                  <RouteFields label={a.label} route={current.routes.areas[a.id] ?? {}} models={models} allowSame connections={connections} caps
                     onChange={(r) => setRoutes({ ...current.routes, areas: { ...current.routes.areas, [a.id]: r } })} />
                   <td className="ws-min">{a.purposes[0] ? inEffect(a.purposes[0]) : ""}</td>
                   <td>{String(obj(byArea[a.id]).requests ?? 0)} calls</td>

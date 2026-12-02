@@ -84,6 +84,8 @@ _EGRESS_MESSAGES = {
     "blocked_egress_revoked": "AI use was switched off in Settings → AI use. Turn it on again to continue.",
     "blocked_data_class_not_permitted": "This AI task is not allowed by your AI use settings (task or data type not granted).",
     "blocked_budget": "Today's AI budget is used up. Raise the daily cap in Settings → AI use, or try again tomorrow.",
+    "blocked_route_not_configured": "This usage points to an AI connection that is missing, switched off or does not offer the chosen model. Fix it in Settings, AI use.",
+    "blocked_route_budget": "Today's budget for this usage is used up.",
 }
 
 
@@ -108,7 +110,13 @@ async def _reply_truncated(request: Request, error: llm.ReplyTruncated):
 @app.exception_handler(RequestValidationError)
 async def _validation_error(request: Request, error: RequestValidationError):
     # FastAPI's default validation body includes rejected input. Never reflect credentials.
-    if get_route_path(request.scope) in {"/api/auth/login", "/api/auth/signup"}:
+    path = get_route_path(request.scope)
+    if path.startswith("/api/workspace/ai/connections"):
+        # UC-10 R2: a connection key is write-only; a rejected request never echoes what was sent.
+        from fastapi.responses import JSONResponse
+        fields = sorted({".".join(str(p) for p in e.get("loc", ())[1:]) for e in error.errors()})
+        return JSONResponse(status_code=422, content={"detail": "invalid request", "fields": fields})
+    if path in {"/api/auth/login", "/api/auth/signup"}:
         from fastapi.responses import JSONResponse
         return JSONResponse(status_code=422, content={"detail": "Invalid credentials format or length."})
     return await request_validation_exception_handler(request, error)
@@ -164,13 +172,7 @@ async def current_user(forge_session: str | None = Cookie(default=None)) -> Asyn
     user = auth.user_for_session(forge_session)
     if user is None:
         raise HTTPException(401, "not authenticated")
-    backend = usersettings.get_backend(user.id)
-    key = usersettings.get_api_key(user.id)
-    model = usersettings.get_model(user.id)
-    if backend == "subscription" and user.role != "admin":
-        backend = "api"
-    llm.set_context(backend, key, model)
-    llm.set_owner(user.id)
+    workspace_ai.bind(user.id, user.role)   # UC-10 R2: same rules, shared with the background worker
     try:
         yield user
     finally:

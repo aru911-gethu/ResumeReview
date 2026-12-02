@@ -44,7 +44,19 @@ or another provider on its own.
 - Tests: `tests/test_ai_routing.py` (R1).
 
 ### R2 Named connections, keys and a budget per usage
-To be filled in when R2 lands.
+- The existing backend and key are the built-in connection `default`, built on read and never stored. Extra
+  connections are `model_connection` records; their keys are encrypted in `forge.db` table
+  `connection_secrets` under the same Fernet key, and key custody counts them.
+- A route may name a connection; area routes may carry daily caps. The gateway resolves the target per call:
+  missing, off, deleted, model not offered, or a CLI connection for a non-administrator → `blocked_route_not_configured`;
+  a connection that does not allow the data → `blocked_data_class_not_permitted`; a named connection never uses
+  the default key. Area caps are checked and reserved in the same transaction as the grant caps
+  (`blocked_route_budget`).
+- `workspace_ai.bind(owner, role)` sets the gateway context for a request (and, in R4, for the worker).
+- A reservation with 5,000 stored calls took 53 ms in the test run, so no store change was made.
+- Settings → AI use shows Connections (add, edit, replace key, test, delete) and a Connection column and
+  daily budget per area in the routing table, with a warning list of usages that cannot run.
+- Tests: `tests/test_ai_routing.py` (R2), including the test-gap additions.
 
 ### R4 AI work in the background queue
 To be filled in when R4 lands.
