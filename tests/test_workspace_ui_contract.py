@@ -260,3 +260,11 @@ def test_connection_row_shows_the_data_classes_it_may_receive():
 def test_used_today_per_area_shows_calls_and_tokens():
     text = SETTINGS_TSX.read_text(encoding="utf-8")
     assert "<td>{String(obj(byArea[a.id]).requests ?? 0)} calls · {Number(obj(byArea[a.id]).tokens ?? 0).toLocaleString()} tokens</td>" in text
+
+
+def test_older_jd_confirmation_label_follows_the_draft_confirmation_not_the_next_step_draft():
+    text = JOB_TSX.read_text(encoding="utf-8")
+    draft_row = text[text.index("interface DraftRow {"):text.index("interface ReleaseRow {")]
+    assert "confirmation_current?: boolean" in draft_row
+    assert '{d.confirmation_current === false && " · from an older JD confirmation"}' in text
+    assert '!d.current && " · from an older JD confirmation"' not in text

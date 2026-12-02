@@ -10,7 +10,7 @@ import { ApplicationRow, Applications } from "@/pages/workspace/ResumePreview"
 type Rec = WsRecord<Record<string, unknown>>
 
 interface DraftRow {
-  id: string; title: string; revision: number; updated_at: string; current: boolean; undecided: number
+  id: string; title: string; revision: number; updated_at: string; current: boolean; confirmation_current?: boolean; undecided: number
   gate_ready: boolean; blockers: number; review_notes: number; release_id: string | null; changed_since_release: boolean
   candidate: { id: string; status: string } | null
 }
@@ -156,7 +156,7 @@ function Drafts({ job }: { job: JobWorkspace }) {
           <li key={d.id} className="ws-index-item">
             <span className="ws-index-title">{d.title}</span>
             <span className="ws-index-meta">
-              revision {d.revision} · {d.undecided} undecided · {d.blockers} blocking{!d.current && " · from an older JD confirmation"}
+              revision {d.revision} · {d.undecided} undecided · {d.blockers} blocking{d.confirmation_current === false && " · from an older JD confirmation"}
               {d.changed_since_release && " · changed since its PDF was approved"}
             </span>
             <span className="ws-row">
