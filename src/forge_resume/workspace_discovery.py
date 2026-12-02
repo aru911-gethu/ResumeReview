@@ -756,6 +756,9 @@ def inbox(owner: int, intent_id: str, include_dismissed: bool = False) -> dict:
 
 MODEL_RANK = "discovery_model_rank"
 MODEL_LISTING_CHARS = 1500
+# Part of the opinion's input hash: raise it when the listing filter or the reason check changes, so an opinion
+# made under the older rules is made again instead of replayed.
+RANK_FILTER = "2"
 RANK_GUARD = (
     "You give an opinion on how well each job listing fits a person's career facts. Hard rules: use only the "
     "numbered FACTS list and cite the fact ids you used; never invent experience; give fit as strong, possible, "
@@ -807,7 +810,7 @@ def _rank_inputs(owner: int, intent_id: str) -> tuple[list[dict], list[dict], st
     focus = "\n".join(s["title"] + " " + s["text"][:300] for s in short)
     facts, block = tailor._prompt_facts(owner, focus)
     sha = career._canonical_sha({"intent_id": intent_id, "groups": [[s["group_id"], s["sha"]] for s in short],
-                                 "facts": sorted([e["id"], e["revision"]] for e in facts)})
+                                 "facts": sorted([e["id"], e["revision"]] for e in facts), "filter": RANK_FILTER})
     return short, facts, block, sha
 
 

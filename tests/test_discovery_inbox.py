@@ -408,6 +408,19 @@ def test_model_rank_is_cached_by_listing_and_fact_versions(client, pay_net, monk
     assert len(prompts) == 3
 
 
+def test_a_filter_change_makes_a_new_opinion(client, pay_net, monkeypatch):
+    _gh(client)
+    _check(client)
+    prompts = _capture(monkeypatch)
+    body = {"intent_id": _intent(client)["id"]}
+    first = client.post(f"{W}/inbox/model-rank", json=body).json()
+    assert client.post(f"{W}/inbox/model-rank", json=body).json()["replayed"] is True
+    monkeypatch.setattr(wd, "RANK_FILTER", "3")
+    again = client.post(f"{W}/inbox/model-rank", json=body).json()
+    assert first["replayed"] is False and again["replayed"] is False and len(prompts) == 2
+    assert again["input_sha256"] != first["input_sha256"] and len(store.list_records(1, wd.MODEL_RANK)) == 2
+
+
 def test_model_rank_failure_degrades_to_deterministic(client, pay_net, monkeypatch):
     _gh(client)
     _check(client)
