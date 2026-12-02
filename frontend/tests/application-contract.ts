@@ -7,6 +7,7 @@ console.log(JSON.stringify({
   prepared: create("prepared", false, "latest-fixture"),
   applied_unconfirmed: create("applied", false, "older-fixture"),
   applied_confirmed: create("applied", true, "older-fixture"),
+  shortlisted_confirmed: create("shortlisted", true, "older-fixture"),
   interviewing_confirmed: create("interviewing", true, "older-fixture"),
   withdrawn_before: create("withdrawn", false, "older-fixture"),
   later_stage: applicationPatchBody("offer", false),

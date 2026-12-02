@@ -548,7 +548,7 @@ def test_application_binds_release_and_records_explicit_stages(client, renderer)
     assert repeat.status_code == 201 and repeat.json()["id"] != app_record["id"]
 
 
-@pytest.mark.parametrize("stage", ["applied", "interviewing", "rejected", "offer"])
+@pytest.mark.parametrize("stage", ["applied", "shortlisted", "interviewing", "rejected", "offer"])
 def test_stale_release_allows_historical_stage_record_but_not_preparation(client, renderer, stage):
     fact, opp, draft = ready_resume(client)
     base = {"opportunity_id": opp["id"], "resume_id": draft["id"]}

@@ -23,7 +23,8 @@ def _bodies():
 
 def test_actual_application_builders_preserve_release_selection_and_user_assertion():
     bodies = _bodies()
-    for name in ("prepared", "applied_unconfirmed", "applied_confirmed", "interviewing_confirmed", "withdrawn_before"):
+    for name in ("prepared", "applied_unconfirmed", "applied_confirmed", "shortlisted_confirmed", "interviewing_confirmed",
+                 "withdrawn_before"):
         parsed = career.ApplicationIn.model_validate(bodies[name])
         assert parsed.resume_id == "resume-fixture"
         assert parsed.notes == "fixture note"
@@ -32,6 +33,7 @@ def test_actual_application_builders_preserve_release_selection_and_user_asserti
     assert "confirm_applied" not in bodies["prepared"]
     assert bodies["applied_unconfirmed"]["confirm_applied"] is False
     assert bodies["applied_confirmed"]["confirm_applied"] is True
+    assert bodies["shortlisted_confirmed"]["confirm_applied"] is True
     assert bodies["interviewing_confirmed"]["confirm_applied"] is True
     assert "confirm_applied" not in bodies["withdrawn_before"]
     assert career.ApplicationPatch.model_validate(bodies["later_stage"]).confirm_applied is False
