@@ -40,7 +40,7 @@ Records (owner-scoped, `workspace_store`): `discovery_source`, `discovery_run`, 
 | Handler | `discovery.rank` (uses_model, purpose `rank`, max_attempts 1); `discovery.daily_check` | S2.3, S2.4 |
 | CLI | `forge discover-run --owner N [--date YYYY-MM-DD]` (idempotency key `discover:N:YYYY-MM-DD`) | S2.4 |
 | Feature | `features.scheduled_source_checks` | S2.4 |
-| Route | POST `/discovery/prepare` `{group_ids (≤5, O11), lens, master_id?}` | S2.5 |
+| Route | POST `/discovery/prepare` `{group_ids (≤5, O11), lens, master_id?, intent_id?}` | S2.5 |
 | Queue | Today kinds `inbox_new`, `source_check_failed` after the UC-09 kinds | S2.6 |
 | Frontend | `JobInboxPage.tsx` at `#/opportunities/inbox` (`inbox` already reserved) | S2.2–S2.5 |
 
@@ -97,7 +97,7 @@ queue order tests.
   `automatic_crawling` stays false. The discovery page says reminders never fetch.
 - Tests: `tests/test_discovery_inbox.py` (S2.4); `REGISTERED_KINDS` updated.
 ### S2.5 From selected rows to prepared roles
-- POST `/discovery/prepare` `{group_ids (1 to 5, O11), lens, master_id?}`: per group, in one transaction, a group
+- POST `/discovery/prepare` `{group_ids (1 to 5, O11), lens, master_id?, intent_id?}`: per group, in one transaction, a group
   whose listing already has a role is `already_prepared`; otherwise the most recently checked member listing
   without an evaluation block becomes an unconfirmed role through `career._create_opportunity` (which already
   checks version, hash and freshness and writes the listed pay as `employer_listed`), the group's triage
@@ -135,8 +135,8 @@ queue order tests.
 5. S2.4: the date in the idempotency key is a UTC date (an IST run before 05:30 counts for the previous day).
    O5 (interval) is not answered; the owner creates the scheduler entry.
 6. S2.5: `OpportunityIn` uses `company`, `jd`, `url`, `discovery_*`; `_create_opportunity` already writes the
-   compensation with `basis: employer_listed`, so prepare does not write it again. `PrepareIn` has no
-   `intent_id`; the evaluable variant is chosen without a search's hard constraints. The "Create draft from
+   compensation with `basis: employer_listed`, so prepare does not write it again. `PrepareIn` had no
+   `intent_id`; the evaluable variant was chosen without a search's hard constraints. Review fix A5: optional `intent_id` (404 if unknown) makes each group use rank's `evaluable_variant_id` while still usable, and each result row names the copy used as `raw_listing_id`. The "Create draft from
    [master]" one-click needs a `next_step` change the step does not specify. Aggregator salaries (Adzuna) are
    labelled `employer_listed` as the step says. O11 (batch cap) not answered: 5.
 7. S2.6: `inbox_new` counts groups first seen after the previous check, across all searches (the step defines

@@ -548,7 +548,8 @@ def test_prepare_twice_creates_nothing_new(client, net):
     gids = _groups(client)
     first = _prepare(client, gids[:1]).json()["results"][0]
     again = _prepare(client, gids[:1]).json()["results"][0]
-    assert again == {"group_id": gids[0], "outcome": "already_prepared", "opportunity_id": first["opportunity_id"], "reason": None}
+    assert again == {"group_id": gids[0], "outcome": "already_prepared", "opportunity_id": first["opportunity_id"], "reason": None,
+                     "raw_listing_id": None}
     assert len(store.list_records(1, career.OPPORTUNITY)) == 1
 
 
@@ -560,6 +561,36 @@ def test_two_simultaneous_prepares_make_one_role(client, net):
     assert first["outcome"] == "created" and second["outcome"] == "already_prepared"
     assert second["opportunity_id"] == first["opportunity_id"]
     assert len(store.list_records(1, career.OPPORTUNITY)) == 1
+
+
+def _copy_on_new_source(client, run_key, listing):
+    source = _source(client, name=f"Pasted {run_key}", capability="manual_import", enabled=True)
+    out = client.post(f"{W}/sources/{source['id']}/runs",
+                      json={"run_key": run_key, "outcome": "succeeded", "listings": [listing]})
+    assert out.status_code == 201, out.text
+    [raw] = [r for r in store.list_records(1, wd.RAW) if r["data"]["source_id"] == source["id"]]
+    return raw["id"]
+
+
+@pytest.mark.parametrize("with_intent", [True, False])
+def test_prepare_with_a_search_uses_the_copy_rank_chose(client, monkeypatch, with_intent):
+    listing = {"employer": "Fixture Co", "title": "Technical Program Manager", "requisition_id": "REQ-401",
+               "raw": "Run incident reviews across engineering teams."}
+    ranked_copy = _copy_on_new_source(client, "paste-run-0001", {**listing, "employment_type": "full_time"})
+    later = wd.now() + timedelta(minutes=1)
+    monkeypatch.setattr(wd, "now", lambda: later)
+    latest_copy = _copy_on_new_source(client, "paste-run-0002", listing)
+    intent = _intent(client)
+    [item] = client.get(f"{W}/intents/{intent['id']}/results").json()["ranked"]
+    assert len(store.get(1, wd.GROUP, item["group_id"])["data"]["members"]) == 2
+    assert item["evaluable_variant_id"] == ranked_copy != latest_copy
+    assert _prepare(client, [item["group_id"]], intent_id="not-an-intent").status_code == 404
+    out = _prepare(client, [item["group_id"]], **({"intent_id": intent["id"]} if with_intent else {}))
+    assert out.status_code == 200, out.text
+    [row] = out.json()["results"]
+    role = store.get(1, career.OPPORTUNITY, row["opportunity_id"])["data"]
+    expected = ranked_copy if with_intent else latest_copy
+    assert row["outcome"] == "created" and row["raw_listing_id"] == expected == role["discovery_origin"]["raw_listing_id"]
 
 
 def test_prepare_rejects_more_than_the_batch_cap(client):

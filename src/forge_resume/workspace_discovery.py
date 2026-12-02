@@ -863,12 +863,14 @@ class PrepareIn(_Body):
     group_ids: list[str] = Field(min_length=1, max_length=MAX_PREPARE_BATCH)
     lens: str
     master_id: str | None = None
+    intent_id: str | None = None
 
 
-def _prepare_one(owner: int, actor: int, group_id: str, body: PrepareIn, roles_by_raw: dict) -> dict:
+def _prepare_one(owner: int, actor: int, group_id: str, body: PrepareIn, roles_by_raw: dict,
+                 preferred: str | None = None) -> dict:
     from . import workspace_career as career
 
-    result = {"group_id": group_id, "outcome": "blocked", "opportunity_id": None, "reason": None}
+    result = {"group_id": group_id, "outcome": "blocked", "opportunity_id": None, "reason": None, "raw_listing_id": None}
     try:
         group = store.get(owner, GROUP, group_id)
     except store.DomainError:
@@ -877,14 +879,14 @@ def _prepare_one(owner: int, actor: int, group_id: str, body: PrepareIn, roles_b
     existing = next((roles_by_raw[m] for m in members if m in roles_by_raw), None)
     if existing:
         return {**result, "outcome": "already_prepared", "opportunity_id": existing}
-    # The evaluable copy: open, recently checked, in an open group; the most recently checked one wins. (The same
-    # rule as rank's evaluable choice, without a search's soft scoring: prepare has no search.)
+    # The evaluable copy: open, recently checked, in an open group. The search's evaluable copy (`preferred`, the one
+    # the inbox row showed) wins while it is still usable; otherwise the most recently checked one.
     raws = [store.get(owner, RAW, m) for m in members]
     blocks = {r["id"]: evaluation_block(owner, r["id"], r["data"]) for r in raws}
     usable = sorted((r for r in raws if not blocks[r["id"]]), key=lambda r: (r["data"]["last_checked_at"], r["id"]))
     if not usable:
         return {**result, "reason": next(iter(blocks.values()), None) or "no listing to evaluate"}
-    raw = usable[-1]
+    raw = next((r for r in usable if r["id"] == preferred), usable[-1])
     data = raw["data"]
     try:
         with store.transaction():
@@ -906,7 +908,7 @@ def _prepare_one(owner: int, actor: int, group_id: str, body: PrepareIn, roles_b
         return {**result, "reason": str(error.detail)[:300]}
     for m in members:
         roles_by_raw[m] = role["id"]
-    return {**result, "outcome": "created", "opportunity_id": role["id"]}
+    return {**result, "outcome": "created", "opportunity_id": role["id"], "raw_listing_id": raw["id"]}
 
 
 def prepare(owner: int, actor: int, body: PrepareIn) -> dict:
@@ -917,12 +919,16 @@ def prepare(owner: int, actor: int, body: PrepareIn) -> dict:
     career._check_lens(body.lens)
     if body.master_id:
         store.get(owner, "master_resume", body.master_id)                    # 404 for a missing or foreign one
+    evaluable = {}
+    if body.intent_id:                                                      # rank 404s for a missing or foreign one
+        evaluable = {r["group_id"]: r["evaluable_variant_id"] for r in rank(owner, body.intent_id)["ranked"]}
     roles_by_raw = {}
     for role in store.list_records(owner, career.OPPORTUNITY):
         origin = role["data"].get("discovery_origin") or {}
         if origin.get("raw_listing_id"):
             roles_by_raw.setdefault(origin["raw_listing_id"], role["id"])
-    return {"results": [_prepare_one(owner, actor, gid, body, roles_by_raw) for gid in dict.fromkeys(body.group_ids)]}
+    return {"results": [_prepare_one(owner, actor, gid, body, roles_by_raw, evaluable.get(gid))
+                        for gid in dict.fromkeys(body.group_ids)]}
 
 
 def evaluation_block(owner: int, raw_listing_id: str, data: dict) -> str | None:
