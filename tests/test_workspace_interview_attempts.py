@@ -165,7 +165,8 @@ def test_feedback_flags_numbers_not_in_cited_facts(client, ai_on, monkeypatch):
 
     two = _ok(_attempt(client, pack, answer=answer), 201)
     claims = _ok(_feedback(client, two))["data"]["ai_feedback"]["unsupported_claims"]
-    assert claims == [{"quote": "cut repeat incidents by 30%", "why": "No fact you sent says this.", "source": "model"}]
+    assert claims == [{"quote": "cut repeat incidents by 30%", "why": "No fact you sent says this.", "source": "model"},
+                      {"quote": sentence, "why": "No fact you cited states 6.", "source": "server"}]
     assert len(seen) == 2
     text = str(_ok(_attempts(client, pack))).lower()
     assert "probability" not in text and "chance" not in text and "readiness" not in text and "score" not in text
@@ -259,6 +260,30 @@ def test_pack_and_feedback_prompts_withhold_pay_lines_and_keep_blocks_closed(cli
     assert f"[R3] (must; match: unknown) {tailor.PAY_WITHHELD}" in pack_call["user"]
     assert f"[m-2] {tailor.PAY_WITHHELD}" in pack_call["user"]
     assert f"<question>\n{tailor.PAY_WITHHELD}\n</question>" in feedback_call["user"]
+
+
+def test_feedback_sends_the_questions_facts_and_the_releases_facts_only(client, ai_on, monkeypatch):
+    ai_on(**FEEDBACK_AI)
+    plan = _fact(client, "Planned quarterly platform releases with the release managers")
+    hidden = _fact(client, "Planned platform releases for the secret Falcon programme")
+    job = _sent(client, last_match=_match(3, "partial", [plan["id"], hidden["id"]], "wording"))
+    workspace_ai.set_fact_excluded(1, 1, hidden["id"], True)
+    decoys = [_fact(client, f"Planned platform releases and release trains for {team}")
+              for team in ("payments", "search", "identity")]
+    pack = _pack(client, job)
+    question = next(q for q in pack["data"]["questions"]
+                    if q["basis"]["requirement_index"] == 3 and q["group"] == "role")
+    assert question["basis"]["fact_ids"] == [plan["id"], hidden["id"]]
+    assert [r["evidence_id"] for r in job["app"]["data"]["package"]["fact_refs"]] == [job["fact"]["id"]]
+    seen = _fake(monkeypatch, {"suggestions": ["Name the release."]})
+    answer = "I planned platform releases with release trains."
+    one = _ok(_attempt(client, pack, question_id=question["id"], answer=answer), 201)
+    feedback = _ok(_feedback(client, one))["data"]["ai_feedback"]
+    [call] = seen
+    assert _sent_ids(call["user"]) == [plan["id"], job["fact"]["id"]] == feedback["fact_ids_sent"]
+    for other in (hidden, job["near"], *decoys):
+        assert other["id"] not in call["user"]
+    assert "Falcon" not in call["user"] and "release trains for" not in call["user"]
 
 
 def test_feedback_is_one_call_then_replayed(client, ai_on, model):

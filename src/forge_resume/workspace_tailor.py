@@ -370,6 +370,26 @@ def _prompt_facts(owner: int, focus: str) -> tuple[list[dict], str]:
     return facts, "\n".join(lines)
 
 
+def prompt_facts_by_id(owner: int, fact_ids) -> tuple[list[dict], str]:
+    """The facts a prompt must hold, by ID, in the order given and each once: the rules and line format of
+    `_prompt_facts` (usable, not excluded by the owner, no salary line), at most MAX_FACTS_IN_PROMPT."""
+    from . import workspace_ai
+
+    excluded = workspace_ai.excluded_fact_ids(owner)
+    facts = []
+    for fact_id in dict.fromkeys(fact_ids):
+        try:
+            evidence = store.get(owner, career.EVIDENCE, fact_id)
+        except store.DomainError:
+            continue
+        if usable(evidence) and fact_id not in excluded and not owner_pay(fact_text(evidence)):
+            facts.append(evidence)
+    facts = facts[:MAX_FACTS_IN_PROMPT]
+    lines = [f"[{e['id']}] ({'confirmed' if e['data']['status'] == 'approved' else 'unconfirmed'}) "
+             f"{prompt_fact_text(e)}" for e in facts]
+    return facts, "\n".join(lines)
+
+
 def _clean_ids(ids: list[str], facts: list[dict]) -> list[str]:
     known = {e["id"] for e in facts}
     return list(dict.fromkeys(i for i in ids if i in known))[:5]

@@ -6,14 +6,15 @@
 * The template producer makes no model call. A talking point is the title and first sentence of a usable fact,
   with its ID; a gap question has none. No score and no hiring prediction. Nothing here changes an application.
 * The model producer (UC-12 S3.3) runs only behind the grant and outside any transaction. Its prompt holds the
-  requirement lines with kind and match, the released lines that cite facts, and `tailor._prompt_facts`: no pay,
-  no preferences, no JD body. Its reply is cleaned by code; when it cannot be used the template pack is stored
-  with `fallback_reason`.
+  requirement lines with kind and match, the released lines that cite facts, the facts those and the matches cite
+  (`tailor.prompt_facts_by_id`), then `tailor._prompt_facts`: no pay, no preferences, no JD body. Its reply is
+  cleaned by code; when it cannot be used the template pack is stored with `fallback_reason`.
 * The same inputs return the current pack; a new pack supersedes the older ones of its application and keeps the
   owner's company notes. Notes are the owner's own text, never model output and never sent to a model.
 * Mock interview (UC-12 S3.4): an attempt is append-only; a retry is a new attempt with the next sequence. The
   owner's self-review and the AI feedback are written onto the attempt, never its answer. Feedback is one model
-  call (purpose `interview_feedback`), replayed on the next click; the server flags every number in the answer that
+  call (purpose `interview_feedback`) that holds only the facts of the question's basis and of the sent release,
+  replayed on the next click; the server flags every number in the answer that
   no cited fact states, whatever the model says. An answer is not evidence: save-as-fact makes a staged, private
   fact. Attempts are not `practice_attempt` records and never reach the learning assessment.
 """
@@ -336,7 +337,9 @@ def _model_draft(owner: int, inputs: dict) -> dict:
     lines = [(s, ids) for s, ids in inputs["lines"] if ids and not excluded & set(ids)][:MAX_PROMPT_LINES]
     requirements = inputs["requirements"]
     focus = "\n".join([r["text"] for r in requirements] + [s["selected_text"] or "" for s, _ in lines])
-    facts, block = tailor._prompt_facts(owner, focus)
+    cited = [i for m in inputs["matches"] for i in m.get("fact_ids") or []] + [i for _, ids in lines for i in ids]
+    ranked, _ = tailor._prompt_facts(owner, focus)
+    facts, block = tailor.prompt_facts_by_id(owner, [*cited, *(e["id"] for e in ranked)])
     user, sent_text = _model_prompt(requirements, {m["requirement_index"]: m for m in inputs["matches"]}, lines,
                                     facts, block)
     reply, reason = None, None
@@ -569,12 +572,14 @@ def feedback(owner: int, actor: int, attempt_id: str, force: bool = False) -> tu
         attempt = store.get(owner, ATTEMPT, attempt_id)
         if attempt["data"]["ai_feedback"] and not force:
             return attempt, True
-        question = _question_of(store.get(owner, PACK, attempt["data"]["pack_id"]), attempt["data"]["question_id"])
+        pack = store.get(owner, PACK, attempt["data"]["pack_id"])
+        question = _question_of(pack, attempt["data"]["question_id"])
+        package = store.get(owner, career.APPLICATION, pack["data"]["application_id"])["data"]["package"]
     answer = attempt["data"]["answer"]
     if tailor.owner_pay(answer):
         raise store.DomainError(422, "salary details are never sent to the model; answer again without them")
-    facts, block = tailor._prompt_facts(owner, "\n".join([question["text"], answer,
-                                                          *(p["text"] for p in question["talking_points"])]))
+    released = [ref["evidence_id"] for ref in package.get("fact_refs") or []]
+    facts, block = tailor.prompt_facts_by_id(owner, [*question["basis"]["fact_ids"], *released])
     sent = {e["id"] for e in facts}
     points = [(i, p) for i, p in enumerate(question["talking_points"]) if p["fact_ids"] and set(p["fact_ids"]) <= sent]
     user, sent_text = _feedback_prompt(question, answer, points, facts, block)

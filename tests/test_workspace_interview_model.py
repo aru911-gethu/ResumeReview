@@ -109,6 +109,20 @@ def test_model_pack_prompt_has_no_pay_preferences_or_jd_body(client, ai_on, monk
     assert again.status_code == 200 and again.json()["id"] == made["id"] and len(seen) == 1
 
 
+def test_model_pack_prompt_holds_every_cited_fact(client, ai_on, monkeypatch):
+    ai_on()
+    job = _sent(client)
+    others = [_fact(client, f"Wrote director updates on incident reviews, robotics and platform releases for {team}")
+              for team in ("payments", "search", "identity", "billing")]
+    monkeypatch.setattr(tailor, "MAX_FACTS_IN_PROMPT", 3)
+    seen = _fake(monkeypatch, [{"group": "behavioural", "text": "Tell me about a hard trade-off you made."}])
+    made = _ok(client.post(_url(job), headers=H(), json={"producer": "model"}), 201)
+    sent = _sent_ids(seen[0]["user"])
+    assert sent[:2] == [job["fact"]["id"], job["near"]["id"]] and len(sent) == 3
+    assert sent[2] in {o["id"] for o in others}
+    assert made["data"]["fact_ids_sent"] == sent
+
+
 def test_model_reply_is_cleaned_by_code(client, ai_on, monkeypatch):
     ai_on()
     job = _sent(client)
