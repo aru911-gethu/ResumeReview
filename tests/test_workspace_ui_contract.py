@@ -275,3 +275,13 @@ def test_next_step_link_is_only_an_in_app_hash_link():
     overview = text[text.index("function Overview("):text.index("function TracePanel(")]
     assert overview.count("href={step.href}") == 1
     assert ': str(step.href).startsWith("#/") ? <a className="ws-btn ws-btn--primary" href={step.href}>{label}</a> : <button type="button" className="ws-btn ws-btn--primary" disabled>{label}</button>)}' in overview
+
+
+CAREER_TSX = FRONTEND / "pages" / "workspace" / "CareerEvidencePage.tsx"
+
+
+def test_fact_policy_read_failure_shows_the_error_not_may_be_sent_to_ai():
+    text = CAREER_TSX.read_text(encoding="utf-8")
+    assert text.count('label={excluded ? "never sent to AI" : "may be sent to AI"}') == 1
+    assert '{policy.error ? <ErrorNotice error={policy.error} what="whether this fact may be sent to AI" /> : <StatusTag status={excluded ? "blocked" : "validated"} label={excluded ? "never sent to AI" : "may be sent to AI"} />}' in text
+    assert "<input type=\"checkbox\" checked={excluded} disabled={busy || policy.loading || Boolean(policy.error)}" in text

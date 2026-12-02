@@ -294,9 +294,9 @@ function EvidenceDetail({ id, onChanged }: { id: string; onChanged: () => void }
       {status === "approved" && <Notice tone="good" title="Approved by you">This is your assertion. It has not been independently verified.</Notice>}
       {(status === "revoked" || status === "disputed") && <Notice tone="warn" title={`Evidence ${status}`}>Outputs that relied on it should be treated as stale.</Notice>}
       <div className="ws-row">
-        <StatusTag status={excluded ? "blocked" : "validated"} label={excluded ? "never sent to AI" : "may be sent to AI"} />
+        {policy.error ? <ErrorNotice error={policy.error} what="whether this fact may be sent to AI" /> : <StatusTag status={excluded ? "blocked" : "validated"} label={excluded ? "never sent to AI" : "may be sent to AI"} />}
         <label className="ws-check">
-          <input type="checkbox" checked={excluded} disabled={busy || policy.loading}
+          <input type="checkbox" checked={excluded} disabled={busy || policy.loading || Boolean(policy.error)}
             onChange={(e) => void setExcluded(e.target.checked)} /> Never send this fact to AI
         </label>
       </div>
