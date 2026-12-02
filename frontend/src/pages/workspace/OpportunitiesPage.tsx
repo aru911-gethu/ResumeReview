@@ -258,6 +258,7 @@ export function OpportunityDetail({ id, onChanged }: { id: string; onChanged: ()
       const next = await ws.post<Opp>(path, body, r.revision)
       if (next && typeof next === "object" && "revision" in next) rec.replace(next)
       else await rec.reload()
+      setFitNote("")
       after()
       onChanged()
     } catch (err) {

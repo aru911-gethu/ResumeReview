@@ -341,3 +341,13 @@ def test_suggest_fit_note_survives_the_remount_its_own_proposal_causes():
     detail = page[page.index("export function OpportunityDetail("):]
     assert detail.index('const [fitNote, setFitNote] = useState("")') < detail.index('if (rec.loading && !rec.data) return <Loading what="the role" />')
     assert "<FitPanel key={r.revision} id={id} opportunity={r} " in detail and "note={fitNote} onNote={setFitNote} />" in detail
+
+
+def test_suggest_fit_note_is_cleared_by_a_later_saved_change_on_the_role():
+    page = OPPORTUNITIES_TSX.read_text(encoding="utf-8")
+    detail = page[page.index("export function OpportunityDetail("):]
+    send = detail[detail.index("async function send("):detail.index("const draftFor = ")]
+    saved = send[send.index("const next = await ws.post<Opp>(path, body, r.revision)"):send.index("} catch (err) {")]
+    assert 'setFitNote("")' in saved                       # only after the write succeeded
+    assert 'setFitNote("")' not in send[:send.index("const next = await ws.post<Opp>(path, body, r.revision)")]
+    assert "void send(\n                  `/opportunities/${encodeURIComponent(id)}/matches`," in detail
