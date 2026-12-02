@@ -89,7 +89,7 @@ function Overview({ job }: { job: JobWorkspace }) {
       <h2 id="job-next" className="ws-h2">Next step</h2>
       {label && (step.blocked
         ? <button type="button" className="ws-btn ws-btn--primary" disabled>{label} — PDF service is not running</button>
-        : <a className="ws-btn ws-btn--primary" href={step.href}>{label}</a>)}
+        : str(step.href).startsWith("#/") ? <a className="ws-btn ws-btn--primary" href={step.href}>{label}</a> : <button type="button" className="ws-btn ws-btn--primary" disabled>{label}</button>)}
       <p className="ws-hint">{step.reason}</p>
       <ul className="ws-plain">
         <li>Fit ({job.fit.work.state.replace(/_/g, " ")}): {all.direct ?? 0} direct, {all.partial ?? 0} partial, {all.adjacent ?? 0} adjacent, {all.none ?? 0} none, {all.unknown ?? 0} not assessed, of {job.opportunity.requirement_count} requirements.</li>

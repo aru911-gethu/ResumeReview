@@ -268,3 +268,10 @@ def test_older_jd_confirmation_label_follows_the_draft_confirmation_not_the_next
     assert "confirmation_current?: boolean" in draft_row
     assert '{d.confirmation_current === false && " · from an older JD confirmation"}' in text
     assert '!d.current && " · from an older JD confirmation"' not in text
+
+
+def test_next_step_link_is_only_an_in_app_hash_link():
+    text = JOB_TSX.read_text(encoding="utf-8")
+    overview = text[text.index("function Overview("):text.index("function TracePanel(")]
+    assert overview.count("href={step.href}") == 1
+    assert ': str(step.href).startsWith("#/") ? <a className="ws-btn ws-btn--primary" href={step.href}>{label}</a> : <button type="button" className="ws-btn ws-btn--primary" disabled>{label}</button>)}' in overview
