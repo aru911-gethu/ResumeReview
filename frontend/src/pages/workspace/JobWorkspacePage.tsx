@@ -1,6 +1,6 @@
 // UC-09 S1.7: one screen per job. Reads GET /opportunities/{id}/workspace (read-only aggregate) and reuses the
 // existing role detail and application form; it never writes on its own.
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useResource } from "@/hooks/useResource"
 import { href } from "@/hooks/useHashRoute"
 import { arr, obj, reasonText, str, when, ws, WsError, type WsRecord } from "@/lib/workspace"
@@ -261,6 +261,155 @@ function basisText(q: PackQuestion): string {
   return ""
 }
 
+// UC-12 S3.4: the mock interview on the current pack, one question at a time. The timer only measures; the owner's own
+// verdict works with AI off, and AI feedback is advice on one answer, never a score.
+interface AttemptData {
+  pack_id: string; question_id: string; sequence: number; answer: string; duration_seconds: number; revealed: boolean
+  created_at: string
+  self_review: { verdict: string; note: string | null; at: string } | null
+  ai_feedback: {
+    covered_points: number[]; missing_points: number[]; unsupported_claims: { quote: string; why: string; source: string }[]
+    suggestions: string[]; fact_ids: string[]
+  } | null
+}
+type Attempt = WsRecord<AttemptData>
+const VERDICTS = [["strong", "Strong"], ["ok", "OK"], ["weak", "Weak"]] as const
+const MAX_DURATION = 86_400
+
+function clock(seconds: number): string {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
+}
+
+function verdictLabel(verdict: string): string {
+  return VERDICTS.find(([v]) => v === verdict)?.[1] ?? verdict
+}
+
+function MockInterview({ pack, aiOn, startedAt, onClose }: { pack: PackView; aiOn: boolean; startedAt: number; onClose: () => void }) {
+  const questions = pack.data.questions
+  const [index, setIndex] = useState(0)
+  const [answer, setAnswer] = useState("")
+  const [revealed, setRevealed] = useState(false)
+  const [start, setStart] = useState(startedAt)
+  const [now, setNow] = useState(startedAt)
+  const [attempt, setAttempt] = useState<Attempt | null>(null)
+  const [fact, setFact] = useState<WsRecord | null>(null)
+  const [busy, setBusy] = useState("")
+  const [error, setError] = useState<WsError | null>(null)
+  const done = index >= questions.length
+  const attempts = useResource<Attempt[]>(done ? `/interview-packs/${encodeURIComponent(pack.id)}/attempts` : null)
+  useEffect(() => {
+    if (attempt || done) return
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [attempt, done])
+  async function run(label: string, fn: () => Promise<void>) {
+    setBusy(label); setError(null)
+    try { await fn() } catch (err) { setError(err instanceof WsError ? err : new WsError(String(err), 0, null)) } finally { setBusy("") }
+  }
+  const save = (q: PackQuestion) => run("save", async () => {
+    const seconds = Math.min(MAX_DURATION, Math.max(0, Math.round((Date.now() - start) / 1000)))
+    setAttempt(await ws.post<Attempt>(`/interview-packs/${encodeURIComponent(pack.id)}/attempts`, { question_id: q.id, answer, duration_seconds: seconds, revealed }))
+  })
+  const review = (current: Attempt, verdict: string) => run(verdict, async () => {
+    setAttempt(await ws.post<Attempt>(`/interview-attempts/${encodeURIComponent(current.id)}/self-review`, { verdict }, current.revision))
+  })
+  const askAi = (current: Attempt) => run("feedback", async () => {
+    setAttempt(await ws.post<Attempt>(`/interview-attempts/${encodeURIComponent(current.id)}/feedback`, {}))
+  })
+  const saveFact = (current: Attempt, q: PackQuestion) => run("fact", async () => {
+    setFact(await ws.post<WsRecord>(`/interview-attempts/${encodeURIComponent(current.id)}/save-as-fact`, { title: q.text.slice(0, 500), text: current.data.answer }))
+  })
+  const goTo = (next: number) => {
+    const t = Date.now()
+    setIndex(next); setAnswer(""); setRevealed(false); setAttempt(null); setFact(null); setError(null); setStart(t); setNow(t)
+  }
+  if (done) {
+    const latest = new Map((attempts.data ?? []).map((a): [string, Attempt] => [a.data.question_id, a]))
+    const answered = questions.flatMap((q) => {
+      const a = latest.get(q.id)
+      return a ? [{ q, a }] : []
+    })
+    return (
+      <div>
+        <h3 className="ws-h3">Mock interview summary</h3>
+        {attempts.error && <ErrorNotice error={attempts.error} what="your answers" onRetry={() => void attempts.reload()} />}
+        {!attempts.data ? !attempts.error && <Loading what="your answers" /> : <>
+          <p>{answered.length} of {questions.length} questions answered.</p>
+          <ol className="ws-plain">
+            {answered.map(({ q, a }) => {
+              const claims = a.data.ai_feedback?.unsupported_claims ?? []
+              return (
+                <li key={q.id}>
+                  <p>{q.text}</p>
+                  <p className="ws-meta">Your verdict: {a.data.self_review ? verdictLabel(a.data.self_review.verdict) : "not given"} · {clock(a.data.duration_seconds)}{a.data.revealed ? " · talking points shown" : ""}</p>
+                  {claims.length > 0 && (
+                    <ul className="ws-plain">
+                      {claims.map((c, i) => <li key={i}>Not supported by your facts: “{c.quote}”. {c.why}</li>)}
+                    </ul>
+                  )}
+                </li>
+              )
+            })}
+          </ol>
+        </>}
+        <div className="ws-row">
+          <Btn variant="quiet" onClick={() => goTo(0)}>Practise again</Btn>
+          <Btn variant="ghost" onClick={onClose}>Back to the pack</Btn>
+        </div>
+      </div>
+    )
+  }
+  const q = questions[index]
+  const seconds = attempt ? attempt.data.duration_seconds : Math.max(0, Math.round((now - start) / 1000))
+  const fb = attempt?.data.ai_feedback ?? null
+  const covered = fb ? q.talking_points.filter((_, i) => fb.covered_points.includes(i)) : []
+  const missing = fb ? q.talking_points.filter((_, i) => fb.missing_points.includes(i)) : []
+  const last = index + 1 >= questions.length
+  return (
+    <div>
+      <h3 className="ws-h3">Mock interview</h3>
+      <p className="ws-meta">Question {index + 1} of {questions.length} · {clock(seconds)}</p>
+      {error && <ErrorNotice error={error} what="the mock interview" />}
+      <p>{q.text}</p>
+      {basisText(q) && <p className="ws-meta">{basisText(q)}</p>}
+      <Field label="Your answer">
+        {(i) => <textarea id={i} className="ws-input ws-textarea" rows={6} value={attempt ? attempt.data.answer : answer} readOnly={!!attempt} onChange={(e) => setAnswer(e.target.value)} />}
+      </Field>
+      {q.talking_points.length > 0 && (revealed || attempt
+        ? <ul className="ws-plain">
+            {q.talking_points.map((t, i) => (
+              <li key={i}>
+                {t.text} {t.fact_ids.map((f) => <a key={f} href={href("evidence", f)}>View fact</a>)}
+              </li>
+            ))}
+          </ul>
+        : <Btn variant="quiet" onClick={() => setRevealed(true)}>Show talking points</Btn>)}
+      {!attempt && <Btn disabled={!!busy || !answer.trim()} onClick={() => void save(q)}>{busy === "save" ? "Saving…" : "Save answer"}</Btn>}
+      {attempt && <>
+        <div className="ws-row" role="group" aria-label="Your verdict on this answer">
+          {VERDICTS.map(([v, label]) => (
+            <Btn key={v} variant="quiet" aria-pressed={attempt.data.self_review?.verdict === v} disabled={!!busy} onClick={() => void review(attempt, v)}>{label}</Btn>
+          ))}
+          {aiOn && !fb && <Btn variant="quiet" disabled={!!busy} onClick={() => void askAi(attempt)}>{busy === "feedback" ? "AI is reading…" : "Get AI feedback"}</Btn>}
+          <Btn variant="ghost" disabled={!!busy || !!fact} onClick={() => void saveFact(attempt, q)}>{busy === "fact" ? "Saving…" : "Save my answer as a fact"}</Btn>
+        </div>
+        {fact && <Notice tone="good" title="Saved as a private, staged fact"><p><a href={href("evidence", fact.id)}>View fact</a></p></Notice>}
+        {fb && <>
+          <h4 className="ws-h3">AI feedback, not a score</h4>
+          {covered.length > 0 && <><p className="ws-meta">Talking points you covered</p><ul className="ws-plain">{covered.map((t, i) => <li key={i}>{t.text}</li>)}</ul></>}
+          {missing.length > 0 && <><p className="ws-meta">Talking points you missed</p><ul className="ws-plain">{missing.map((t, i) => <li key={i}>{t.text}</li>)}</ul></>}
+          {fb.unsupported_claims.length > 0 && <><p className="ws-meta">Not supported by your facts</p><ul className="ws-plain">{fb.unsupported_claims.map((c, i) => <li key={i}>“{c.quote}”. {c.why}</li>)}</ul></>}
+          {fb.suggestions.length > 0 && <><p className="ws-meta">Suggestions</p><ul className="ws-plain">{fb.suggestions.map((s, i) => <li key={i}>{s}</li>)}</ul></>}
+        </>}
+      </>}
+      <div className="ws-row">
+        <Btn variant={attempt ? "primary" : "quiet"} disabled={!!busy} onClick={() => goTo(index + 1)}>{last ? "See summary" : "Next question"}</Btn>
+        {!last && <Btn variant="ghost" disabled={!!busy} onClick={() => goTo(questions.length)}>End and see summary</Btn>}
+      </div>
+    </div>
+  )
+}
+
 function Interview({ app, onChanged }: { app: AppRow; onChanged: () => void }) {
   const path = `/applications/${encodeURIComponent(app.id)}/interview-pack`
   const pack = useResource<PackView>(path)
@@ -269,6 +418,7 @@ function Interview({ app, onChanged }: { app: AppRow; onChanged: () => void }) {
   const [busy, setBusy] = useState("")
   const [error, setError] = useState<WsError | null>(null)
   const [notes, setNotes] = useState<string | null>(null)
+  const [mock, setMock] = useState<number | null>(null)
   async function run(label: string, fn: () => Promise<void>) {
     setBusy(label); setError(null)
     try { await fn() } catch (err) { setError(err instanceof WsError ? err : new WsError(String(err), 0, null)) } finally { setBusy("") }
@@ -294,11 +444,12 @@ function Interview({ app, onChanged }: { app: AppRow; onChanged: () => void }) {
       {error && <ErrorNotice error={error} what="the interview pack" />}
       {!p && pack.error && pack.error.status !== 404 && <ErrorNotice error={pack.error} what="the interview pack" onRetry={() => void pack.reload()} />}
       {!p && pack.error?.status === 404 && <Empty title="No interview pack yet" action={buildButton} />}
-      {p && <>
+      {p && mock !== null && <MockInterview key={p.id} pack={p} aiOn={aiOn} startedAt={mock} onClose={() => setMock(null)} />}
+      {p && mock === null && <>
         <p className="ws-meta">{p.data.producer === "model" ? "Questions written by AI · " : "Template questions, no AI · "}Built {when(p.data.created_at)} from the PDF you sent · application <StatusTag status={app.stage} /></p>
         {p.data.fallback_reason && <p className="ws-meta">AI was not used: {p.data.fallback_reason.replace(/_/g, " ")}.</p>}
         {stale.length > 0 ? <Notice tone="warn" title="This pack may be out of date"><p>{stale.join("; ")}</p>{buildButton}</Notice> : aiOn && p.data.producer !== "model" && buildButton}
-        <Btn disabled>Start mock interview</Btn>
+        <Btn variant="quiet" disabled={!!busy || p.data.questions.length === 0} onClick={() => setMock(Date.now())}>Start mock interview</Btn>
         {PACK_GROUPS.map(([group, label]) => {
           const questions = p.data.questions.filter((q) => q.group === group)
           if (questions.length === 0) return null

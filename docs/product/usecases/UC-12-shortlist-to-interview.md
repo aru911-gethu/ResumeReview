@@ -126,6 +126,11 @@ Existing tests that could be affected: `test_workspace_ui_contract.py::test_stag
 - Today: `interview_prep` right after `release_stale`, one per application at `shortlisted` or `interviewing` with
   no current pack ("Build your interview pack.") or with a current pack and no attempt on it ("Start your mock
   interview."), href `#/opportunities/<id>/interview` (gap 23).
+- Frontend (`JobWorkspacePage.tsx`, `MockInterview`): "Start mock interview" on the Interview tab hides the pack
+  and shows one question at a time with a text box and a timer that only measures (gap 25); "Show talking points"
+  before saving is sent as `revealed: true`; after "Save answer", Strong/OK/Weak with If-Match, "Get AI feedback"
+  only when AI is on (shown under "AI feedback, not a score") and "Save my answer as a fact". The summary lists the
+  questions answered, the owner's verdicts and any unsupported claims, from the latest attempt per question.
 - Tests (`tests/test_workspace_interview_attempts.py`): `test_attempts_are_append_only_and_owner_scoped`,
   `test_self_review_works_with_ai_off`, `test_feedback_flags_numbers_not_in_cited_facts`,
   `test_feedback_prompt_has_no_pay`, `test_feedback_is_one_call_then_replayed`,
@@ -183,3 +188,6 @@ Existing tests that could be affected: `test_workspace_ui_contract.py::test_stag
 23. S3.4: only attempts on the current pack count for Today; after a new pack, `interview_prep` asks again.
 24. S3.4: a server claim quotes the sentence of the answer that holds the number, one claim per number; a kept model
     claim whose quote holds the number stands instead.
+25. S3.4 frontend: the timer starts when a question is shown and stops at "Save answer"; it never limits the
+    answer. "Save my answer as a fact" titles the fact with the question text (the owner can edit the staged
+    fact). The step names no save-as-fact control; one is offered so the route is reachable.
