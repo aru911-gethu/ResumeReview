@@ -255,6 +255,23 @@ def test_owner_pay_in_other_words_never_reaches_a_prompt(ai_client, monkeypatch)
     assert [s["purpose"] for s in seen] == ["tailor"]
 
 
+@pytest.mark.parametrize("text", [
+    "I earn ₹40 lakh", "I make $150k", "currently drawing 40 L", "I am paid 38 lakh a year", "expecting a 50% hike",
+    "a 30% hike on my current package", "my package is 41 fixed",
+])
+def test_owner_pay_with_a_verb(text):
+    assert tailor.owner_pay(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Saved ₹40 lakh for the client", "Made $2M in savings", "Generated $5M revenue", "Cut cloud spend by 30%",
+    "Drew up the launch plan", "Earned the AWS certification", "Hiked across 3 regions to audit sites",
+    "Packaged the release in 2 days",
+])
+def test_owner_achievements_are_not_pay(text):
+    assert not tailor.owner_pay(text)
+
+
 def test_extract_requirements_sends_no_pay_and_keeps_the_jd_inside_its_block(client, monkeypatch):
     seen = []
 

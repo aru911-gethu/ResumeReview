@@ -39,7 +39,11 @@ _MONEY_FIGURE = (r"(?:[₹$€£¥]\s?\d|\d(?:[\d,.]*\d)?\s?(?:k|mn|m|cr|l|lakhs
 # Never send these to a model (standing rule): salary/compensation lines.
 _PRIVATE = re.compile(r"\b(salary|ctc|lpa|compensation|expected pay|notice period)\b", re.I)
 _OWNER_PAY = re.compile(r"\b(?:(?:my|current|present|last[- ]drawn)\s+(?:pay|package|remuneration|wages?|stipend)"
-                        r"|take[- ]home|in[- ]hand|base\s+pay|(?:fixed|variable)\s+pay|pay\s+(?:range|band|scale|package))\b",
+                        r"|take[- ]home|in[- ]hand|base\s+pay|(?:fixed|variable)\s+pay|pay\s+(?:range|band|scale|package))\b"
+                        r"|\b(?:i\s+(?:currently\s+)?(?:earn|make|draw)|i\s+(?:am|get)\s+paid|i'm\s+paid|earning|drawing)\b"
+                        rf"[\s:~-]*(?:(?:about|around|roughly|nearly|over|approx\.?|up\s+to|a|an|of)\s+)*{_MONEY_FIGURE}"
+                        r"|\d\s?%\s*(?:\w+\s+)?(?:hike|raise|increment)\b|\b(?:hike|raise|increment)\s+(?:of\s+)?\d[\d.]*\s?%"
+                        r"|\bpackage\s+(?:is|was|of)\s+(?:(?:about|around|approx\.?|rs\.?|inr)\s*)*[₹$€£¥]?\s?\d",
                         re.I)
 _BULLET = re.compile(r"^\s*[-•]\s+")
 # Pay wording in text an employer wrote: a listing, a job description, a confirmed requirement, a job title.
