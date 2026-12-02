@@ -151,7 +151,31 @@ Existing tests that could be affected:
 - Tests: `tests/test_workspace_skills.py` (`test_demand_counts_only_current_confirmations`,
   `test_demand_scope_filters_roles`, `test_demand_reports_unassigned_requirements`).
 ### S4.3 Send each gap to the right action
-To be filled in when S4.3 lands.
+- `workspace_skills.gap_actions(owner, opportunity_id=None)` and GET `/learning/gap-actions?opportunity_id=` make no
+  model call. One item per requirement whose current match has a gap, in requirement order: `{opportunity_id,
+  requirement_index, requirement, skill_id, gap_type, action}` plus the action's fields. `skill_id` is the
+  requirement's first live skill (a merged ID reads as its target). `gap_type` `none` gives no item (gap 7).
+- `wording` → `reword`: `href` `#/resumes/<id>` and `section_id` of the line S1.8 links to the requirement in the
+  role's current draft (the newest one bound to the current confirmation; a line chosen for the requirement before
+  one that shares a fact). With no such line, `href` is the job's résumé tab `#/opportunities/<id>/resume`.
+  `conceptual-knowledge` → `plan_item` (a `note` when the requirement has no skill). `real-experience` → `none` with
+  "Experience gap. Study does not close it."; `constraint` → `none` with the match `reason`; `unknown` → `none` with
+  "Gap type not set. Set it on the match to choose an action."
+- `missing-evidence` → `answer_question` with `question_id, question, status, answer_evidence_id`. The read asks an
+  `evidence_question` `{opportunity_id, requirement_index, skill_id, text, status, answer_evidence_id, asked_at,
+  answered_at, dedupe_key}` in one transaction; `text` is the template with the requirement text and `dedupe_key` is
+  `store.content_hash` of the skill ID, else of the normalised requirement text. An existing key is reused (an
+  answered or dismissed question before an open one) and a question on a merged skill counts for its target. A new
+  question is asked only while fewer than three are open for the owner; otherwise the item reads `status:
+  "not_asked"` with a note.
+- POST `/evidence-questions/{id}/answer` `{text}` (201): a blank answer is 422 and a question that is not open is 409,
+  with nothing created. In one transaction it creates the fact through `career._create_evidence` (staged, private,
+  title "Answer: <question>", the question's live skill in `skill_ids`, `evidence_question_id`) and sets `answered`,
+  `answer_evidence_id` and `answered_at`. POST `/evidence-questions/{id}/dismiss` sets `dismissed`; a repeat is 200
+  and an answered question is 409. No If-Match.
+- Also decided: the GET writes (gap 7); items carry the `requirement` text and a reword item its `section_id`; with
+  no linked line the reword link opens the job's résumé tab (its draft list).
+- Tests: `tests/test_workspace_skills.py` (the four S4.3 tests and `test_wording_gap_links_the_line_that_serves_it`).
 ### S4.4 Learning plan
 To be filled in when S4.4 lands.
 ### S4.5 Material from links and snapshots

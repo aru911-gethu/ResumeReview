@@ -1,4 +1,5 @@
 """UC-13 S4.1: one skill registry per owner. No model call; a skill has no level."""
+import hashlib
 import json
 import sys
 
@@ -6,9 +7,9 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from forge_resume import cli, workspace_career as career, workspace_learning as learning
+from forge_resume import cli, llm, workspace_career as career, workspace_learning as learning
 from forge_resume import workspace_skills as skills, workspace_store as store, workspace_tailor as tailor
-from test_workspace_fit import H, MASTER, W, _fact as _approved_fact, _match, _user
+from test_workspace_fit import CHANGED, H, MASTER, W, _fact as _approved_fact, _match, _patch_line, _user
 
 TRANSCRIPT = "\n".join([
     "[00:01:00] Teacher: Kafka consumers commit offsets after the side effect.",
@@ -442,3 +443,229 @@ def test_demand_reports_unassigned_requirements(client):
     alone = _confirm(client, _opportunity(client), _req("Write director updates"))
     assert _demand(client)["unassigned_requirements"] == 4
     assert alone["id"] not in json.dumps(_demand(client)["skills"])
+
+
+# --- S4.3 gap actions and evidence questions ---------------------------------------------------------
+
+EXPERIENCE_NOTE = "Experience gap. Study does not close it."
+
+
+@pytest.fixture
+def no_model(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("gap actions and evidence questions make no model call")
+
+    monkeypatch.setattr(llm, "call_json", refuse)
+
+
+def _gaps(client, opp=None, user=1):
+    params = {"opportunity_id": opp["id"]} if opp else {}
+    out = client.get(f"{W}/learning/gap-actions", headers=_as(user), params=params)
+    assert out.status_code == 200, out.text
+    return out.json()
+
+
+def _by_index(actions):
+    return {a["requirement_index"]: a for a in actions}
+
+
+def _questions(status=None, user=1):
+    return [q for q in store.list_records(user, "evidence_question") if status in (None, q["data"]["status"])]
+
+
+def _missing(client, *requirements):
+    role = _confirm(client, _opportunity(client), *requirements)
+    return _matched(client, role, *(_match(i, "none", [], "missing-evidence") for i in range(len(requirements))))
+
+
+def test_real_experience_gap_offers_no_study_action(client, no_model):
+    robotics, kafka = _skill(client, "Robotics"), _skill(client, "Kafka streaming")
+    fact = _approved_fact(client, "Led incident reviews across four engineering teams for the platform")
+    role = _confirm(client, _opportunity(client), _req("Ten years of robotics", robotics["id"]),
+                    _req("Design Kafka pipelines", kafka["id"]), _req("Run incident reviews"),
+                    _req("Relocate to Berlin"), _req("Lead programs"), _req("Write director updates"),
+                    _req("Hire engineers"))
+    role = _matched(client, role, _match(0, "none", [], "real-experience"),
+                    _match(1, "none", [], "conceptual-knowledge"), _match(2, "direct", [fact["id"]]),
+                    {**_match(3, "none", [], "constraint"), "reason": "Role requires relocation to Berlin"},
+                    _match(4, "unknown", [], "unknown"), _match(5, "partial", [fact["id"]], "wording"))
+    before = _snapshot()
+
+    actions = _gaps(client, role)
+    rows = _by_index(actions)
+    assert set(rows) == {0, 1, 3, 4, 5}
+    assert rows[0] == {"opportunity_id": role["id"], "requirement_index": 0, "requirement": "Ten years of robotics",
+                       "skill_id": robotics["id"], "gap_type": "real-experience", "action": "none",
+                       "note": EXPERIENCE_NOTE}
+    assert not any(a["action"] in ("plan_item", "answer_question") for a in actions if a["skill_id"] == robotics["id"])
+    assert (rows[1]["action"], rows[1]["skill_id"], rows[1]["gap_type"]) == ("plan_item", kafka["id"],
+                                                                            "conceptual-knowledge")
+    assert (rows[3]["action"], rows[3]["note"]) == ("none", "Role requires relocation to Berlin")
+    assert rows[4]["action"] == "none" and "gap type" in rows[4]["note"].lower()
+    assert rows[5]["action"] == "reword" and rows[5]["href"] == f"#/opportunities/{role['id']}/resume"
+    assert _gaps(client) == actions
+    assert _snapshot() == before and _questions() == []
+    words = json.dumps(actions).lower()
+    assert all(banned not in words for banned in ("%", "percent", "probability", "score"))
+
+    role = _confirm(client, role, _req("Ten years of robotics", robotics["id"]))
+    assert _gaps(client, role) == [] and _gaps(client) == []
+    foreign = client.get(f"{W}/learning/gap-actions", headers=_as(2), params={"opportunity_id": role["id"]})
+    assert foreign.status_code == 404 and _gaps(client, user=2) == []
+
+
+def test_answered_question_is_never_asked_again(client, no_model):
+    hiring = _skill(client, "Hiring")
+    role_a = _missing(client, _req("Hire engineers", hiring["id"]), _req("Mentor new managers"))
+    first = _by_index(_gaps(client, role_a))
+    assert first[0]["action"] == first[1]["action"] == "answer_question"
+    assert first[0]["status"] == first[1]["status"] == "open"
+    assert _by_index(_gaps(client, role_a)) == first and len(_questions("open")) == 2
+    asked = store.get(1, "evidence_question", first[0]["question_id"])["data"]
+    assert asked == {**asked, "opportunity_id": role_a["id"], "requirement_index": 0, "skill_id": hiring["id"],
+                     "status": "open", "answer_evidence_id": None, "answered_at": None,
+                     "dedupe_key": hashlib.sha256(hiring["id"].encode()).hexdigest(),
+                     "text": "What have you done that shows Hire engineers? Name the project, your part and one result."}
+    assert asked["asked_at"] and first[0]["question"] == asked["text"]
+    assert store.get(1, "evidence_question", first[1]["question_id"])["data"]["dedupe_key"] == \
+        hashlib.sha256(b"mentor new managers").hexdigest()
+
+    answered = client.post(f"{W}/evidence-questions/{first[0]['question_id']}/answer", headers=H(),
+                           json={"text": "I hired four engineers for the platform team."})
+    assert answered.status_code == 201, answered.text
+    dismiss = f"{W}/evidence-questions/{first[1]['question_id']}/dismiss"
+    dismissed = client.post(dismiss, headers=H())
+    assert dismissed.status_code == 200 and dismissed.json()["data"]["status"] == "dismissed"
+    again = client.post(dismiss, headers=H())
+    assert again.status_code == 200 and again.json()["revision"] == dismissed.json()["revision"]
+
+    role_b = _missing(client, _req("Build hiring loops", hiring["id"]), _req("  mentor NEW managers. "))
+    role_a = _matched(client, _confirm(client, role_a, _req("Hire engineers", hiring["id"]),
+                                       _req("Mentor new managers")),
+                      _match(0, "none", [], "missing-evidence"), _match(1, "none", [], "missing-evidence"))
+    for role in (role_a, role_b):
+        rows = _by_index(_gaps(client, role))
+        assert (rows[0]["question_id"], rows[0]["status"]) == (first[0]["question_id"], "answered")
+        assert (rows[1]["question_id"], rows[1]["status"]) == (first[1]["question_id"], "dismissed")
+    _gaps(client)
+    assert sorted(q["data"]["status"] for q in _questions()) == ["answered", "dismissed"]
+
+    talent = _skill(client, "Talent acquisition")
+    hiring = store.get(1, "skill", hiring["id"])
+    merged = client.post(f"{W}/skills/{hiring['id']}/merge", headers=H(hiring["revision"]),
+                         json={"into_id": talent["id"]})
+    assert merged.status_code == 200, merged.text
+    rows = _by_index(_gaps(client, role_a))
+    assert (rows[0]["skill_id"], rows[0]["question_id"], rows[0]["status"]) == (
+        talent["id"], first[0]["question_id"], "answered")
+    assert len(_questions()) == 2
+
+
+def test_at_most_three_open_questions(client, no_model):
+    role = _missing(client, *({"text": f"Requirement {letter}"} for letter in "ABCDE"))
+    rows = _gaps(client, role)
+    assert [(r["requirement_index"], r["status"]) for r in rows if r["question_id"]] == [
+        (0, "open"), (1, "open"), (2, "open")]
+    waiting = [r for r in rows if r["question_id"] is None]
+    assert [r["requirement_index"] for r in waiting] == [3, 4]
+    assert all(r["action"] == "answer_question" and r["status"] == "not_asked" and "three" in r["note"].lower()
+               for r in waiting)
+    assert _gaps(client, role) == rows and len(_questions()) == 3
+
+    other = _missing(client, {"text": "Requirement F"})
+    assert _gaps(client, other)[0]["question_id"] is None and _gaps(client)[0]["question_id"] is None
+    assert len(_questions()) == 3
+
+    dismissed = client.post(f"{W}/evidence-questions/{rows[0]['question_id']}/dismiss", headers=H())
+    assert dismissed.status_code == 200, dismissed.text
+    after = _by_index(_gaps(client, role))
+    assert after[0]["status"] == "dismissed" and after[3]["status"] == "open" and after[4]["question_id"] is None
+    assert (len(_questions("open")), len(_questions())) == (3, 4)
+
+    mine = _missing(client, {"text": "Requirement G"})
+    assert _gaps(client, mine)[0]["question_id"] is None
+    theirs = client.post(f"{W}/opportunities", headers=_as(2), json={
+        "title": "TPM", "company": "Contoso", "jd": "Run the platform program.",
+        "lens": "technical-program-manager"}).json()
+    theirs = client.post(f"{W}/opportunities/{theirs['id']}/confirm", headers=_as(2, theirs["revision"]),
+                         json={"requirements": [{"text": "Requirement A"}]}).json()
+    theirs = client.post(f"{W}/opportunities/{theirs['id']}/matches", headers=_as(2, theirs["revision"]),
+                         json={"matches": [_match(0, "none", [], "missing-evidence")]}).json()
+    assert _gaps(client, theirs, user=2)[0]["status"] == "open" and len(_questions(user=2)) == 1
+    assert client.post(f"{W}/evidence-questions/{rows[1]['question_id']}/dismiss", headers=_as(2)).status_code == 404
+    assert len(_questions("open")) == 3
+
+
+def test_answer_creates_a_staged_private_fact(client, no_model, monkeypatch):
+    hiring = _skill(client, "Hiring")
+    fact = _approved_fact(client, "Led incident reviews across four engineering teams for the platform")
+    role = _missing(client, _req("Hire engineers", hiring["id"]), _req("Mentor new managers"))
+    rows = _by_index(_gaps(client, role))
+    url = f"{W}/evidence-questions/{rows[0]['question_id']}/answer"
+    before, events = _snapshot(), len(store.events(1))
+
+    assert client.post(url, headers=H(), json={"text": "   "}).status_code == 422
+    assert client.post(url, headers=H(), json={"text": "Hired four.", "status": "approved"}).status_code == 422
+    assert client.post(url, headers=_as(2), json={"text": "Hired four."}).status_code == 404
+    assert client.post(f"{W}/evidence-questions/{MISSING}/answer", headers=H(), json={"text": "x"}).status_code == 404
+    real = career._create_evidence
+
+    def broken(*args, **kwargs):
+        real(*args, **kwargs)
+        raise store.DomainError(409, "fact conflict")
+
+    monkeypatch.setattr(career, "_create_evidence", broken)
+    assert client.post(url, headers=H(), json={"text": "Hired four engineers."}).status_code == 409
+    monkeypatch.setattr(career, "_create_evidence", real)
+    assert (_snapshot(), len(store.events(1)), len(_questions("open"))) == (before, events, 2)
+
+    text = "I hired four engineers for the platform team in 2024."
+    made = client.post(url, headers=H(), json={"text": f"  {text} "})
+    assert made.status_code == 201, made.text
+    evidence, question = made.json()["evidence"], made.json()["question"]
+    data = evidence["data"]
+    assert (data["status"], data["publication"], data["basis"]) == ("staged", "private", "user_assertion")
+    assert (data["approval"], data["independently_verified"], data["public_wording_approved"]) == (None, False, False)
+    assert data["source"]["text"] == text and data["fact"]["skill_ids"] == [hiring["id"]]
+    assert data["evidence_question_id"] == question["id"] and data["fact"]["title"].startswith("Answer: What have")
+    assert question["data"]["status"] == "answered" and question["data"]["answered_at"]
+    assert question["data"]["answer_evidence_id"] == evidence["id"]
+    after = _snapshot()
+    assert after["evidence"] == sorted([*before["evidence"], (evidence["id"], 1)])
+    assert store.get(1, "evidence", fact["id"])["revision"] == fact["revision"]
+    assert {k: v for k, v in after.items() if k != "evidence"} == {k: v for k, v in before.items() if k != "evidence"}
+
+    again = client.post(url, headers=H(), json={"text": "Again."})
+    assert again.status_code == 409 and len(store.list_records(1, "evidence")) == 2
+    assert client.post(url.replace("/answer", "/dismiss"), headers=H()).status_code == 409
+    row = _by_index(_gaps(client, role))[0]
+    assert (row["status"], row["answer_evidence_id"]) == ("answered", evidence["id"])
+
+    plain = f"{W}/evidence-questions/{rows[1]['question_id']}"
+    assert client.post(f"{plain}/dismiss", headers=H()).status_code == 200
+    assert client.post(f"{plain}/answer", headers=H(), json={"text": "Mentored two."}).status_code == 409
+    assert len(store.list_records(1, "evidence")) == 2
+
+
+def test_wording_gap_links_the_line_that_serves_it(job_client, no_model):
+    client = job_client
+    fact = _approved_fact(client, "Led incident reviews across four engineering teams for the platform")
+    other = _approved_fact(client, "Wrote weekly director updates for the platform program")
+    role = _confirm(client, _opportunity(client), _req("Run incident reviews"), _req("Write director updates"))
+    role = _matched(client, role, _match(0, "partial", [fact["id"]], "wording"),
+                    _match(1, "partial", [other["id"]], "wording"))
+    drafts = f"#/opportunities/{role['id']}/resume"
+    assert [(a["href"], a["section_id"]) for a in _gaps(client, role)] == [(drafts, None), (drafts, None)]
+
+    master = store.create(1, "master_resume", {"name": "PM", "sections": MASTER})
+    draft = client.post(f"{W}/resumes/from-master", headers=H(),
+                        json={"opportunity_id": role["id"], "master_id": master["id"]}).json()
+    _patch_line(client, draft, CHANGED, [fact["id"]])
+    rows = _by_index(_gaps(client, role))
+    assert (rows[0]["href"], rows[0]["section_id"]) == (f"#/resumes/{draft['id']}", "m-2")
+    assert (rows[1]["href"], rows[1]["section_id"]) == (drafts, None)
+
+    role = store.get(1, "opportunity", role["id"])
+    role = _matched(client, _confirm(client, role, _req("Run incident reviews")),
+                    _match(0, "partial", [fact["id"]], "wording"))
+    assert [(a["href"], a["section_id"]) for a in _gaps(client, role)] == [(drafts, None)]

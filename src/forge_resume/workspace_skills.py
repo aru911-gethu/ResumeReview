@@ -10,6 +10,9 @@
   free text stays readable; `forge migrate-skills` maps it.
 * `demand` (S4.2) counts the owner's own roles and requirements per skill, from each role's current confirmation and
   its matches only. It is never a market statement and never a percentage.
+* `gap_actions` (S4.3) sends each gap on a current match to the action that can close it. Missing evidence becomes a
+  templated `evidence_question`, asked once per skill or requirement text; the owner's answer is the only fact this
+  creates, staged and private. An experience or constraint gap gets no study action.
 * No model call here.
 """
 from __future__ import annotations
@@ -26,6 +29,13 @@ from . import workspace_learning as learning
 from . import workspace_store as store
 
 SKILL = "skill"
+QUESTION = "evidence_question"
+MAX_OPEN_QUESTIONS = 3
+QUESTION_TEMPLATE = "What have you done that shows {requirement}? Name the project, your part and one result."
+EXPERIENCE_NOTE = "Experience gap. Study does not close it."
+UNKNOWN_GAP_NOTE = "Gap type not set. Set it on the match to choose an action."
+NO_SKILL_NOTE = "Add a skill to this requirement to plan study for it."
+QUESTION_LIMIT_NOTE = "Three questions are open. Answer or dismiss one and this one is asked next."
 ORIGINS = frozenset({"owner", "migration", "requirement", "concept"})
 RECORD_ID = re.compile(r"[0-9a-f]{32}")
 # `+` and `#` stay: "C", "C++" and "C#" are different skills.
@@ -54,6 +64,10 @@ class SkillPatchIn(_Body):
 
 class MergeIn(_Body):
     into_id: str = Field(min_length=1, max_length=64)
+
+
+class AnswerIn(_Body):
+    text: str = Field(min_length=1, max_length=career.MAX_TEXT)
 
 
 def normalise(name: str) -> str:
@@ -252,6 +266,136 @@ def demand(owner: int, scope: str = "saved") -> dict:
             "skills": skills, "unassigned_requirements": unassigned}
 
 
+def _first_skill(records: dict[str, dict], requirement: dict) -> str | None:
+    values = (v for v in requirement.get("skill_ids") or [] if isinstance(v, str))
+    return next((s for s in (_resolve(records, v) for v in values) if s is not None), None)
+
+
+def _dedupe_key(skill_id: str | None, requirement_text: str) -> str:
+    return store.content_hash(skill_id or normalise(requirement_text))
+
+
+def _reword_lines(owner: int, role: dict) -> dict[int, tuple[str, str]]:
+    """Per requirement, the line S1.8 links to it in the role's current draft (the newest one bound to the current
+    confirmation): a line chosen for it first, else one that shares a fact with its match."""
+    confirmation_id = (role["data"].get("confirmation") or {}).get("confirmation_id")
+    drafts = [r for r in store.list_records(owner, career.RESUME) if r["data"]["opportunity"]["id"] == role["id"]
+              and r["data"]["opportunity"].get("confirmation_id") == confirmation_id]
+    current = max(drafts, key=lambda r: r["updated_at"], default=None)
+    if current is None:
+        return {}
+    found = {}
+    for row in fit.trace(owner, role["id"])["requirements"]:
+        lines = sorted((line for line in row["lines"] if line["resume_id"] == current["id"]),
+                       key=lambda line: line["via"] != "serves")
+        if lines:
+            found[row["index"]] = (current["id"], lines[0]["section_id"])
+    return found
+
+
+def _ask(owner: int, wanted: list[tuple[dict, str]]) -> None:
+    """Attach a question to each missing-evidence item. A key with an answered or dismissed question is never asked
+    again (a question on a merged skill counts for its target), and no more than three are open at once."""
+    with store.transaction():
+        records, questions = _by_id(owner), store.list_records(owner, QUESTION)
+        asked: dict[str, dict] = {}
+        for question in questions:
+            data = question["data"]
+            live = _resolve(records, data["skill_id"]) if data.get("skill_id") else None
+            for key in {data["dedupe_key"], *([_dedupe_key(live, "")] if live else [])}:
+                if key not in asked or (asked[key]["data"]["status"] == "open" and data["status"] != "open"):
+                    asked[key] = question
+        open_now = sum(1 for q in questions if q["data"]["status"] == "open")
+        for item, requirement_text in wanted:
+            key = _dedupe_key(item["skill_id"], requirement_text)
+            question = asked.get(key)
+            if question is None and open_now < MAX_OPEN_QUESTIONS:
+                text = " ".join(requirement_text.split()).rstrip(" .,;:!?")
+                question = asked[key] = store.create(owner, QUESTION, {
+                    "opportunity_id": item["opportunity_id"], "requirement_index": item["requirement_index"],
+                    "skill_id": item["skill_id"], "text": QUESTION_TEMPLATE.format(requirement=text),
+                    "status": "open", "answer_evidence_id": None, "asked_at": store.now(), "answered_at": None,
+                    "dedupe_key": key})
+                open_now += 1
+            if question is None:
+                item.update(question_id=None, question=None, status="not_asked", answer_evidence_id=None,
+                            note=QUESTION_LIMIT_NOTE)
+            else:
+                data = question["data"]
+                item.update(question_id=question["id"], question=data["text"], status=data["status"],
+                            answer_evidence_id=data["answer_evidence_id"])
+
+
+def gap_actions(owner: int, opportunity_id: str | None = None) -> list[dict]:
+    """One action per gap on each current match of the owner's roles (or of one role), in requirement order. No model
+    call. The only write is a new `evidence_question` for missing evidence; a repeat call returns the same items."""
+    roles = ([store.get(owner, career.OPPORTUNITY, opportunity_id)] if opportunity_id
+             else store.list_records(owner, career.OPPORTUNITY))
+    records = _by_id(owner)
+    items: list[dict] = []
+    wanted: list[tuple[dict, str]] = []
+    for role in roles:
+        matches = fit._current_matches(role["data"])
+        lines = None
+        for requirement in role["data"].get("requirements") or []:
+            match = matches.get(requirement["index"])
+            if match is None or match["gap_type"] == "none":
+                continue
+            gap, skill_id = match["gap_type"], _first_skill(records, requirement)
+            item = {"opportunity_id": role["id"], "requirement_index": requirement["index"],
+                    "requirement": requirement["text"], "skill_id": skill_id, "gap_type": gap}
+            if gap == "wording":
+                lines = _reword_lines(owner, role) if lines is None else lines
+                draft_id, section_id = lines.get(requirement["index"], (None, None))
+                item.update(action="reword", section_id=section_id,
+                            href=f"#/resumes/{draft_id}" if draft_id else f"#/opportunities/{role['id']}/resume")
+            elif gap == "missing-evidence":
+                item["action"] = "answer_question"
+                wanted.append((item, requirement["text"]))
+            elif gap == "conceptual-knowledge":
+                item.update(action="plan_item", **({} if skill_id else {"note": NO_SKILL_NOTE}))
+            elif gap == "real-experience":
+                item.update(action="none", note=EXPERIENCE_NOTE)
+            elif gap == "constraint":
+                item.update(action="none", note=match["reason"])
+            else:
+                item.update(action="none", note=UNKNOWN_GAP_NOTE)
+            items.append(item)
+    if wanted:
+        _ask(owner, wanted)
+    return items
+
+
+def answer_question(owner: int, question_id: str, text: str) -> dict:
+    """The owner's answer becomes a new fact, staged and private, linked from the question in one transaction."""
+    answer = text.strip()
+    if not answer:
+        raise store.DomainError(422, "answer text is blank")
+    with store.transaction():
+        question = store.get(owner, QUESTION, question_id)
+        data = question["data"]
+        if data["status"] != "open":
+            raise store.DomainError(409, f"question was already {data['status']}")
+        skill_id = _resolve(_by_id(owner), data["skill_id"]) if data.get("skill_id") else None
+        evidence = career._create_evidence(owner, career.EvidenceIn(
+            title=f"Answer: {data['text'][:120]}", text=answer, publication="private",
+            skill_ids=[skill_id] if skill_id else []), extra={"evidence_question_id": question_id})
+        question = store.mutate(owner, QUESTION, question_id, question["revision"], lambda d: {
+            **d, "status": "answered", "answer_evidence_id": evidence["id"], "answered_at": store.now()})
+    return {"question": question, "evidence": evidence}
+
+
+def dismiss_question(owner: int, question_id: str) -> dict:
+    with store.transaction():
+        question = store.get(owner, QUESTION, question_id)
+        status = question["data"]["status"]
+        if status == "dismissed":
+            return question
+        if status != "open":
+            raise store.DomainError(409, f"question was already {status}")
+        return store.mutate(owner, QUESTION, question_id, question["revision"], lambda d: {**d, "status": "dismissed"})
+
+
 def create_skill(owner: int, actor: int, name: str) -> tuple[dict, bool]:
     text, key = _clean(name)
     with store.transaction():
@@ -440,5 +584,20 @@ def build_router(current_user) -> APIRouter:
     @errors
     def read_demand(scope: Scope = "saved", user=Depends(current_user)) -> dict:
         return demand(user.id, scope)
+
+    @router.get("/learning/gap-actions")
+    @errors
+    def read_gap_actions(opportunity_id: str | None = None, user=Depends(current_user)) -> list[dict]:
+        return gap_actions(user.id, opportunity_id)
+
+    @router.post("/evidence-questions/{question_id}/answer", status_code=201)
+    @errors
+    def answer_question_route(question_id: str, body: AnswerIn, user=Depends(current_user)) -> dict:
+        return answer_question(user.id, question_id, body.text)
+
+    @router.post("/evidence-questions/{question_id}/dismiss")
+    @errors
+    def dismiss_question_route(question_id: str, response: Response, user=Depends(current_user)) -> dict:
+        return career._etag(response, dismiss_question(user.id, question_id))
 
     return router
