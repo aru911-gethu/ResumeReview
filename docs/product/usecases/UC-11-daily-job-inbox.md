@@ -87,7 +87,15 @@ queue order tests.
 - Screen: "Ask AI for an opinion" when AI is on; each row shows "AI opinion" next to the deterministic reasons.
 - Tests: `tests/test_discovery_inbox.py` (S2.3); `test_catalogue` and `REGISTERED_KINDS` updated.
 ### S2.4 The daily check, unattended
-To be filled in when S2.4 lands.
+- Handler `discovery.daily_check` (no model, `max_attempts=2`) runs `check_sources(trigger="scheduled")` and
+  then `catch_up` (reminders). It respects the minimum interval like a manual check.
+- `forge discover-run --owner N [--date YYYY-MM-DD]` (function `cli.discover_run`) queues it with the
+  idempotency key `discover:N:YYYY-MM-DD` (UTC date), so a second run on the same day returns the same task. The
+  worker (`python -m forge_resume.workspace_worker run`) executes it. The owner creates the scheduler entry
+  (O5); none is created here. README gives the command line.
+- `features.scheduled_source_checks` is true when a scheduled check ran in the last 48 hours;
+  `automatic_crawling` stays false. The discovery page says reminders never fetch.
+- Tests: `tests/test_discovery_inbox.py` (S2.4); `REGISTERED_KINDS` updated.
 ### S2.5 From selected rows to prepared roles
 To be filled in when S2.5 lands.
 ### S2.6 Today, docs, close

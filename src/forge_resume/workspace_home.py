@@ -12,6 +12,16 @@ from . import workspace_ai, workspace_store as store
 KINDS = {"evidence": "evidence", "opportunities": "opportunity", "resumes": "resume", "applications": "application", "sessions": "session", "concepts": "concept", "practice": "practice", "bridge": "bridge"}
 
 
+def _scheduled_checks_recent(owner: int) -> bool:
+    """UC-11 S2.4: true when a scheduled source check ran in the last 48 hours."""
+    from datetime import datetime, timedelta, timezone
+
+    from . import workspace_discovery as discovery
+    since = datetime.now(timezone.utc) - timedelta(hours=48)
+    return any(c["data"].get("trigger") == "scheduled" and discovery._parse_moment(c["data"]["started_at"]) >= since
+               for c in store.list_records(owner, discovery.CHECK))
+
+
 def capabilities(owner: int | None = None):
     """What this owner's workspace can do right now. Never names a provider or backend (UC-09 S1.6)."""
     from . import workspace_discovery as discovery
@@ -37,7 +47,8 @@ def capabilities(owner: int | None = None):
         "renderer": renderer,
         "features": {"manual_career": True, "manual_learning": True,
                      "external_models": on, "automatic_apply": False,
-                     "automatic_crawling": False,              # nothing runs unattended before S2.4
+                     "automatic_crawling": False,              # never: a scheduled check fetches registered sources only
+                     "scheduled_source_checks": _scheduled_checks_recent(owner) if owner is not None else False,
                      "network_discovery": discovery.network_sources_active(owner) if owner is not None else False,
                      # Owner decision O2 (UC-09 S1.3): may an unconfirmed fact support a fit match?
                      "unconfirmed_facts_in_fit": settings.allow_unconfirmed_facts_in_fit,

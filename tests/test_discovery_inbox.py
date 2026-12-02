@@ -363,3 +363,51 @@ def test_inbox_overlap_without_ai(client, pay_net, monkeypatch):
     items = _inbox(client, _intent(client)["id"])["items"]
     tpm = next(i for i in items if i["title"] == "Technical Program Manager")
     assert tpm["evidenced_fit"]["basis"] == "keyword_overlap" and "incident" in tpm["evidenced_fit"]["matched_terms"]
+
+
+# --- S2.4 the daily check, unattended ------------------------------------------------------------
+
+from forge_resume import cli, workspace_handlers, workspace_ops as ops
+
+
+def test_daily_check_handler_runs_check_then_reminders(client, net, monkeypatch):
+    seen, _ = net
+    _gh(client)
+    called = []
+    real = wd.catch_up
+    monkeypatch.setattr(wd, "catch_up", lambda owner: called.append(owner) or real(owner))
+    workspace_handlers.register_all()
+    task, _ = ops.enqueue(1, "discovery.daily_check", [], "discover:1:2026-12-02")
+    assert ops.execute(ops.claim("w"), "w") == "succeeded"
+    data = ops.get_task(1, task["id"])["data"]
+    [check] = store.list_records(1, wd.CHECK)
+    assert data["result_ids"] == [check["id"]] and check["data"]["trigger"] == "scheduled"
+    assert seen == ["boards-api.greenhouse.io"] and called == [1]
+
+
+def test_discover_run_is_idempotent_per_day():
+    one = cli.discover_run(1, "2026-12-02")
+    two = cli.discover_run(1, "2026-12-02")
+    other = cli.discover_run(1, "2026-12-03")
+    assert one["id"] == two["id"] != other["id"]
+    assert len([t for t in ops.list_tasks(1) if t["data"]["operation"] == "discovery.daily_check"]) == 2
+
+
+def test_daily_check_respects_min_interval(client, net):
+    seen, _ = net
+    _gh(client)
+    _check(client)
+    workspace_handlers.register_all()
+    ops.enqueue(1, "discovery.daily_check", [], "discover:1:2026-12-02")
+    assert ops.execute(ops.claim("w"), "w") == "succeeded"
+    scheduled = store.list_records(1, wd.CHECK)[0]["data"]
+    assert len(seen) == 1 and scheduled["network_requests"] == 0 and scheduled["trigger"] == "scheduled"
+
+
+def test_scheduled_checks_feature_flag(client, net):
+    from forge_resume import workspace_home
+    assert workspace_home.capabilities(1)["features"]["scheduled_source_checks"] is False
+    _gh(client)
+    wd.check_sources(1, trigger="scheduled")
+    features = workspace_home.capabilities(1)["features"]
+    assert features["scheduled_source_checks"] is True and features["automatic_crawling"] is False

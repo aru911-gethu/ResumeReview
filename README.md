@@ -68,6 +68,8 @@ docker compose up --build    # http://127.0.0.1:8000/
 | Command | What it does |
 |---|---|
 | `forge serve [--host --port --reload]` | Run the web app |
+| `forge discover-run --owner N [--date YYYY-MM-DD]` | Queue today's check of your registered job sources (once per day; a repeat returns the same task) |
+| `python -m forge_resume.workspace_worker run` | Run the background worker that executes queued tasks, including the daily source check |
 | (more arrive as stages land: ingest a JD, score, tailor…) | see PLAN.md |
 
 ## Configuration
@@ -80,6 +82,13 @@ All settings come from `.env` (copy `.env.example`). Env vars use the `FORGE_` p
 | `FORGE_PORT` | `8000` | port |
 | `FORGE_CONTACT_EMAIL` | `aru91190@gmail.com` | contact email on the resume |
 | `ANTHROPIC_API_KEY` | — | the model (from Stage 2) |
+| `FORGE_DISCOVERY_MIN_CHECK_INTERVAL_HOURS` | `6` | a source is fetched again by a check only after this many hours |
+
+**Daily job inbox check (you create the schedule).** Nothing is scheduled for you. To check your sources
+every morning, create one scheduler entry yourself, for example Windows Task Scheduler running
+`uv run --directory <path-to-forge_resume> forge discover-run --owner 1` once a day, and keep the worker
+running (`uv run python -m forge_resume.workspace_worker run`). The check fetches only sources you enabled and
+whose terms you acknowledged; it never applies to anything.
 
 ## Layout
 

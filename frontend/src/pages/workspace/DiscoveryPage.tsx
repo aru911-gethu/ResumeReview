@@ -157,8 +157,8 @@ function CoverageView() {
       </section>
       <section className="ws-section" aria-labelledby="dc-sched">
         <h2 id="dc-sched" className="ws-h2">Check reminders</h2>
-        {/* True until UC-11 S2.4 adds the unattended daily check; S2.4 owns this sentence. */}
-        <p className="ws-hint">Schedules only create in-app reminders to check a source by hand. Nothing runs while the app is closed, and catch-up never fetches.</p>
+        {/* UC-11 S2.4: reminders never fetch; a scheduled check (owner-created entry) fetches registered sources only. */}
+        <p className="ws-hint">Reminders never fetch. A scheduled check, if you set one up, fetches only your enabled, acknowledged sources.</p>
         {schedule.loading && !schedule.data && <Loading what="check schedule" />}
         {schedule.error && <ErrorNotice error={schedule.error} what="schedule" onRetry={() => void schedule.reload()} />}
         {schedule.data?.length === 0 && <p className="ws-hint">No source has a reminder interval.</p>}

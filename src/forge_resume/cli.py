@@ -11,6 +11,20 @@ import getpass
 from .config import settings
 
 
+def discover_run(owner: int, date: str | None = None) -> dict:
+    """UC-11 S2.4: queue today's source check for one owner. The idempotency key makes a second run on the same
+    (UTC) date return the same task. The worker runs it: `python -m forge_resume.workspace_worker run`."""
+    from datetime import datetime, timezone
+
+    from . import workspace_handlers, workspace_ops as ops
+
+    workspace_handlers.register_all()
+    day = date or datetime.now(timezone.utc).date().isoformat()
+    datetime.strptime(day, "%Y-%m-%d")
+    task, _created = ops.enqueue(owner, "discovery.daily_check", [], f"discover:{owner}:{day}")
+    return task
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="forge", description="forge_resume — tailor a resume, honestly.")
     sub = parser.add_subparsers(dest="command")
@@ -42,9 +56,17 @@ def main() -> None:
     migrate_proofcv.add_argument("--exclude-company", action="append", default=[], help="Tracker company to leave out (repeatable).")
     migrate_proofcv.add_argument("--dry-run", action="store_true", help="Report what would happen; write nothing.")
 
+    discover = sub.add_parser("discover-run", help="Queue today's check of your registered job sources (UC-11).")
+    discover.add_argument("--owner", type=int, required=True, help="Workspace owner id.")
+    discover.add_argument("--date", default=None, help="YYYY-MM-DD (default: today, UTC).")
+
     args = parser.parse_args()
 
-    if args.command == "migrate-proofcv":
+    if args.command == "discover-run":
+        import json
+
+        print(json.dumps(discover_run(args.owner, args.date), ensure_ascii=False, indent=2))
+    elif args.command == "migrate-proofcv":
         import json
 
         from . import legacy_proofcv

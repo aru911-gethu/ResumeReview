@@ -15,7 +15,16 @@ def _rank(owner: int, input_ids: list[str], task: dict) -> dict:
     return {"result_ids": [result["record_id"]] if result.get("record_id") else []}
 
 
+def _daily_check(owner: int, input_ids: list[str], task: dict) -> dict:
+    """UC-11 S2.4: the scheduled check of every due source, then the manual-check reminders. No model."""
+    from . import workspace_discovery as discovery
+
+    check = discovery.check_sources(owner, force=False, trigger="scheduled")
+    discovery.catch_up(owner)
+    return {"result_ids": [check["id"]]}
+
+
 def register_all() -> None:
     """Safe to call twice: register_handler replaces an entry of the same kind."""
     ops.register_handler("discovery.rank", _rank, uses_model=True, purpose="rank", max_attempts=1)
-    # S2.4 adds: ops.register_handler("discovery.daily_check", _daily_check)
+    ops.register_handler("discovery.daily_check", _daily_check, max_attempts=2)
