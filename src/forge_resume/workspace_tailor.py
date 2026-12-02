@@ -48,6 +48,9 @@ _BULLET = re.compile(r"^\s*[-•]\s+")
 _PAY_CODES = r"(?:inr|usd|eur|gbp|aed|sgd|cad|aud)"
 _PAY_WORDS = r"(?:pay|pays|earn|earns|earning|earnings|comp|tc|total\s+comp|base|ote|package)"
 _MONEY_WORDS = r"(?:dollars?|rupees?|euros?|pounds?)"
+_COUNT_NOUNS = (r"(?:requests?|users?|records?|rows?|nodes?|events?|messages?|transactions?|customers?|employees?"
+                r"|devices?|orders?|skus?|stores?|sites?|members?|subscribers?|accounts?|clients?|tickets?|calls?"
+                r"|qps|rps|tps|servers?|hosts?|queries|items?)")
 PAY_TEXT = re.compile(
     r"\b(?:salar(?:y|ies)|ctc|lpa|compensation|remuneration|stipend|wages?|lakhs?|lacs?|crores?|ote|"
     r"per\s+annum|base\s+pay|pay\s+(?:range|scale|band|package)|"
@@ -55,11 +58,12 @@ PAY_TEXT = re.compile(
     r"(?:joining|sign[- ]?on|signing|annual|performance|retention|target|variable|yearly|quarterly|discretionary)"
     r"\s+bonus|notice\s+period)\b"
     r"|\bp\.a\.(?!\w)"
-    r"|[₹$€£¥]\s?\d"                                                          # ₹35,00,000   $150k
+    r"|[₹¥]\s?\d|[$€£]\s?\d(?![\d,.]*\s?(?:mn|mm|m|million|bn|b|billion)\b)"      # ₹35,00,000  $150k (not $5M)
     rf"|\b{_PAY_CODES}\s?(?:\d[\d,.]{{2,}}|\d+\s?(?:k|m|mn|cr|l)\b)"            # USD 150,000  INR 45L
     r"|\brs\.?\s?(?:\d[\d,.]{3,}|\d+\s?(?:k|m|mn|cr|l)\b)"                     # Rs. 30,00,000 (not "RS 232")
-    rf"|\d\s?(?:k|m|mn|cr|l)?\s?{_PAY_CODES}(?![\w.])"                         # 3500000 INR  40L INR
-    r"|\b\d[\d,.]*\s?k?\s?(?:-|–|—|to)\s?\d[\d,.]*\s?k\b"                      # 150k-180k  90-110k
+    rf"|(?:\d{{4,}}|\d{{1,3}}(?:,\d{{2}})*,\d{{3}}|\d{{1,3}}(?:\.\d{{3}})+|\d\s?(?:k|m|mn|cr|l))"
+    rf"\s?{_PAY_CODES}(?![\w.])"                                                 # 3500000 INR  40L INR (not "3 CAD")
+    rf"|\b\d[\d,.]*\s?k?\s?(?:-|–|—|to)\s?\d[\d,.]*\s?k\b(?!\s*{_COUNT_NOUNS}\b)"  # 150k-180k, not 5k-10k users
     r"|\b\d[\d,.]*\s?k\s?(?:/\s?|per\s+|a\s+)(?:yr|year|annum|month|mo|hour|hr)\b"    # 90k/yr
     rf"|\b{_PAY_WORDS}\b[\s:=~-]*(?:(?:up\s*to|of|is)\b[\s:]*)*{_MONEY_FIGURE}"        # Earn up to 150K  TC 400k
     rf"|\d(?:[\d,.]*\d)?\s?(?:k|mn|m|cr|l|lakhs?|lacs?|crores?)?\s?(?:(?:{_PAY_CODES}|{_MONEY_WORDS})\s?)?"
@@ -71,6 +75,9 @@ PAY_TEXT = re.compile(
     r"|\b(?:rsus?|esops?|stock\s+options?|equity\s+(?:grants?|package|stake))\b"
     r"|\d\s?(?-i:L|Cr)\b",                                                        # 15 L  12 Cr (case-sensitive: "15 l" is litres)
     re.I)
+# "$5M" or "€2 billion" is a business amount (a budget, a funding round) unless the text also has a pay word.
+_PAY_WORD = re.compile(rf"\b{_PAY_WORDS}\b", re.I)
+_BIG_AMOUNT = re.compile(r"[$€£]\s?\d[\d,.]*\s?(?:mn|mm|m|million|bn|b|billion)\b", re.I)
 # A piece of employer text judged on its own: a sentence, or a clause after ";" or " | ". A sentence ends only before
 # an upper-case letter, an opening quote or bracket, or a bullet, so "approx. 150,000" and "Rs. 30,00,000" stay whole.
 _PAY_PIECE = re.compile(r"((?<=[.!?])\s+(?=[A-ZÀ-ÖØ-Þ\"'“‘(\[•*–-])|\s*;\s*|\s+\|\s+)")
@@ -101,7 +108,7 @@ def has_pay(text: str | None) -> bool:
 
 
 def _pay_match(text: str) -> re.Match | None:
-    return _PRIVATE.search(text) or PAY_TEXT.search(text)
+    return _PRIVATE.search(text) or PAY_TEXT.search(text) or (_PAY_WORD.search(text) and _BIG_AMOUNT.search(text))
 
 
 def _bare_figure(part: str) -> bool:

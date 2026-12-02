@@ -630,6 +630,8 @@ PAY_WORDINGS = [
     "Up to 2.5 million dollars", "100,000 dollars", "50,000 rupees", "50,000 per month", "rate of 50/hr",
     "25 USD per hour", "90-110k", "15 L", "12-15 L", "12 Cr", "Target bonus 20%", "equity + 20% bonus",
     "bonus eligible", "RSUs and ESOPs", "stock options", "pays 120K", "150,000 - 180,000 per year",
+    "90-110k depending on experience", "150k-180k base", "3500000 INR", "150,000 USD plus bonus", "150k USD",
+    "$150,000", "₹35,00,000", "₹3.5M", "TC $1.2M", "Salary up to $1M", "OTE $1M",
 ]
 NOT_PAY = [
     "Reduced p99 latency by 40%", "Led 12 engineers across 3 teams", "Serves 10k requests per second",
@@ -641,6 +643,9 @@ NOT_PAY = [
     "Experience in private equity", "Diversity, equity and inclusion", "Pay attention to detail",
     "Own the payments platform", "Build payroll integrations", "Base your decisions on data", "24/7 on-call rotation",
     "99.9% uptime per month", "Total 12 engineers", "Version 2.5 of the API", "5+ years", "manage a budget of 2 million",
+    "Handle 5k to 10k requests", "10k-50k user systems", "Serve 200k-500k users", "10k requests per day",
+    "3 CAD engineers", "2 AUD pricing models", "Manage budgets of $5M", "Series C, $100M raised",
+    "Own a $50M program portfolio", "$2 billion in assets",
 ]
 
 
@@ -652,6 +657,11 @@ def test_has_pay_finds_pay_wording_without_the_old_keywords(text):
 @pytest.mark.parametrize("text", NOT_PAY)
 def test_has_pay_leaves_ordinary_job_wording_alone(text):
     assert not tailor.has_pay(text)
+
+
+def test_pay_subject_lines_are_withheld_on_purpose():
+    # A keyword filter cannot tell pay as the subject from pay as the content; withholding is the safe side.
+    assert tailor.has_pay("compensation analyst") and tailor.has_pay("salary benchmarking")
 
 
 def test_owner_fact_filter_is_not_widened():
