@@ -123,7 +123,8 @@ def _model_items(requirements: list[dict], facts: list[dict], block: str) -> lis
 
     withheld = {r["index"] for r in requirements if tailor.has_pay(r["text"])}
     lines = "\n".join(f"[R{r['index']}] ({r.get('kind', 'other')}) "
-                      f"{tailor.PAY_WITHHELD if r['index'] in withheld else r['text']}" for r in requirements)
+                      f"{tailor.PAY_WITHHELD if r['index'] in withheld else tailor.unfenced(r['text'], 'requirements')}"
+                      for r in requirements)
     user = (f"<requirements>\n{lines}\n</requirements>\n\nFACTS:\n{block or '(none)'}\n\n"
             "For every requirement give requirement_index (the number after R), classification (direct, partial, "
             "adjacent, none or unknown), the fact_ids that support it, a one-sentence reason and gap_type.")

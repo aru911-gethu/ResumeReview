@@ -259,7 +259,7 @@ def _jd(owner: int, resume: dict) -> tuple[str, dict]:
 
     opportunity = store.get(owner, career.OPPORTUNITY, resume["data"]["opportunity"]["id"])
     text, _flags = posting_guard(opportunity["data"]["jd"]["text"])
-    return text[:8000], opportunity["data"]
+    return unfenced(without_pay(text), "job_description")[:8000], opportunity["data"]
 
 
 def prompt_fact_text(evidence: dict) -> str:
@@ -349,7 +349,7 @@ def _fit_matrix(opp: dict, resume: dict) -> tuple[str, dict[int, dict], str]:
     lines = []
     for r in opp["requirements"]:
         m = by_index.get(r["index"], {})
-        text = PAY_WITHHELD if has_pay(r["text"]) else r["text"]
+        text = PAY_WITHHELD if has_pay(r["text"]) else unfenced(r["text"], "fit_matrix")
         lines.append(f"[R{r['index']}] ({r.get('kind', 'other')}) {text} | fit: "
                      f"{m.get('classification', 'unknown')} | gap: {m.get('gap_type', 'unknown')} | "
                      f"facts: {', '.join(m.get('fact_ids', [])) or 'none'}")
@@ -391,7 +391,8 @@ def tailor(owner: int, resume_id: str, force: bool = False) -> dict:
         requirements = "\n".join(f"- {PAY_WITHHELD if has_pay(r['text']) else r['text']}"
                                  for r in (opp.get("requirements") or opp.get("proposed_requirements") or []))
         fit_part = f"Confirmed requirements:\n{requirements or '(none confirmed yet)'}"
-    user = (f"Role: {opp.get('company')} — {opp.get('title')}\n<job_description>\n{jd}\n</job_description>\n"
+    user = (f"Role: {model_label(opp.get('company'))} — {model_label(opp.get('title'))}\n"
+            f"<job_description>\n{jd}\n</job_description>\n"
             f"{fit_part}\n\nFACTS:\n{block}\n\n"
             f"RÉSUMÉ LINES:\n{lines}\n\nPick up to 12 lines whose rewrite would most improve fit for this job. "
             "For each give section_id, the rewritten text, why (one short sentence naming the requirement it "
@@ -438,7 +439,8 @@ def suggest(owner: int, resume_id: str, section_id: str, mode: str, answer: str,
     question = next((a.get("question") for a in section.get("alternatives", []) if a.get("question")), "") or \
         next((q.get("text") for q in section.get("open_questions") or [] if q.get("text")), "") or \
         (section.get("legacy") or {}).get("question") or ""
-    parts = [f"Role: {opp.get('company')} — {opp.get('title')}", f"<job_description>\n{jd[:3000]}\n</job_description>",
+    parts = [f"Role: {model_label(opp.get('company'))} — {model_label(opp.get('title'))}",
+             f"<job_description>\n{jd[:3000]}\n</job_description>",
              f"FACTS:\n{block}", f"Original line: {section['original_text']}", f"Current line: {line}"]
     if mode == "answer":
         if _PRIVATE.search(answer):
