@@ -308,9 +308,20 @@ def test_prepare_names_the_search_the_rows_came_from():
 
 def test_prepared_result_is_cleared_when_the_search_or_tab_changes():
     text = INBOX_TSX.read_text(encoding="utf-8")
-    assert "value={intentId} onChange={(e) => { setPicked(e.target.value); setPrepared([]) }}>" in text
-    assert 'aria-current={t === tab ? "page" : undefined} onClick={() => setPrepared([])}>' in text
+    assert "value={intentId} onChange={(e) => { setPicked(e.target.value); setPrepared(null) }}>" in text
+    assert 'aria-current={t === tab ? "page" : undefined} onClick={() => setPrepared(null)}>' in text
     assert "useEffect" not in text
+
+
+def test_prepared_result_belongs_to_its_search():
+    text = INBOX_TSX.read_text(encoding="utf-8")
+    assert "useState<{ intentId: string; rows: Obj[] } | null>(null)" in text
+    assert "const intentRef = useRef(intentId)\n  intentRef.current = intentId\n" in text
+    prepare = _inner(text, "prepare")
+    assert "if (intentRef.current === intentId) setPrepared({ intentId, rows: out.results })" in prepare
+    assert "{prepared && prepared.intentId === intentId && prepared.rows.length > 0 && (" in text
+    assert "{prepared.rows.map((r) => (" in text
+    assert "setPrepared(out.results)" not in text and "prepared.map(" not in text
 
 
 def test_inbox_pay_line_names_the_basis_of_the_pay_figure():

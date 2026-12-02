@@ -1,6 +1,6 @@
 // UC-11: the daily job inbox. One list per search, in the deterministic rank order; the owner triages rows and
 // sends selected ones into the job flow. Listing text is shown as text only (React escapes it); nothing is applied.
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useResource } from "@/hooks/useResource"
 import { href } from "@/hooks/useHashRoute"
 import { arr, obj, str, when, ws, WsError, type WsRecord } from "@/lib/workspace"
@@ -26,6 +26,8 @@ export function JobInboxPage({ sub }: { sub?: string }) {
   const intents = useResource<Rec[]>("/discovery/intents")
   const [picked, setPicked] = useState("")
   const intentId = picked || intents.data?.[0]?.id || ""
+  const intentRef = useRef(intentId)
+  intentRef.current = intentId
   const inbox = useResource<Obj>(intentId ? `/discovery/inbox?intent_id=${encodeURIComponent(intentId)}&include_dismissed=true` : null)
   const [busy, setBusy] = useState("")
   const [error, setError] = useState<WsError | null>(null)
@@ -52,10 +54,10 @@ export function JobInboxPage({ sub }: { sub?: string }) {
   const lenses = lensesFrom(caps.data).filter((l) => l.selectable)
   const [lens, setLens] = useState("")
   const [master, setMaster] = useState("")
-  const [prepared, setPrepared] = useState<Obj[]>([])
+  const [prepared, setPrepared] = useState<{ intentId: string; rows: Obj[] } | null>(null)
   const prepare = (ids: string[]) => run("prepare", async () => {
     const out = await ws.post<{ results: Obj[] }>("/discovery/prepare", { group_ids: ids, lens: lens || lenses[0]?.id, master_id: master || null, intent_id: intentId || null })
-    setPrepared(out.results)
+    if (intentRef.current === intentId) setPrepared({ intentId, rows: out.results })
   })
   const aiOn = str(obj(summary.data).ai) === "enabled"
   const opinion = (force: boolean) => run("ai", async () => {
@@ -79,7 +81,7 @@ export function JobInboxPage({ sub }: { sub?: string }) {
       {intentId && (
         <div className="ws-row">
           <label className="ws-label">Search{" "}
-            <select className="ws-input ws-input--inline" value={intentId} onChange={(e) => { setPicked(e.target.value); setPrepared([]) }}>
+            <select className="ws-input ws-input--inline" value={intentId} onChange={(e) => { setPicked(e.target.value); setPrepared(null) }}>
               {(intents.data ?? []).map((i) => <option key={i.id} value={i.id}>{str(i.data.name)}</option>)}
             </select>
           </label>
@@ -94,7 +96,7 @@ export function JobInboxPage({ sub }: { sub?: string }) {
       <nav aria-label="Inbox">
         <ul className="ws-subnav">
           {TABS.map((t) => (
-            <li key={t.sub}><a href={href("opportunities", "inbox", t.sub || undefined)} aria-current={t === tab ? "page" : undefined} onClick={() => setPrepared([])}>{t.label} ({String(counts[t.state] ?? 0)})</a></li>
+            <li key={t.sub}><a href={href("opportunities", "inbox", t.sub || undefined)} aria-current={t === tab ? "page" : undefined} onClick={() => setPrepared(null)}>{t.label} ({String(counts[t.state] ?? 0)})</a></li>
           ))}
         </ul>
       </nav>
@@ -122,10 +124,10 @@ export function JobInboxPage({ sub }: { sub?: string }) {
           {shown.length > MAX_PREPARE && <span className="ws-hint">At most {MAX_PREPARE} at a time.</span>}
         </div>
       )}
-      {prepared.length > 0 && (
+      {prepared && prepared.intentId === intentId && prepared.rows.length > 0 && (
         <Notice tone="info" title="Prepared">
           <ul className="ws-plain">
-            {prepared.map((r) => (
+            {prepared.rows.map((r) => (
               <li key={str(r.group_id)}>
                 {str(r.outcome).replace(/_/g, " ")}{str(r.reason) && `: ${str(r.reason)}`}
                 {str(r.opportunity_id) && <> · <a href={href("opportunities", str(r.opportunity_id))}>Open the job</a></>}
