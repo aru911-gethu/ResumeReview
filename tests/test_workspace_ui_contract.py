@@ -283,7 +283,15 @@ CAREER_TSX = FRONTEND / "pages" / "workspace" / "CareerEvidencePage.tsx"
 def test_fact_policy_read_failure_shows_the_error_not_may_be_sent_to_ai():
     text = CAREER_TSX.read_text(encoding="utf-8")
     assert text.count('label={excluded ? "never sent to AI" : "may be sent to AI"}') == 1
-    assert '{policy.error ? <ErrorNotice error={policy.error} what="whether this fact may be sent to AI" /> : <StatusTag status={excluded ? "blocked" : "validated"} label={excluded ? "never sent to AI" : "may be sent to AI"} />}' in text
+    assert '{policy.error ? <ErrorNotice error={policy.error} what="whether this fact may be sent to AI" /> : policy.loading && !policy.data ? <StatusTag status="unknown" label="checking…" /> : <StatusTag status={excluded ? "blocked" : "validated"} label={excluded ? "never sent to AI" : "may be sent to AI"} />}' in text
+    assert "<input type=\"checkbox\" checked={excluded} disabled={busy || policy.loading || Boolean(policy.error)}" in text
+
+
+def test_fact_ai_tag_waits_for_the_policy():
+    text = CAREER_TSX.read_text(encoding="utf-8")
+    line = next(x for x in text.splitlines() if 'label={excluded ? "never sent to AI" : "may be sent to AI"}' in x)
+    assert ' : policy.loading && !policy.data ? <StatusTag status="unknown" label="checking…" /> : <StatusTag status={excluded ? "blocked" : "validated"}' in line
+    assert line.index("policy.error ?") < line.index("policy.loading && !policy.data ?")
     assert "<input type=\"checkbox\" checked={excluded} disabled={busy || policy.loading || Boolean(policy.error)}" in text
 
 
