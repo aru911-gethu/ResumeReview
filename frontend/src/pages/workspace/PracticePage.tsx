@@ -4,6 +4,7 @@ import { useUnsaved } from "@/hooks/useUnsaved"
 import { href, navigate } from "@/hooks/useHashRoute"
 import { arr, obj, str, when, ws, WsError, type WsRecord } from "@/lib/workspace"
 import { sliceLines } from "@/lib/source"
+import { egressFrom } from "@/lib/capabilities"
 import { SourceView, type SpanRef } from "@/components/workspace/SourceView"
 import { Btn, Drawer, Empty, ErrorNotice, Field, Loading, Notice, PageHeader, RecordMeta, Segmented, StatusTag } from "@/components/workspace/ui"
 import { conceptSpan, sessionSources } from "@/pages/workspace/LearningStudioPage"
@@ -194,6 +195,8 @@ function NewPractice({ conceptId }: { conceptId?: string }) {
 function PracticeItem({ id }: { id: string }) {
   const rec = useResource<Rec & { derived?: unknown }>(`/practice/${encodeURIComponent(id)}`)
   const concepts = useResource<Rec[]>("/concepts")
+  const caps = useResource<Record<string, unknown>>("/capabilities")
+  const ai = useResource<Record<string, unknown>>("/ai")
   const [answer, setAnswer] = useState("")
   const [hinted, setHinted] = useState(false)
   const [revealed, setRevealed] = useState(false)
@@ -228,6 +231,23 @@ function PracticeItem({ id }: { id: string }) {
   const revoked = derived.revoked === true
   const active = !retired && !revoked
   const base = `/practice/${encodeURIComponent(id)}`
+  const egress = egressFrom(caps.data)
+  const aiInfo = obj(ai.data)
+  const aiGrant = obj(obj(aiInfo.grant).data)
+  // UC-13 S4.8: a grade is proposed only when /ai shows `grade` granted for course material and answers and its route has no problem.
+  function gradeBlock() {
+    if (!active) return "practice on this item is closed"
+    if (egress === false) return "external model processing is off"
+    if (ai.error) return "AI use settings could not be read"
+    if (!ai.data) return "checking AI use settings"
+    if (aiGrant.enabled !== true) return "AI use is off in Settings"
+    const classes = arr(aiGrant.data_classes).map(String)
+    if (!arr(aiGrant.purposes).map(String).includes("grade") || !classes.includes("course_private") || !classes.includes("answers")) return "the grade purpose is not granted for course material and answers in Settings"
+    const problem = arr(aiInfo.route_problems).map(obj).find((p) => str(p.purpose) === "grade")
+    return problem ? `its model route is blocked (${str(problem.code)})` : ""
+  }
+  const gradeBlocked = gradeBlock()
+  const ungraded = attempts.some((a) => { const ad = obj(a.data); return !ad.ai_grade && ad.dont_know !== true })
 
   async function submitAttempt(dontKnow: boolean) {
     const body = { answer: dontKnow ? "" : answer, hinted, revealed, dont_know: dontKnow }
@@ -286,6 +306,7 @@ function PracticeItem({ id }: { id: string }) {
       <section className="ws-section" aria-labelledby="pr-att">
         <h2 id="pr-att" className="ws-h3">Attempts</h2>
         {attempts.length === 0 && <p className="ws-hint">No attempts yet.</p>}
+        {ungraded && gradeBlocked && <p className="ws-hint">Propose a grade (AI) unavailable — {gradeBlocked}.</p>}
         <ol className="ws-timeline">
           {attempts.map((a) => {
             const aid = str(a.id)
@@ -297,6 +318,8 @@ function PracticeItem({ id }: { id: string }) {
                 reviews={reviews.filter((x) => str(obj(x.data).attempt_id) === aid)}
                 points={points}
                 disabled={busy}
+                gradeBlocked={!!gradeBlocked}
+                onProposeGrade={() => void run(() => ws.post(`${base}/attempts/${encodeURIComponent(aid)}/propose-grade`)).then((ok) => { if (ok) void rec.reload() })}
                 onReview={(body) => void run(() => ws.post(`${base}/attempts/${encodeURIComponent(aid)}/review`, body)).then((ok) => { if (ok) void rec.reload() })}
                 onChallenge={(reason) => void run(() => ws.post(`${base}/challenge`, { reason, attempt_id: aid })).then((ok) => { if (ok) void rec.reload() })}
               />
@@ -427,12 +450,14 @@ function CitedSource({ sessionId, sourceId, span, role, lines }: {
   )
 }
 
-function AttemptReview({ attempt, state, reviews, points, disabled, onReview, onChallenge }: {
+function AttemptReview({ attempt, state, reviews, points, disabled, gradeBlocked, onProposeGrade, onReview, onChallenge }: {
   attempt: Record<string, unknown>
   state?: Record<string, unknown>
   reviews: Record<string, unknown>[]
   points: string[]
   disabled: boolean
+  gradeBlocked: boolean
+  onProposeGrade: () => void
   onReview: (body: unknown) => void
   onChallenge: (reason: string) => void
 }) {
@@ -443,6 +468,9 @@ function AttemptReview({ attempt, state, reviews, points, disabled, onReview, on
   const excluded = arr(state?.excluded_reasons).map(String)
   const latest = str(state?.verdict)
   const dontKnow = a.dont_know === true
+  const grade = obj(a.ai_grade)
+  const gradePoints = arr(grade.points).map(obj)
+  const accepted = str(state?.basis) === "ai_proposed_owner_accepted"
   return (
     <li>
       <p className="ws-prose">{dontKnow ? <em>I don't know</em> : str(a.answer)}</p>
@@ -454,6 +482,19 @@ function AttemptReview({ attempt, state, reviews, points, disabled, onReview, on
       </p>
       {excluded.length > 0 && <p className="ws-hint">Why not: {excluded.join("; ")}</p>}
       {reviews.length > 0 && <p className="ws-hint">{reviews.length} review{reviews.length === 1 ? "" : "s"} recorded.</p>}
+      {gradePoints.length > 0 ? (
+        <div className="ws-proposal">
+          <p className="ws-label"><StatusTag status={accepted ? "accepted" : "proposed"} label={accepted ? "AI grade accepted by you" : "AI-proposed grade, not a review"} /> {str(grade.verdict).replace(/_/g, " ")}</p>
+          <ul className="ws-plain">
+            {gradePoints.map((p) => (
+              <li key={Number(p.index)}>{p.met === true ? "Met" : "Not met"}: {points[Number(p.index)] ?? `point ${Number(p.index) + 1}`}{str(p.quote_from_answer) && <> — <q>{str(p.quote_from_answer)}</q></>}</li>
+            ))}
+          </ul>
+          {!accepted && <Btn variant="quiet" disabled={disabled} onClick={() => onReview({ verdict: str(grade.verdict), points_met: gradePoints.filter((p) => p.met === true).map((p) => Number(p.index)), accepted_ai_grade: true })}>Accept AI grade</Btn>}
+        </div>
+      ) : (
+        !dontKnow && <Btn variant="ghost" disabled={disabled || gradeBlocked} onClick={onProposeGrade}>Propose a grade (AI)</Btn>
+      )}
       <details className="ws-details">
         <summary>Review this attempt yourself</summary>
         <fieldset className="ws-fieldset">

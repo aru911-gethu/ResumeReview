@@ -322,6 +322,10 @@ Existing tests that could be affected:
   excluded with "AI-proposed grade (policy pending)" whatever the verdict, after every existing reason (hint,
   reveal, repeat, dispute, verdict). `POLICY_VERSION` is unchanged. `assessment()` adds `valid_by_basis` `{owner,
   ai_proposed_owner_accepted}` and its `basis` text states both numbers. Attempt states gain `basis`.
+- Practice page: each attempt without a proposal offers "Propose a grade (AI)", enabled only when `/ai` grants
+  `grade` for `course_private` and `answers` (else one line says why). A proposal is shown as text, labelled
+  "AI-proposed grade, not a review", with each point's quote; "Accept AI grade" posts its verdict and points with
+  `accepted_ai_grade: true`, and the owner's own review stays beside it. Settings labels the `grade` purpose.
 ### S4.9 Revisit schedule
 - No model. `concept.revisit` is `{step, due_at, paused, snoozed_until, moves}`; a concept no one has reviewed has
   none and is never due. `REVISIT_DAYS = (1, 3, 7, 14, 30)` gives the days to the next revisit at each step.
