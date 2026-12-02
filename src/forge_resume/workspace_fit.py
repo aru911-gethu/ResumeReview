@@ -166,6 +166,25 @@ def propose_matches(owner: int, opportunity_id: str, producer: str, force: bool 
     return {"opportunity": record, "replayed": False}
 
 
+# --- UC-11 S2.3: offline evidence overlap --------------------------------------------------------------
+
+
+def keyword_overlap(listing_text: str, facts: list[dict]) -> dict:
+    """Words of four letters or more shared by a listing and the owner's usable facts. A word count, not an
+    assessment: the screen says "Shares N terms with your facts. Not an assessment."."""
+    from .workspace_learning import STOPWORDS, WORD
+
+    terms = {w.lower() for w in WORD.findall(listing_text or "")} - STOPWORDS
+    if not terms:
+        return {"basis": "keyword_overlap", "score": 0.0, "matched_terms": []}
+    fact_words: set[str] = set()
+    for evidence in facts:
+        if career.evidence_use(evidence)["usable"]:
+            fact_words |= {w.lower() for w in WORD.findall(tailor.fact_text(evidence))}
+    matched = sorted(terms & fact_words)
+    return {"basis": "keyword_overlap", "score": round(len(matched) / len(terms), 2), "matched_terms": matched[:12]}
+
+
 # --- summary (pure) ----------------------------------------------------------------------------------
 
 

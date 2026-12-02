@@ -436,7 +436,7 @@ def test_operations_model_jobs_follow_the_grant(monkeypatch):
     assert row["enabled"] is True and row["purpose"] == "fit"
 
 
-REGISTERED_KINDS: list[str] = []          # update in the step that adds a real handler (S2.3, S2.4)
+REGISTERED_KINDS: list[str] = ["discovery.rank"]   # update in the step that adds a real handler (S2.3, S2.4)
 
 
 def test_register_all_is_repeatable():

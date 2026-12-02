@@ -43,6 +43,13 @@ export function JobInboxPage({ sub }: { sub?: string }) {
     const d = obj(out.data)
     setNote(`Checked: ${String(d.network_requests)} source request${d.network_requests === 1 ? "" : "s"}, ${String(d.new)} new listing${d.new === 1 ? "" : "s"}.`)
   })
+  const summary = useResource<Obj>("/summary")
+  const aiOn = str(obj(summary.data).ai) === "enabled"
+  const opinion = (force: boolean) => run("ai", async () => {
+    const out = await ws.post<Obj>("/discovery/inbox/model-rank", { intent_id: intentId, force })
+    setNote(str(out.state) === "degraded" ? `No AI opinion: ${str(out.reason).replace(/_/g, " ")}. The list is unchanged.`
+      : out.replayed === true ? "Nothing changed since the last AI opinion; showing it again." : "AI opinion added to each row. The order is unchanged.")
+  })
   const triage = (groupId: string, state: string) => run(groupId, async () => {
     const group = await ws.get<{ revision: number }>(`/discovery/groups/${encodeURIComponent(groupId)}`)
     await ws.post(`/discovery/groups/${encodeURIComponent(groupId)}/triage`, { state }, group.revision)
@@ -63,6 +70,7 @@ export function JobInboxPage({ sub }: { sub?: string }) {
             </select>
           </label>
           <Btn variant="quiet" disabled={!!busy} onClick={() => void check()}>{busy === "check" ? "Checking…" : "Check sources now"}</Btn>
+          {aiOn && <Btn variant="quiet" disabled={!!busy} onClick={() => void opinion(false)}>{busy === "ai" ? "AI is reading…" : "Ask AI for an opinion"}</Btn>}
           <span className="ws-meta">{last.started_at ? `Last check ${when(str(last.started_at))}: ${String(last.new ?? 0)} new` : "No check yet"}</span>
         </div>
       )}
@@ -90,6 +98,9 @@ export function JobInboxPage({ sub }: { sub?: string }) {
                 {item.is_new === true && <StatusTag status="enabled" label="new since last check" />}{" "}
                 Pay: {SALARY[str(pay.state)] ?? str(pay.state)}{pay.reason ? ` (${str(pay.reason)})` : ""}
               </p>
+              {item.model_fit != null && (
+                <p className="ws-meta"><StatusTag status="info" label="AI opinion" /> {str(obj(item.model_fit).fit)}{str(obj(item.model_fit).reason) ? `: ${str(obj(item.model_fit).reason)}` : ""}</p>
+              )}
               <div className="ws-row">
                 {tab.state !== "saved" && <Btn variant="quiet" disabled={!!busy} onClick={() => void triage(gid, "saved")}>Save</Btn>}
                 {tab.state !== "selected" && <Btn variant="quiet" disabled={!!busy} onClick={() => void triage(gid, "selected")}>Select</Btn>}

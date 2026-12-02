@@ -74,7 +74,18 @@ queue order tests.
   Dismissed, and per-row Save, Select, Dismiss, Back to new, and "Open the job" when a role exists.
 - Tests: `tests/test_discovery_inbox.py` (S2.2).
 ### S2.3 Evidence overlap; optional AI ranking of the short list
-To be filled in when S2.3 lands.
+- `workspace_fit.keyword_overlap` counts the listing's words of four letters or more shared with the owner's
+  usable facts (`basis: keyword_overlap`, score 0 to 1, at most 12 terms). The inbox fills `evidenced_fit` with it;
+  `rank` is unchanged. The screen says "Shares N terms with your facts. Not an assessment."
+- New purpose `rank` (area `job_search`). `model_rank` sends the first 20 ranked groups (title, employer, listing
+  text cut to 1,500 characters after dropping every sentence about pay and every line that tries to instruct a
+  model) and the facts block from `_prompt_facts`; no salary, no preferences. The reply is cleaned (unknown
+  groups and fact IDs dropped, missing groups `unknown`, instruction-like reasons blanked) and stored as
+  `discovery_model_rank` keyed by intent, listing hashes and fact revisions; a repeat replays without a call.
+  Failure returns `degraded` and the list stays deterministic. The AI opinion never reorders the list.
+- Background: handler `discovery.rank` (uses_model, purpose `rank`, max_attempts 1).
+- Screen: "Ask AI for an opinion" when AI is on; each row shows "AI opinion" next to the deterministic reasons.
+- Tests: `tests/test_discovery_inbox.py` (S2.3); `test_catalogue` and `REGISTERED_KINDS` updated.
 ### S2.4 The daily check, unattended
 To be filled in when S2.4 lands.
 ### S2.5 From selected rows to prepared roles

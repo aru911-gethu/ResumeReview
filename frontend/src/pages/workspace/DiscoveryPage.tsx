@@ -771,7 +771,9 @@ export function RankedItem({ item }: { item: Obj }) {
         {matched.length === 0 && <li><span aria-hidden="true">·</span> No preference terms matched.</li>}
         {freshness && <li><span aria-hidden="true">·</span> Freshness {String(freshness.value)} (from last check)</li>}
         {confidence && <li><span aria-hidden="true">·</span> Field completeness {Math.round(Number(confidence.value) * 100)}%</li>}
-        <li><span aria-hidden="true">·</span> Evidence fit: {item.evidenced_fit == null ? `not assessed (${label(str(item.evidenced_fit_reason, "not reported"))})` : String(item.evidenced_fit)}</li>
+        <li><span aria-hidden="true">·</span> {item.evidenced_fit && typeof item.evidenced_fit === "object"
+          ? `Shares ${arr(obj(item.evidenced_fit).matched_terms).length} terms with your facts${arr(obj(item.evidenced_fit).matched_terms).length ? ` (${arr(obj(item.evidenced_fit).matched_terms).map(String).join(", ")})` : ""}. Not an assessment.`
+          : `Evidence fit: ${item.evidenced_fit == null ? `not assessed (${label(str(item.evidenced_fit_reason, "not reported"))})` : String(item.evidenced_fit)}`}</li>
       </ul>
       <div className="ws-row">
         {links.map((u) => <a key={u} href={u} target="_blank" rel="noopener noreferrer nofollow">Open listing on employer site ↗</a>)}

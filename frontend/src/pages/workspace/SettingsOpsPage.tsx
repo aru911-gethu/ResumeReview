@@ -37,6 +37,7 @@ const PURPOSE_LABEL: Record<string, string> = {
   work_import: "Read a pasted chat into work facts",
   research: "Write a company brief (model knowledge, not live news)",
   interview: "Prepare interview stories and questions",
+  rank: "Give an opinion on how well inbox roles fit your facts (never reorders the list)",
 }
 const CLASS_LABEL: Record<string, string> = {
   jd_public: "Job descriptions (public)",

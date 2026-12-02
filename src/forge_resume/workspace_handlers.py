@@ -7,8 +7,15 @@ returns the stored result when that key exists, so a retry cannot pay twice; oth
 from . import workspace_ops as ops
 
 
+def _rank(owner: int, input_ids: list[str], task: dict) -> dict:
+    """UC-11 S2.3: the AI opinion for one search (input: the intent id). Its cache makes a repeat free."""
+    from . import workspace_discovery as discovery
+
+    result = discovery.model_rank(owner, input_ids[0]) if input_ids else {}
+    return {"result_ids": [result["record_id"]] if result.get("record_id") else []}
+
+
 def register_all() -> None:
     """Safe to call twice: register_handler replaces an entry of the same kind."""
-    # S2.3 adds: ops.register_handler("discovery.rank", _rank, uses_model=True, purpose="rank", max_attempts=1)
+    ops.register_handler("discovery.rank", _rank, uses_model=True, purpose="rank", max_attempts=1)
     # S2.4 adds: ops.register_handler("discovery.daily_check", _daily_check)
-    _ = ops
