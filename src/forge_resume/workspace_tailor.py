@@ -396,14 +396,17 @@ def suggest(owner: int, resume_id: str, section_id: str, mode: str, answer: str,
     versions = [v.strip() for v in result.versions if v.strip() and v.strip() != line.strip()][:3]
     origin = "ai_answer" if mode == "answer" else "ai"
     alts = [_ai_alt(v, used, origin=origin, why=f"Your answer: {answer[:200]}" if mode == "answer" else "") for v in versions]
-    if mode == "answer" and answer.strip():
-        # Your answer is new career evidence in your own words: staged, private, for you to confirm later.
-        fact = career._create_evidence(owner, career.EvidenceIn(
-            title=f"Answer: {question[:120] or section_id}", text=answer.strip(), publication="private"))
-        for alt in alts:
-            alt["fact_ids"] = list(dict.fromkeys([*alt["fact_ids"], fact["id"]]))
     run = _run("suggest", facts, len(alts), section_id)
-    return {"resume": _append(owner, resume_id, {section_id: alts}, run), "versions": [a["text"] for a in alts]}
+    # UC-09 S1.5: the answer's fact and the alternatives are written together, after the model replied.
+    with store.transaction():
+        if mode == "answer" and answer.strip():
+            # Your answer is new career evidence in your own words: staged, private, for you to confirm later.
+            fact = career._create_evidence(owner, career.EvidenceIn(
+                title=f"Answer: {question[:120] or section_id}", text=answer.strip(), publication="private"))
+            for alt in alts:
+                alt["fact_ids"] = list(dict.fromkeys([*alt["fact_ids"], fact["id"]]))
+        record = _append(owner, resume_id, {section_id: alts}, run)
+    return {"resume": record, "versions": [a["text"] for a in alts]}
 
 
 # --- job link intake (JD-02) --------------------------------------------------------------------

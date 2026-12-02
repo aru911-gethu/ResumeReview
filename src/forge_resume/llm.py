@@ -121,13 +121,16 @@ def _reserve(purpose: str | None, system: str, user: str) -> str | None:
     if (backend == "subscription" and shutil.which("claude") is None) or (backend != "subscription" and not _effective_api_key()):
         raise EgressBlocked("blocked_egress_not_configured")
     estimate = math.ceil((len(system) + len(user)) / 4) + MAX_TOKENS
-    used = workspace_ai.usage_today(owner)
-    if used["requests"] + 1 > grant["daily_request_cap"] or used["tokens"] + estimate > grant["daily_token_cap"]:
-        raise EgressBlocked("blocked_budget")
-    record = store.create(owner, workspace_ai.MODEL_CALL, {
-        "purpose": purpose, "data_classes": sorted(required), "backend": backend, "model": _effective_model(),
-        "status": "dispatched", "reserved_tokens": estimate, "tokens_in": None, "tokens_out": None,
-        "usage_estimated": None, "day": workspace_ai.today(), "at": store.now()})
+    # UC-09 S1.5: read usage, check the cap and reserve in one transaction (BEGIN IMMEDIATE makes a second
+    # reservation wait). It ends before anything is sent; never widen it across the model call.
+    with store.transaction():
+        used = workspace_ai.usage_today(owner)
+        if used["requests"] + 1 > grant["daily_request_cap"] or used["tokens"] + estimate > grant["daily_token_cap"]:
+            raise EgressBlocked("blocked_budget")            # rolls back; nothing is written
+        record = store.create(owner, workspace_ai.MODEL_CALL, {
+            "purpose": purpose, "data_classes": sorted(required), "backend": backend, "model": _effective_model(),
+            "status": "dispatched", "reserved_tokens": estimate, "tokens_in": None, "tokens_out": None,
+            "usage_estimated": None, "day": workspace_ai.today(), "at": store.now()})
     return record["id"]
 
 
@@ -181,6 +184,12 @@ def ask(system: str, user: str, schema_model: type[T], *, purpose: str) -> T:
 
 def call_json(system: str, user: str, schema_model: type[T], *, purpose: str | None = None) -> T:
     purpose = purpose or _purpose.get()
+    from forge_resume import workspace_store
+
+    if workspace_store._active.get() is not None:
+        # UC-09 S1.5: a model call must never hold the database lock (the reservation would join the caller's
+        # transaction and keep it open across the network call).
+        raise RuntimeError("model call attempted inside an open store transaction")
     if not _egress_permitted():
         grant = _grant()
         revoked = bool(grant and not grant["data"].get("enabled") and grant["data"].get("revoked_at"))

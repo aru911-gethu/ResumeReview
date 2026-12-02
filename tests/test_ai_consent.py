@@ -224,3 +224,117 @@ def test_last_call_id_is_set_after_a_granted_call(client, owner_ctx, sdk):
     assert llm.ask("s", "u", Out, purpose="fit").a == 1
     [call] = calls_today()
     assert llm.last_call_id() == call["id"]
+
+
+def test_budget_reservation_is_atomic_under_concurrency(client, sdk, monkeypatch):
+    """UC-09 S1.5: two calls at once cannot both pass a daily cap of one."""
+    import threading
+    import time
+
+    grant(client, daily_request_cap=1)
+    real_usage = workspace_ai.usage_today
+
+    def slow_usage(owner, day=None):
+        used = real_usage(owner, day)
+        time.sleep(0.05)                                   # widen the read-then-write window
+        return used
+
+    monkeypatch.setattr(workspace_ai, "usage_today", slow_usage)
+    barrier = threading.Barrier(2)
+    results: list[str] = []
+
+    def worker():
+        llm.set_context("api", "owner-key", "claude-sonnet-5-5", owner=1)   # context vars are per thread
+        barrier.wait()
+        try:
+            llm.call_json("s", "u", Out, purpose="fit")
+            results.append("ok")
+        except llm.EgressBlocked as error:
+            results.append(error.code)
+        finally:
+            llm.clear_context()
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert sorted(results) == ["blocked_budget", "ok"]
+    assert len(calls_today()) == 1 and len(sdk) == 1
+
+
+def test_blocked_reservation_writes_nothing_and_token_cap_is_atomic_too(client, owner_ctx, sdk):
+    grant(client, daily_token_cap=1000)                   # below one call's estimate
+    with pytest.raises(llm.EgressBlocked) as err:
+        llm.call_json("s", "u", Out, purpose="fit")
+    assert err.value.code == "blocked_budget" and calls_today() == [] and sdk == []
+    assert store._active.get() is None                    # the reservation transaction is closed
+
+
+def test_no_transaction_is_open_while_the_model_is_called(client, owner_ctx, monkeypatch):
+    grant(client)
+    seen = []
+
+    def create(**kw):
+        seen.append(store._active.get())
+        return SimpleNamespace(content=[SimpleNamespace(text='{"a": 1}')],
+                               usage=SimpleNamespace(input_tokens=1, output_tokens=1))
+
+    monkeypatch.setattr(llm, "_client", lambda: SimpleNamespace(messages=SimpleNamespace(create=create)))
+    llm.call_json("s", "u", Out, purpose="fit")
+    assert seen == [None]
+    [call] = calls_today()
+    assert call["data"]["status"] == "succeeded"
+
+
+def test_token_budget_reservation_is_atomic_under_concurrency(client, monkeypatch):
+    import math
+    import threading
+    import time
+
+    def slow_create(**kw):
+        # Still in flight while the other thread reserves, so its reserved estimate must count. (Once settled,
+        # real usage replaces the estimate; that is correct and not what this test is about.)
+        time.sleep(0.3)
+        return SimpleNamespace(content=[SimpleNamespace(text='{"a": 1}')],
+                               usage=SimpleNamespace(input_tokens=120, output_tokens=30))
+
+    monkeypatch.setattr(llm, "_client", lambda: SimpleNamespace(messages=SimpleNamespace(create=slow_create)))
+    one = math.ceil((len("s") + len("u")) / 4) + llm.MAX_TOKENS
+    grant(client, daily_request_cap=5, daily_token_cap=max(1000, int(one * 1.5)))
+    real_usage = workspace_ai.usage_today
+
+    def slow_usage(owner, day=None):
+        used = real_usage(owner, day)
+        time.sleep(0.05)
+        return used
+
+    monkeypatch.setattr(workspace_ai, "usage_today", slow_usage)
+    barrier = threading.Barrier(2)
+    results: list[str] = []
+
+    def worker():
+        llm.set_context("api", "owner-key", "claude-sonnet-5-5", owner=1)
+        barrier.wait()
+        try:
+            llm.call_json("s", "u", Out, purpose="fit")
+            results.append("ok")
+        except llm.EgressBlocked as error:
+            results.append(error.code)
+        finally:
+            llm.clear_context()
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert sorted(results) == ["blocked_budget", "ok"] and len(calls_today()) == 1
+
+
+def test_call_json_inside_an_open_transaction_is_refused(client, owner_ctx, sdk):
+    grant(client)
+    with pytest.raises(RuntimeError, match="transaction"):
+        with store.transaction():
+            llm.call_json("s", "u", Out, purpose="fit")
+    assert sdk == [] and calls_today() == []

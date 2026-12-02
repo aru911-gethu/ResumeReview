@@ -428,3 +428,71 @@ def test_tailor_runs_again_when_matches_change_or_force(client, monkeypatch):
         {"requirement_index": 0, "fact_ids": [fact["id"]], "classification": "partial", "reason": "some", "gap_type": "wording"}]})
     out = client.post(url, headers=H()).json()
     assert len(seen) == 3 and out["replayed"] is False
+
+
+# --- UC-09 S1.5: write integrity ----------------------------------------------------------------
+
+
+def test_failed_append_leaves_no_orphan_fact(client, monkeypatch):
+    _, _, draft = _fit_draft(client)
+
+    def fake(system, user, schema, *, purpose=None):
+        assert store._active.get() is None
+        return schema(versions=["Cut defect fix time from 90 to under 10 minutes across 15 marketplaces."], fact_ids=[])
+
+    def broken_append(*args, **kwargs):
+        raise store.DomainError(409, "x")
+
+    monkeypatch.setattr(llm, "call_json", fake)
+    monkeypatch.setattr(tailor, "_append", broken_append)
+    before = len(store.list_records(1, career.EVIDENCE))
+    out = client.post(f"/api/workspace/resumes/{draft['id']}/sections/m-5/suggest", headers=H(),
+                      json={"mode": "answer", "answer": "Triage covered 15 marketplaces"})
+    assert out.status_code == 409
+    assert len(store.list_records(1, career.EVIDENCE)) == before
+
+
+def test_answer_suggest_still_creates_one_staged_fact(client, monkeypatch):
+    _, _, draft = _fit_draft(client)
+
+    def fake(system, user, schema, *, purpose=None):
+        assert store._active.get() is None
+        return schema(versions=["Cut defect fix time from 90 to under 10 minutes across 15 marketplaces."], fact_ids=[])
+
+    monkeypatch.setattr(llm, "call_json", fake)
+    before = len(store.list_records(1, career.EVIDENCE))
+    out = client.post(f"/api/workspace/resumes/{draft['id']}/sections/m-5/suggest", headers=H(),
+                      json={"mode": "answer", "answer": "Triage covered 15 marketplaces"}).json()
+    facts = store.list_records(1, career.EVIDENCE)
+    assert len(facts) == before + 1 and facts[0]["data"]["status"] == "staged"
+    alt = next(s for s in out["resume"]["data"]["sections"] if s["id"] == "m-5")["alternatives"][0]
+    assert facts[0]["id"] in alt["fact_ids"]
+
+
+def test_failed_fact_write_leaves_the_draft_unchanged(client, monkeypatch):
+    _, _, draft = _fit_draft(client)
+    monkeypatch.setattr(llm, "call_json", lambda system, user, schema, *, purpose=None: schema(
+        versions=["Cut defect fix time from 90 to under 10 minutes across 15 marketplaces."], fact_ids=[]))
+
+    def broken(*args, **kwargs):
+        raise store.DomainError(409, "fact conflict")
+
+    monkeypatch.setattr(career, "_create_evidence", broken)
+    out = client.post(f"/api/workspace/resumes/{draft['id']}/sections/m-5/suggest", headers=H(),
+                      json={"mode": "answer", "answer": "Triage covered 15 marketplaces"})
+    assert out.status_code == 409
+    after = store.get(1, career.RESUME, draft["id"])
+    assert after["revision"] == draft["revision"] and not after["data"].get("ai_runs")
+
+
+def test_more_mode_or_blank_answer_creates_no_fact(client, monkeypatch):
+    _, _, draft = _fit_draft(client)
+    monkeypatch.setattr(llm, "call_json", lambda system, user, schema, *, purpose=None: schema(
+        versions=["Cut defect fix time from 90 to under 10 minutes with triage."], fact_ids=[]))
+    before = len(store.list_records(1, career.EVIDENCE))
+    url = f"/api/workspace/resumes/{draft['id']}/sections/m-5/suggest"
+    assert client.post(url, headers=H(), json={"mode": "more", "answer": "Triage covered 15 marketplaces"}).status_code == 200
+    assert client.post(url, headers=H(), json={"mode": "answer", "answer": "   "}).status_code == 200
+    assert len(store.list_records(1, career.EVIDENCE)) == before
+    section = next(s for s in store.get(1, career.RESUME, draft["id"])["data"]["sections"] if s["id"] == "m-5")
+    assert section["alternatives"]

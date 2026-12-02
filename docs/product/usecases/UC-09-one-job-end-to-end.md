@@ -100,7 +100,16 @@ Records involved (all in `workspace_store`, scoped by owner):
 - Tests: `tests/test_workspace_tailor.py` (S1.4 block).
 
 ### S1.5 Budget and write integrity
-To be filled in when S1.5 lands.
+- `llm._reserve` reads today's usage, checks both caps and writes the `model_call` record in one transaction;
+  a second reservation waits (BEGIN IMMEDIATE), so two calls at once cannot both pass a cap. A blocked
+  reservation writes nothing. The transaction closes before anything is sent.
+- `llm.call_json` refuses to run inside an open store transaction (it would hold the lock across the network
+  call). No transaction is open during a model call; the UC-09 fake model asserts it.
+- In answer-mode `suggest`, the staged fact from the answer and the new alternatives are written in one
+  transaction after the model replied: a failure in either leaves neither.
+- Tests: `test_budget_reservation_is_atomic_under_concurrency`, `test_token_budget_reservation_is_atomic_under_concurrency`,
+  `test_call_json_inside_an_open_transaction_is_refused` and two more in `tests/test_ai_consent.py`;
+  `test_failed_append_leaves_no_orphan_fact` and three more in `tests/test_workspace_tailor.py`.
 
 ### S1.6 Flags and screen text say what the code does
 To be filled in when S1.6 lands.
