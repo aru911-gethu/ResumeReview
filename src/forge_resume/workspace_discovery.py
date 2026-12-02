@@ -784,7 +784,7 @@ def _listing_text_for_model(raw: str) -> str:
     from . import ingest, workspace_tailor as tailor
 
     kept = [s for s in _SENTENCE.split(raw or "") if s.strip()
-            and not tailor._PRIVATE.search(s) and not ingest._INJECTION.search(s)]
+            and not tailor.has_pay(s) and not ingest._INJECTION.search(s)]
     text, _flags = ingest.posting_guard(" ".join(kept))
     return text[:MODEL_LISTING_CHARS]
 
@@ -795,7 +795,8 @@ def _rank_inputs(owner: int, intent_id: str) -> tuple[list[dict], list[dict], st
 
     ranked = rank(owner, intent_id)["ranked"][:MODEL_SHORTLIST_LIMIT]
     raws = {r["id"]: r for r in store.list_records(owner, RAW)}
-    short = [{"group_id": r["group_id"], "title": r["title"], "employer": r["employer"],
+    short = [{"group_id": r["group_id"], "title": tailor.model_label(r["title"]),
+              "employer": tailor.model_label(r["employer"]),
               "text": _listing_text_for_model(raws[r["best_variant_id"]]["data"]["raw"]),
               "sha": store.content_hash(raws[r["best_variant_id"]]["data"]["raw"])} for r in ranked]
     focus = "\n".join(s["title"] + " " + s["text"][:300] for s in short)

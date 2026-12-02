@@ -294,6 +294,26 @@ def test_model_rank_sends_no_salary_or_preferences(client, pay_net, monkeypatch)
     assert rejected["id"] not in sent and "incident reviews" in sent.lower()
 
 
+def _paste(client, *listings):
+    source = _source(client, name="Pasted", capability="manual_import", enabled=True)
+    body = {"run_key": "paste-run-0001", "outcome": "succeeded",
+            "listings": [{"employer": "Fixture Co", **listing} for listing in listings]}
+    out = client.post(f"{W}/sources/{source['id']}/runs", json=body)
+    assert out.status_code == 201, out.text
+
+
+def test_model_rank_drops_pay_written_without_the_old_keywords(client, monkeypatch):
+    _paste(client, {"title": "Program Manager (45L INR)",
+                    "raw": "Lead launches. The base pay range is ₹47,47,474 to ₹58,58,585 a year. Run reviews."})
+    prompts = _capture(monkeypatch)
+    out = client.post(f"{W}/inbox/model-rank", json={"intent_id": _intent(client)["id"]})
+    assert out.status_code == 200, out.text
+    [sent] = prompts
+    for banned in ("4747474", "47,47,474", "58,58,585", "45L"):
+        assert banned not in sent, banned
+    assert "Program Manager" in sent and "Run reviews." in sent
+
+
 def test_model_rank_is_cached_by_listing_and_fact_versions(client, pay_net, monkeypatch):
     _gh(client)
     _check(client)
