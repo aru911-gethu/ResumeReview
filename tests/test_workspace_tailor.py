@@ -395,6 +395,16 @@ def test_tailor_prompt_carries_the_fit_matrix(client, monkeypatch):
     assert out["fit_basis"] == "matches" and out["resume"]["data"]["ai_runs"][-1]["fit_basis"] == "matches"
 
 
+def test_excluded_fact_id_never_reaches_the_prompt_through_the_fit_matrix(ai_client, monkeypatch):
+    fact, _, draft = _fit_draft(ai_client)
+    assert ai_client.put(f"/api/workspace/ai/fact-policy/{fact['id']}", headers=H(),
+                         json={"excluded": True}).status_code == 200
+    seen = _tailor_fake(monkeypatch, [])
+    out = ai_client.post(f"/api/workspace/resumes/{draft['id']}/tailor", headers=H()).json()
+    assert out["fit_basis"] == "matches" and fact["id"] not in seen[0]
+    assert "[R0] (must) Agentic triage | fit: direct | gap: none | facts: none" in seen[0]
+
+
 def test_tailor_without_matches_is_marked_generic(client, monkeypatch):
     _, _, draft = _fit_draft(client, with_matches=False)
     seen = _tailor_fake(monkeypatch, [])

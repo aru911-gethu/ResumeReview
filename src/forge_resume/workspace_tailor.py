@@ -349,19 +349,21 @@ def _ai_alt(text: str, facts: list[dict], why: str = "", question: str = "", ori
 BLOCKED_GAPS = frozenset({"real-experience", "conceptual-knowledge", "constraint"})
 
 
-def _fit_matrix(opp: dict, resume: dict) -> tuple[str, dict[int, dict], str]:
-    """(prompt block, matches by requirement index, fit_basis). Matches count only for the draft's confirmation."""
+def _fit_matrix(opp: dict, resume: dict, facts: list[dict]) -> tuple[str, dict[int, dict], str]:
+    """(prompt block, matches by requirement index, fit_basis). Matches count only for the draft's confirmation.
+    The block names only the facts the prompt carries, so an excluded fact's ID is not sent either."""
     bound = resume["data"]["opportunity"]["confirmation_id"]
     if opp.get("matches_confirmation_id") != bound or not opp.get("matches"):
         return "", {}, "none"
     by_index = {m["requirement_index"]: m for m in opp["matches"]}
+    sent = {e["id"] for e in facts}
     lines = []
     for r in opp["requirements"]:
         m = by_index.get(r["index"], {})
         text = PAY_WITHHELD if has_pay(r["text"]) else unfenced(r["text"], "fit_matrix")
         lines.append(f"[R{r['index']}] ({r.get('kind', 'other')}) {text} | fit: "
                      f"{m.get('classification', 'unknown')} | gap: {m.get('gap_type', 'unknown')} | "
-                     f"facts: {', '.join(m.get('fact_ids', [])) or 'none'}")
+                     f"facts: {', '.join(i for i in m.get('fact_ids', []) if i in sent) or 'none'}")
     return "\n".join(lines), by_index, "matches"
 
 
@@ -382,8 +384,8 @@ def tailor(owner: int, resume_id: str, force: bool = False) -> dict:
     editable = [s for s in resume["data"]["sections"] if reviewable(s, resume["data"]["sections"])]
     if not editable:
         raise store.DomainError(422, "no reviewable lines in this draft")
-    matrix, by_index, fit_basis = _fit_matrix(opp, resume)
     facts, block = _prompt_facts(owner, jd)
+    matrix, by_index, fit_basis = _fit_matrix(opp, resume, facts)
     input_sha = career._canonical_sha({
         "confirmation_id": resume["data"]["opportunity"]["confirmation_id"],
         "matches": [[i, m["classification"], m["gap_type"], m["fact_ids"]] for i, m in sorted(by_index.items())],
