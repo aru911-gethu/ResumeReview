@@ -389,3 +389,20 @@ def test_interview_tab_retries_ai_with_force_after_a_fallback():
     assert ('{aiOn && <Btn variant="quiet" disabled={!!busy} onClick={() => void build("model", retryAi)}>'
             '{busy === "model" ? "AI is writing…" : retryAi ? "Try AI again" : "Build with AI"}</Btn>}') in block
     assert ': aiOn && p.data.producer !== "model" && buildButton}' in block
+
+
+def test_interview_tab_contract():
+    text = JOB_TSX.read_text(encoding="utf-8")
+    lines = [line.strip() for line in text[text.index("// UC-12 S3.2"):].splitlines()]
+    heading = '<h4 className="ws-h3">AI feedback, not a score</h4>'
+    clock = 'return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`'  # minutes, not a percentage
+    allowed = {heading, clock, "// verdict works with AI off, and AI feedback is advice on one answer, never a score."}
+    assert lines.count(heading) == 1
+    for line in lines:
+        if line not in allowed:
+            assert not any(word in line.lower() for word in ("score", "probability", "readiness", "%")), line
+    assert 'const aiOn = str(obj(summary.data).ai) === "enabled"' in lines
+    assert 'const aiOn = str(obj(summary.data).ai) === "enabled"' in INBOX_TSX.read_text(encoding="utf-8")
+    labels = ("Get AI feedback", "Build with AI", "Try AI again")
+    ai_buttons = [line for line in lines if any(label in line for label in labels)]
+    assert len(ai_buttons) == 2 and all(line.startswith("{aiOn && ") for line in ai_buttons)
