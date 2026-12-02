@@ -65,7 +65,16 @@ def main() -> None:
     if args.command == "discover-run":
         import json
 
-        print(json.dumps(discover_run(args.owner, args.date), ensure_ascii=False, indent=2))
+        from . import auth, workspace_store as store
+        if auth.get_user(args.owner) is None:
+            parser.error(f"no owner with id {args.owner}")
+        try:
+            task = discover_run(args.owner, args.date)
+        except ValueError:
+            parser.error("--date must be a date written YYYY-MM-DD")
+        except store.DomainError as error:
+            parser.error(f"the check was not queued: {error.detail}")
+        print(json.dumps(task, ensure_ascii=False, indent=2))
     elif args.command == "migrate-proofcv":
         import json
 

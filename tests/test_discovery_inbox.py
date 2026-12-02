@@ -523,6 +523,32 @@ def test_discover_run_is_idempotent_per_day():
     assert len([t for t in ops.list_tasks(1) if t["data"]["operation"] == "discovery.daily_check"]) == 2
 
 
+@pytest.mark.parametrize("argv, message", [(["--owner", "1", "--date", "2026-13-45"], "YYYY-MM-DD"),
+                                           (["--owner", "99"], "no owner with id 99")])
+def test_discover_run_command_rejects_bad_input_in_one_line(monkeypatch, capsys, argv, message):
+    auth.create_user("owner", "a-long-password")
+    monkeypatch.setattr("sys.argv", ["forge", "discover-run", *argv])
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    err = capsys.readouterr().err
+    assert stopped.value.code == 2 and message in err and "Traceback" not in err
+    assert ops.list_tasks(1) == []
+
+
+def test_discover_run_command_reports_a_queue_error_in_one_line(monkeypatch, capsys):
+    auth.create_user("owner", "a-long-password")
+
+    def refuse(*args, **kwargs):
+        raise store.DomainError(503, "unsupported_ops_schema")
+
+    monkeypatch.setattr(ops, "enqueue", refuse)
+    monkeypatch.setattr("sys.argv", ["forge", "discover-run", "--owner", "1"])
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    err = capsys.readouterr().err
+    assert stopped.value.code == 2 and "unsupported_ops_schema" in err and "Traceback" not in err
+
+
 def test_daily_check_respects_min_interval(client, net):
     seen, _ = net
     _gh(client)
