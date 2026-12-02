@@ -338,3 +338,13 @@ def test_call_json_inside_an_open_transaction_is_refused(client, owner_ctx, sdk)
         with store.transaction():
             llm.call_json("s", "u", Out, purpose="fit")
     assert sdk == [] and calls_today() == []
+
+
+def test_ask_inside_an_open_transaction_is_refused(client, owner_ctx, sdk):
+    grant(client)
+    with pytest.raises(RuntimeError, match="open store transaction"):
+        with store.transaction():
+            llm.ask("s", "u", Out, purpose="fit")
+    assert sdk == [] and calls_today() == [] and llm.last_call_id() is None
+    assert llm.ask("s", "u", Out, purpose="fit").a == 1     # the same call outside a transaction is sent
+    assert len(sdk) == 1 and len(calls_today()) == 1
