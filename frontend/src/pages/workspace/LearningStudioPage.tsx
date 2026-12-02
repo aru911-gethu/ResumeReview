@@ -47,6 +47,39 @@ export function conceptSpan(data: Record<string, unknown>): { source: "transcrip
   return { source: str(span.source) === "code" ? "code" : "transcript", start: Number(lines[0]), end: Number(lines[1]) }
 }
 
+const LESSON_MODES = [
+  { value: "quick_refresher", label: "Quick refresher" },
+  { value: "beginner", label: "Beginner" },
+  { value: "program_product", label: "Program and product" },
+  { value: "deep_technical", label: "Deep technical" },
+]
+const modeLabel = (mode: unknown) => LESSON_MODES.find((m) => m.value === str(mode))?.label ?? str(mode, "unknown level")
+
+// UC-13 S4.7: a step is "from your material" only when the server verified one of its quotes in the cited lines.
+function StepList({ steps, onShow }: { steps: unknown; onShow?: (start: number, end: number) => void }) {
+  const list = arr(steps).map(obj)
+  if (list.length === 0) return <p className="ws-hint">The model returned no steps.</p>
+  return (
+    <>
+      <ol className="ws-plain">
+        {list.map((step, i) => (
+          <li key={i}>
+            {str(step.kind) === "from_source" ? <StatusTag status="confirmed" label="from your material" /> : <StatusTag status="unconfirmed" label="added guidance" />} {str(step.text)}
+            {arr(step.source_refs).map(obj).map((ref, j) => (
+              <blockquote key={j} className="ws-quote">
+                <span className="ws-label">transcript lines {str(ref.start)}–{str(ref.end)}</span>
+                {ref.quote === null ? "Quote withheld (source revoked)" : str(ref.quote)}
+                {onShow && ref.quote !== null && <Btn variant="ghost" onClick={() => onShow(Number(ref.start), Number(ref.end))}>Show source</Btn>}
+              </blockquote>
+            ))}
+          </li>
+        ))}
+      </ol>
+      {list.some((step) => str(step.kind) !== "from_source") && <p className="ws-hint">Added guidance is not from your material.</p>}
+    </>
+  )
+}
+
 export function LearningStudioPage({ id }: { id?: string }) {
   const list = useResource<Rec[]>("/sessions")
   const [creating, setCreating] = useState(false)
@@ -156,6 +189,7 @@ function SessionDetail({ id }: { id: string }) {
   const concepts = useResource<Rec[]>(`/concepts?session_id=${encodeURIComponent(id)}`)
   const caps = useResource<Record<string, unknown>>("/capabilities")
   const skills = useResource<Rec[]>("/skills")
+  const ai = useResource<Record<string, unknown>>("/ai")
   const [tab, setTab] = useState<"transcript" | "code">("transcript")
   const [selection, setSelection] = useState<(NoteCitation & { range: SpanRef }) | null>(null)
   const [concept, setConcept] = useState({ name: "", skill_id: "" })
@@ -171,6 +205,10 @@ function SessionDetail({ id }: { id: string }) {
   const [exported, setExported] = useState<{ revision: number; text: string } | null>(null)
   const [previewCleared, setPreviewCleared] = useState(false)
   const [proposal, setProposal] = useState<string | null>(null)
+  const [lessonConcept, setLessonConcept] = useState("")
+  const [lessonMode, setLessonMode] = useState("")
+  const [tutorQuestion, setTutorQuestion] = useState("")
+  const [walkthroughStatus, setWalkthroughStatus] = useState<string | null>(null)
   const exportRequest = useRef(0)
   const exportPreview = useRef<HTMLPreElement>(null)
   const previewStatus = useRef<HTMLParagraphElement>(null)
@@ -200,9 +238,10 @@ function SessionDetail({ id }: { id: string }) {
     }
   }, [rec.reload])
   const [drawer, setDrawer] = useState<{ start: number; end: number; source: "transcript" | "code" } | null>(null)
-  useUnsaved(!!note || !!noteTitle || !!noteCitation || notePublication === "public" || !!concept.name || version !== null)
+  useUnsaved(!!note || !!noteTitle || !!noteCitation || notePublication === "public" || !!concept.name || version !== null || !!tutorQuestion)
 
   const mine = useMemo(() => concepts.data ?? [], [concepts.data])
+  const lessons = useResource<(Rec & { derived?: unknown })[]>(lessonConcept ? `/concepts/${encodeURIComponent(lessonConcept)}/lessons` : null)
 
   if (rec.loading && !rec.data) return <Loading what="the session" />
   if (rec.error && !rec.data) return <ErrorNotice error={rec.error} what="this session" onRetry={() => void rec.reload()} />
@@ -234,7 +273,6 @@ function SessionDetail({ id }: { id: string }) {
   const references = arr(analysis.references).map(obj)
   const openRefs = references.filter((x) => str(x.state) !== "supported")
   const unknowns = arr(analysis.unknowns).map(String)
-  const walkthrough = obj(analysis.generated_walkthrough)
   const versions = arr(d.versions).map(obj)
   const images = arr(d.images).map(obj)
   const egress = egressFrom(caps.data)
@@ -249,6 +287,22 @@ function SessionDetail({ id }: { id: string }) {
   const noteCitationCurrent = !noteCitation || (!!noteCitationSource && !noteCitationSource.revoked &&
     noteCitation.source_id === noteCitationSource.source_id && noteCitation.sha256 === noteCitationSource.sha256 &&
     noteCitation.session_version === Number(d.current_version))
+  const aiInfo = obj(ai.data)
+  const aiGrant = obj(obj(aiInfo.grant).data)
+  // UC-13 S4.7: a lesson or tutor call is offered only when /ai shows the purpose granted for course material and its route has no problem.
+  function aiBlock(purpose: string) {
+    if (anyRevoked) return "a source in this session is revoked"
+    if (egress === false) return "external model processing is off"
+    if (ai.error) return "AI use settings could not be read"
+    if (!ai.data) return "checking AI use settings"
+    if (aiGrant.enabled !== true) return "AI use is off in Settings"
+    if (!arr(aiGrant.purposes).map(String).includes(purpose) || !arr(aiGrant.data_classes).map(String).includes("course_private")) return `the ${purpose} purpose is not granted for course material in Settings`
+    const problem = arr(aiInfo.route_problems).map(obj).find((p) => str(p.purpose) === purpose)
+    return problem ? `its model route is blocked (${str(problem.code)})` : ""
+  }
+  const teachBlock = aiBlock("teach")
+  const tutorBlock = aiBlock("tutor")
+  const teachable = mine.filter((c) => Number(obj(c.data.span).session_version) === Number(d.current_version))
 
   async function run(fn: () => Promise<unknown>) {
     exportRequest.current += 1
@@ -307,6 +361,31 @@ function SessionDetail({ id }: { id: string }) {
       await ws.post(`/concepts/${encodeURIComponent(conceptId)}/rubric-review`, { decision: "confirm", items: drafted.map((p) => ({ id: p.id, revision: p.revision })) })
       outcome = `${drafted.length} AI-drafted rubric${drafted.length === 1 ? "" : "s"} confirmed by you.`
     })) setProposal(outcome)
+  }
+
+  async function makeLesson(force: boolean) {
+    let outcome = ""
+    if (await run(async () => {
+      const body: Record<string, unknown> = { force }
+      if (lessonMode) body.mode = lessonMode
+      const out = await ws.post<Record<string, unknown>>(`/concepts/${encodeURIComponent(lessonConcept)}/lessons`, body)
+      outcome = out.replayed ? "Same concept, level and source as last time, so no new AI call." : `AI drafted a ${modeLabel(obj(out.data).mode).toLowerCase()} walkthrough.`
+    })) {
+      setWalkthroughStatus(outcome)
+      void lessons.reload()
+    }
+  }
+
+  async function askTutor() {
+    let outcome = ""
+    if (await run(async () => {
+      const out = await ws.post<Record<string, unknown>>(`/concepts/${encodeURIComponent(lessonConcept)}/ask`, { question: tutorQuestion.trim() })
+      outcome = out.replayed ? "You asked this before on the same source, so no new AI call; the answer is in Notes." : "The tutor's answer is saved as a private note in Notes."
+    })) {
+      setTutorQuestion("")
+      setWalkthroughStatus(outcome)
+      await rec.reload()
+    }
   }
 
   async function addNote() {
@@ -383,7 +462,7 @@ function SessionDetail({ id }: { id: string }) {
             return <li key={role}>{role}: {saved ? saved.revoked ? "revoked, withheld (source metadata hidden)" : `accepted as text · ${saved.line_count ?? "unknown"} lines · SHA-256 ${saved.sha256 ?? "unknown"}` : "not supplied"}</li>
           })}
         </ul>
-        <p className="ws-hint">Code version: {sources.code && !sources.code.revoked ? str(obj(versions[versions.length - 1]).code_version, "unknown (not verified)") : sources.code?.revoked ? "withheld (source revoked)" : "not applicable; no code supplied"}. {str(analysis.status) === "withheld_source_revoked" ? "Analysis withheld because a source was revoked; reference counts cannot be shown." : `${openRefs.length} unresolved reference${openRefs.length === 1 ? "" : "s"}; see below.`} Permission: {anyRevoked ? "export blocked by revocation" : isPublic ? "public study-pack export selected" : "private, no export"}. External model processing stays off unless you ask for an AI proposal below.</p>
+        <p className="ws-hint">Code version: {sources.code && !sources.code.revoked ? str(obj(versions[versions.length - 1]).code_version, "unknown (not verified)") : sources.code?.revoked ? "withheld (source revoked)" : "not applicable; no code supplied"}. {str(analysis.status) === "withheld_source_revoked" ? "Analysis withheld because a source was revoked; reference counts cannot be shown." : `${openRefs.length} unresolved reference${openRefs.length === 1 ? "" : "s"}; see below.`} Permission: {anyRevoked ? "export blocked by revocation" : isPublic ? "public study-pack export selected" : "private, no export"}. {teachBlock ? "External model processing stays off unless you ask for an AI proposal below." : "External model processing runs only when you ask for an AI proposal, a walkthrough or the tutor below."}</p>
       </section>
       {!sources.transcript && <Notice tone="error" title="Transcript not returned">The service did not return this session's source text, so spans cannot be cited.</Notice>}
       {!sources.code && <Notice tone="info" title="No code supplied">References to code stay unresolved until you add code in a new version.</Notice>}
@@ -417,12 +496,43 @@ function SessionDetail({ id }: { id: string }) {
           </ul>
         </Notice>
       )}
-      <div className="ws-row">
-        <Btn variant="quiet" disabled title="Walkthrough generation needs a configured tutor provider">Generate walkthrough</Btn>
-        <span className="ws-hint">
-          Unavailable — {str(walkthrough.reason) || (egress === false ? "external model processing is off" : "no tutor provider configured")}.
-        </span>
-      </div>
+      <section className="ws-section" aria-labelledby="ls-walkthrough">
+        <h3 id="ls-walkthrough" className="ws-h3">Walkthrough and tutor</h3>
+        <div className="ws-grid-2">
+          <Field label="Concept">{(i) => <select id={i} className="ws-input" value={lessonConcept} onChange={(e) => { setLessonConcept(e.target.value); setWalkthroughStatus(null) }}>
+            <option value="">Choose a concept</option>
+            {teachable.map((c) => <option key={c.id} value={c.id}>{str(c.data.name)}</option>)}
+          </select>}</Field>
+          <Field label="Level">{(i) => <select id={i} className="ws-input" value={lessonMode} onChange={(e) => setLessonMode(e.target.value)}>
+            <option value="">From the assessed stage</option>
+            {LESSON_MODES.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+          </select>}</Field>
+        </div>
+        <div className="ws-row">
+          <Btn variant="quiet" disabled={!!teachBlock || busy || !lessonConcept} title={teachBlock || undefined} onClick={() => void makeLesson(false)}>Generate walkthrough</Btn>
+          {!teachBlock && !!lessonConcept && (lessons.data ?? []).length > 0 && <Btn variant="ghost" disabled={busy} onClick={() => void makeLesson(true)}>Generate again</Btn>}
+          {teachBlock && <span className="ws-hint">Unavailable — {teachBlock}.</span>}
+        </div>
+        {walkthroughStatus && <p className="ws-hint" role="status">{walkthroughStatus}</p>}
+        {lessons.error && <ErrorNotice error={lessons.error} what="walkthroughs" />}
+        {!!lessonConcept && lessons.data?.length === 0 && <p className="ws-hint">No walkthrough for this concept yet.</p>}
+        {(lessons.data ?? []).map((l, index) => {
+          const ld = obj(l.data)
+          const state = obj(l.derived)
+          const current = state.stale !== true && state.revoked !== true
+          return (
+            <details key={l.id} className="ws-details" open={index === 0}>
+              <summary>{modeLabel(ld.mode)} · {when(str(ld.created_at))} <StatusTag status="provisional" label="AI drafted" />{state.stale === true && <StatusTag status="stale" label="older source version" />}{state.revoked === true && <StatusTag status="revoked" label="source withheld" />}</summary>
+              <StepList steps={ld.steps} onShow={current ? (start, end) => setDrawer({ source: "transcript", start, end }) : undefined} />
+            </details>
+          )
+        })}
+        <Field label="Question for the tutor">{(i) => <textarea id={i} className="ws-input" rows={2} maxLength={2000} value={tutorQuestion} onChange={(e) => setTutorQuestion(e.target.value)} />}</Field>
+        <div className="ws-row">
+          <Btn variant="quiet" disabled={!!tutorBlock || busy || !lessonConcept || !tutorQuestion.trim()} title={tutorBlock || undefined} onClick={() => void askTutor()}>Ask the tutor</Btn>
+          {tutorBlock && <span className="ws-hint">Unavailable — {tutorBlock}.</span>}
+        </div>
+      </section>
 
       <Segmented label="Source" value={tab} onChange={(v) => { setTab(v); setSelection(null) }} options={[{ value: "transcript", label: "Transcript" }, { value: "code", label: "Code", disabled: !sources.code, note: sources.code ? undefined : "none" }]} />
       {active && active.revoked && <Notice tone="blocked" title={`${tab === "code" ? "Code" : "Transcript"} withheld`}>This source was revoked, so its text is not shown and no new spans can be cited from it.</Notice>}
@@ -487,10 +597,14 @@ function SessionDetail({ id }: { id: string }) {
           const citedLines = arr<number>(citation.lines)
           const citationRole = str(citation.source) === "code" ? "code" : "transcript"
           const currentCitation = Number(citation.session_version) === Number(d.current_version) && str(citation.source_id) === sources[citationRole]?.source_id
+          const byModel = str(nd.authorship) === "model"
           return <li key={str(n.id, String(i))}>
-            <p className="ws-label">{noteTypeLabel(nd.note_type)}{str(nd.title) && `: ${str(nd.title)}`} <StatusTag status={str(nd.publication, "private")} />{state.needs_review === true && <StatusTag status="stale" label={state.invalidated === true ? "source invalidated" : "older source version"} />}</p>
-            <p className="ws-prose">{str(nd.text) || str(n.text)}</p>
-            <p className="ws-meta">{when(str(n.created_at))} · version {str(nd.session_version, "?")} · user-authored, not verified</p>
+            <p className="ws-label">{noteTypeLabel(nd.note_type)}{str(nd.title) && `: ${str(nd.title)}`} <StatusTag status={str(nd.publication, "private")} />{byModel && <StatusTag status="provisional" label="AI tutor answer" />}{state.needs_review === true && <StatusTag status="stale" label={state.invalidated === true ? "source invalidated" : "older source version"} />}</p>
+            {byModel ? <>
+              <p className="ws-prose">{str(nd.question)}</p>
+              <StepList steps={nd.steps} onShow={state.needs_review === true ? undefined : (start, end) => setDrawer({ source: "transcript", start, end })} />
+            </> : <p className="ws-prose">{str(nd.text) || str(n.text)}</p>}
+            <p className="ws-meta">{when(str(n.created_at))} · version {str(nd.session_version, "?")} · {byModel ? "AI-written, not verified" : "user-authored, not verified"}</p>
             {citedLines.length === 2 && <p className="ws-meta">{citationRole} lines {citedLines.join("–")} · SHA-256 <span className="ws-mono">{str(citation.sha256)}</span>{currentCitation && state.invalidated !== true && <Btn variant="ghost" onClick={() => setDrawer({ source: citationRole, start: Number(citedLines[0]), end: Number(citedLines[1]) })}>Show source</Btn>}</p>}
           </li>
         })}</ol>
