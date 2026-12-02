@@ -2,7 +2,7 @@
 
 PRD refs: BUILD-SPEC-2026-12-01 section 8 (Slice 4). Builds on UC-09 (confirmed requirements, matches with
 `gap_type`, facts), UC-10 (routing) and the learning workspace (sessions, concepts, practice, bridge notes).
-Oracle: `tests/test_uc13_learning_plan.py`, marked `xfail(strict=True)` until S4.11.
+Oracle: `tests/test_uc13_learning_plan.py`; passes since S4.11.
 
 ## Goal
 The app shows which skills the owner's target roles ask for and the owner cannot yet show, sends each gap to
@@ -87,7 +87,8 @@ S4.9), and S4.11's test in the oracle file:
   `test_accepted_ai_grade_records_its_basis`, `test_exclusions_still_apply_to_ai_graded_attempts`.
 - S4.9 `test_ladder_moves_up_on_meets_and_down_on_miss`, `test_due_queue_is_bounded`, `test_time_alone_never_lowers_a_stage`.
 - S4.10 `test_progress_never_merges_work_and_learning_strength`, `test_ask_cites_only_sent_records`, `test_ask_changes_no_record`.
-- S4.11 `test_no_uc13_route_creates_or_approves_career_evidence_from_learning`; the two oracle tests lose `xfail`.
+- S4.11 `test_no_uc13_route_creates_or_approves_career_evidence_from_learning` (the walk again, with AI off and with
+  the model mocked, watching what each route wrote); the two oracle tests lose `xfail`.
 
 Existing tests that could be affected:
 - Kept green: `test_workspace_learning.py` `_concept` posts the free-text `"skill_id": "skill-idempotency"`, used
@@ -367,7 +368,28 @@ Existing tests that could be affected:
 - Screen: Learning Studio's "Progress" choice shows the table (a stage bar with its label, never a percentage)
   and the Ask panel; the answer is text marked "AI drafted" and its citations link to the skill or role.
 ### S4.11 The bridge rule stays
-To be filled in when S4.11 lands.
+- `check_bridge_wording` and `BRIDGE_PREFIXES` are unchanged: a learning note starts "Studied ", "Self-study:" or
+  "Assessed in practice:" (the last only from `can_explain` up), states no career term and no number, and an
+  accepted proposal writes a private note with `career_effect: "none"` and `counts_as_work_evidence: false`.
+- `test_no_uc13_route_creates_or_approves_career_evidence_from_learning` walks the slice twice, with AI off and with
+  the model mocked, behind a middleware that records each request's route template, status and the store events it
+  wrote. Every route in `UC13_ROUTES` (09-REFERENCE 9.1 plus the bulk rubric review and the review route that gained
+  `accepted_ai_grade`) and both bridge routes answer a success; the seven model routes only in the mocked run. Every
+  `workspace_skills` route must be in the list, so a new one fails the test until it is added.
+- A route of this slice writes only this use case's kinds (`skill`, `evidence_question`, `learning_plan`, `lesson`,
+  `learning_proposal`, `session`, `session_source`, `session_note`, `concept`, `practice`, `practice_attempt`,
+  `practice_review`, `practice_challenge`, `bridge`, `model_call`). Two exceptions, both checked: the answer route
+  creates exactly one `evidence` record (201), and the merge route updates `opportunity` records whose compared
+  revisions differ in `skill_ids` alone.
+- The only facts learning made are the owner's answers: each is at revision 1, `staged`, `private`, with
+  `approval: null`, no decisions and the `evidence_question_id` of the question that asked for it, and each answered
+  question names it back. In the whole walk the one route that updates an `evidence` record is the owner's
+  `POST /evidence/{id}/decision`; no learning route approves, rejects or edits a fact, and none touches a `resume`,
+  `resume_candidate`, `resume_release` or `application` record.
+- Exit criteria met: S4.1 to S4.4 and S4.9 to S4.11 pass with AI off (the AI-off walk exercises them); every model
+  proposal is quote-checked by code (S4.6 to S4.8); nothing AI-drafted counts toward a stage without an owner action
+  (the rubric review, and an accepted AI grade excluded while O12 is open); no employment claim changes.
+- Not verified: a browser walk, a live model call, and the frontend build and lint (no Node on this machine).
 
 ## Spec gaps (from the two planning views)
 1. Line numbers are stale; functions are found by name. `_confirm_opportunity` is at `workspace_career.py:441`
@@ -447,3 +469,9 @@ To be filled in when S4.11 lands.
     proposal counts as plan status `proposed`. Ask's work-fact counts leave out excluded facts; only skill and
     role IDs can be cited, since fact IDs are never sent. With S4.10 both oracle walks pass, so their strict
     `xfail` reports XPASS until S4.11 removes it.
+19. S4.11: "every new route of this slice" cannot be read back from the app, because `include_router` keeps one
+    nested router object in `app.routes` under FastAPI 0.165, with no per-route path. Decided: the routes are listed
+    in the test (`UC13_ROUTES`, `BRIDGE_ROUTES`, the model ones in `MOCKED_ONLY`), the walk must answer a success on
+    each, and every route of `workspace_skills.build_router` must be in the list; a new route in another module has
+    to be added by hand. What a route wrote is read from the store event log around each request, so a write through
+    a helper of another module is caught too.

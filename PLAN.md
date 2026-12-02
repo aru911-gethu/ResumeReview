@@ -151,4 +151,21 @@ states; save an answer as a staged, private fact; Today asks for interview prep 
 no hiring prediction, no stage change. Both end-to-end tests pass; the mock interview screen was written but not
 built or linted (no Node on the build machine); reviews pending. Still open: O7 and the rest of UC-12 gap 11.
 
-Last updated: 2026-12-02 (UC-09 to UC-12 built; awaiting owner review).
+## 12. UC-13 one learning plan fed by the job search (2026-12-02)
+
+UC-13 built on `work/uc13-learning-plan` (S4.0 to S4.11): one skill registry per owner with owner-only merges; a
+demand view that counts the owner's own saved roles ("Asked by n of your N saved roles", no market claim and no
+percentage); each role gap sent to its action (reword a line, answer an evidence question, a plan item, or nothing
+for an experience or constraint gap); a plan the app proposes with reasons and the owner orders, pauses and times;
+material from a link preview that stores nothing and snapshots kept as references nothing can cite; with AI on,
+concepts, practice items, a lesson at the assessed level, a tutor answer and a proposed grade, each quote checked
+against the stored source lines and the unverifiable ones dropped and counted; a revisit ladder and bounded due
+queue with no model; progress per skill that keeps work facts and the learning stage apart; and a read-only "Ask"
+that cites only records it was sent. Learning never strengthens an employment claim: the only facts the slice
+creates are the owner's answers to evidence questions, staged and private, and an AI-drafted rubric or grade counts
+only after an owner action (an accepted AI grade stays excluded while O12 is open; O8 image text is not built).
+Both end-to-end tests pass with AI off and with the model mocked, and S4.11's test walks the slice again watching
+what each route wrote. The new screens were written but not built or linted (no Node on the build machine);
+reviews pending. Still open: O8 and O12, gap 17 (an owner-planned experience gap) and a browser and live AI walk.
+
+Last updated: 2026-12-02 (UC-09 to UC-13 built; awaiting owner review).

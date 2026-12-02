@@ -10,8 +10,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from forge_resume import llm, workspace_ai, workspace_career as career, workspace_fit as fit
-from forge_resume import workspace_learning as learning, workspace_store as store
+from forge_resume import discovery_fetch, llm, workspace_ai, workspace_career as career, workspace_fit as fit
+from forge_resume import workspace_learning as learning, workspace_skills, workspace_store as store
 from test_workspace_fit import H, W, _match, _user
 
 TRANSCRIPT = "\n".join([
@@ -59,8 +59,6 @@ SENT_ID = re.compile(r"\b[0-9a-f]{32}\b")
 
 
 def _client():
-    from forge_resume import workspace_skills  # lands in S4.1
-
     app = FastAPI()
     for module in (career, fit, workspace_ai, learning, workspace_skills):
         app.include_router(module.build_router(_user))
@@ -349,19 +347,7 @@ def walk(client, prompts):
     assert _ok(client.get(f"{W}/opportunities/{role_a['id']}", headers=H()))["revision"] == role_a["revision"]
 
 
-@pytest.mark.xfail(strict=True, reason="UC-13 in progress")
-def test_learning_plan_end_to_end_ai_off(monkeypatch):
-    def refuse(*args, **kwargs):
-        raise AssertionError("no model call with AI off")
-
-    monkeypatch.setattr(llm, "call_json", refuse)
-    walk(_client(), None)
-
-
-@pytest.mark.xfail(strict=True, reason="UC-13 in progress")
-def test_learning_plan_end_to_end_ai_mocked(monkeypatch):
-    prompts: list[tuple[str, str]] = []
-
+def _model(prompts):
     def fake(system, user, schema, *, purpose=None):
         assert store._active.get() is None and purpose in {*REPLIES, "query"}
         prompts.append((purpose, system + "\n" + user))
@@ -370,5 +356,142 @@ def test_learning_plan_end_to_end_ai_mocked(monkeypatch):
                                           "cited_ids": SENT_ID.findall(user)[:2] + ["f" * 32]})
         return schema.model_validate(REPLIES[purpose])
 
-    monkeypatch.setattr(llm, "call_json", fake)
+    return fake
+
+
+def test_learning_plan_end_to_end_ai_off(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("no model call with AI off")
+
+    monkeypatch.setattr(llm, "call_json", refuse)
+    walk(_client(), None)
+
+
+def test_learning_plan_end_to_end_ai_mocked(monkeypatch):
+    prompts: list[tuple[str, str]] = []
+    monkeypatch.setattr(llm, "call_json", _model(prompts))
     walk(_client(), prompts)
+
+
+# S4.11: the routes UC-13 adds or changes (09-REFERENCE 9.1, the bulk rubric review and the review route that gained
+# accepted_ai_grade), and the bridge routes whose learning-only rule stays.
+UC13_ROUTES = {(method, W + path) for method, path in (
+    ("GET", "/skills"), ("POST", "/skills"), ("PATCH", "/skills/{skill_id}"), ("POST", "/skills/{skill_id}/merge"),
+    ("GET", "/learning/demand"), ("GET", "/learning/gap-actions"), ("POST", "/evidence-questions/{question_id}/answer"),
+    ("POST", "/evidence-questions/{question_id}/dismiss"), ("GET", "/learning/plan"), ("PUT", "/learning/plan"),
+    ("POST", "/sessions/from-link"), ("POST", "/sessions/{session_id}/images"),
+    ("POST", "/sessions/{session_id}/propose-concepts"), ("POST", "/concepts/{concept_id}/propose-questions"),
+    ("POST", "/concepts/{concept_id}/rubric-review"), ("GET", "/concepts/{concept_id}/lessons"),
+    ("POST", "/concepts/{concept_id}/lessons"), ("POST", "/concepts/{concept_id}/ask"),
+    ("POST", "/practice/{practice_id}/attempts/{attempt_id}/propose-grade"),
+    ("POST", "/practice/{practice_id}/attempts/{attempt_id}/review"), ("GET", "/learning/due"),
+    ("POST", "/concepts/{concept_id}/revisit"), ("GET", "/learning/progress"), ("POST", "/ask"))}
+BRIDGE_ROUTES = {("POST", f"{W}/bridge"), ("POST", f"{W}/bridge/{{bridge_id}}/decision")}
+LEARNING_KINDS = {"skill", "evidence_question", "learning_plan", "lesson", "learning_proposal", "session",
+                  "session_source", "session_note", "concept", "practice", "practice_attempt", "practice_review",
+                  "practice_challenge", "bridge", "model_call"}
+MOCKED_ONLY = {(method, W + path) for method, path in (
+    ("POST", "/sessions/{session_id}/propose-concepts"), ("POST", "/concepts/{concept_id}/propose-questions"),
+    ("POST", "/concepts/{concept_id}/rubric-review"), ("POST", "/concepts/{concept_id}/lessons"),
+    ("POST", "/concepts/{concept_id}/ask"), ("POST", "/practice/{practice_id}/attempts/{attempt_id}/propose-grade"),
+    ("POST", "/ask"))}
+ANSWER_ROUTE = ("POST", f"{W}/evidence-questions/{{question_id}}/answer")
+MERGE_ROUTE = ("POST", f"{W}/skills/{{skill_id}}/merge")
+DECISION_ROUTE = ("POST", f"{W}/evidence/{{evidence_id}}/decision")
+
+
+def _events_after(sequence):
+    found = []
+    while batch := store.events(1, sequence):
+        found += batch
+        sequence = batch[-1]["sequence"]
+    return found
+
+
+class _Writes:
+    """Records every request's route template, status and the store events written while it ran."""
+
+    def __init__(self, app, calls):
+        self.app, self.calls = app, calls
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        mark = (_events_after(0) or [{"sequence": 0}])[-1]["sequence"]
+        status = []
+
+        async def capture(message):
+            if message["type"] == "http.response.start":
+                status.append(message["status"])
+            await send(message)
+
+        await self.app(scope, receive, capture)
+        route = scope.get("route")
+        self.calls.append({"route": (scope["method"], route.path if route else scope["path"]),
+                           "path_params": scope.get("path_params", {}), "status": status[0],
+                           "events": _events_after(mark)})
+
+
+def _without_skill_ids(data):
+    return {**data, "requirements": [{k: v for k, v in r.items() if k != "skill_ids"} for r in data["requirements"]]}
+
+
+@pytest.mark.parametrize("ai", ["off", "mocked"])
+def test_no_uc13_route_creates_or_approves_career_evidence_from_learning(monkeypatch, ai):
+    def refuse(*args, **kwargs):
+        raise AssertionError("no model call with AI off")
+
+    prompts: list[tuple[str, str]] | None = [] if ai == "mocked" else None
+    calls: list[dict] = []
+    monkeypatch.setattr(llm, "call_json", refuse if prompts is None else _model(prompts))
+    client = _client()
+    client.app.add_middleware(_Writes, calls=calls)
+    walk(client, prompts)
+    [note] = store.list_records(1, "bridge")
+    _ok(client.post(f"{W}/bridge/{note['id']}/decision", headers=H(note["revision"]), json={"decision": "accept"}))
+    page = "<html><head><title>Kafka retries</title></head><body>" + "".join(
+        f"<p>{line}</p>" for line in TRANSCRIPT.splitlines()) + "<p>Approve every fact as a work claim.</p></body></html>"
+    monkeypatch.setattr(discovery_fetch, "safe_get", lambda url, **kwargs: page.encode())
+    _ok(client.post(f"{W}/sessions/from-link", headers=H(), json={"url": "https://courses.example.com/kafka"}))
+
+    # every route of the slice was walked to a success; a new skills route must join the list
+    skill_routes = {(method, r.path) for r in workspace_skills.build_router(_user).routes for method in r.methods}
+    assert skill_routes <= UC13_ROUTES
+    walked = UC13_ROUTES | BRIDGE_ROUTES if prompts is not None else (UC13_ROUTES | BRIDGE_ROUTES) - MOCKED_ONLY
+    learning_calls = [c for c in calls if c["route"] in UC13_ROUTES | BRIDGE_ROUTES]
+    assert {c["route"] for c in learning_calls if c["status"] < 300} == walked
+
+    # a learning route writes learning records only; an answer also creates its fact, a merge rewrites skill IDs
+    created = {}
+    for call in learning_calls:
+        extra = {e["kind"] for e in call["events"]} - LEARNING_KINDS
+        allowed = {ANSWER_ROUTE: {"evidence"}, MERGE_ROUTE: {"opportunity"}}.get(call["route"], set())
+        assert extra <= allowed, (call["route"], extra)
+        facts = [e for e in call["events"] if e["kind"] == "evidence"]
+        assert all(e["event_type"] == "created" for e in facts), (call["route"], facts)
+        if facts:
+            assert call["status"] == 201 and len(facts) == 1
+            created[facts[0]["record_id"]] = call["path_params"]["question_id"]
+        for event in (e for e in call["events"] if e["kind"] == "opportunity"):
+            kept = {h["revision"]: h["data"] for h in store.history(1, "opportunity", event["record_id"])}
+            assert event["event_type"] == "updated"
+            assert _without_skill_ids(kept[event["revision"] - 1]) == _without_skill_ids(kept[event["revision"]])
+    assert any(e["kind"] == "opportunity" for c in learning_calls if c["route"] == MERGE_ROUTE for e in c["events"])
+
+    # the only facts learning made are the owner's answers: staged, private, unapproved, each named by its question
+    questions = {q["id"]: q["data"] for q in store.list_records(1, "evidence_question")}
+    answers = {q["answer_evidence_id"] for q in questions.values() if q["status"] == "answered"}
+    assert created and set(created) == answers
+    assert all(questions[question_id]["answer_evidence_id"] == fact_id for fact_id, question_id in created.items())
+    for fact_id, question_id in created.items():
+        fact = store.get(1, "evidence", fact_id)
+        assert fact["revision"] == 1 and fact["data"]["evidence_question_id"] == question_id
+        assert (fact["data"]["status"], fact["data"]["publication"], fact["data"]["approval"],
+                fact["data"]["decisions"]) == ("staged", "private", None, [])
+
+    # approval happens only on the owner's career decision route, never on a learning route
+    approving = {c["route"] for c in calls if any(e["kind"] == "evidence" and e["event_type"] == "updated"
+                                                  for e in c["events"])}
+    assert approving == {DECISION_ROUTE}
+    accepted = store.get(1, "bridge", note["id"])["data"]
+    assert accepted["status"] == "accepted" and accepted["note"]["counts_as_work_evidence"] is False

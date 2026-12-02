@@ -38,6 +38,24 @@ the full suite was not run in this step, and the mock interview screen was not b
 | Mock interview: append-only attempts, reveal recorded, the owner's own verdict with AI off, AI feedback that cites facts and a server check of unsupported numbers; no score | PQ-05, PQ-06, PQ-07 | **Partial** (S3.4): no grading; attempts never feed the learning assessment; no browser or live AI walk |
 | An answer becomes a fact only on request, staged and private, naming its attempt | PQ-09, CE-07 | **Done** (S3.4 save-as-fact) |
 
+## Update 2026-12-02 (UC-13 one learning plan fed by the job search)
+Spec: `usecases/UC-13-learning-plan.md`. Its two end-to-end tests and the S4.11 route walk pass with AI off and with
+the model mocked; the full suite was not run in this step, and the learning screens were not built or linted (no
+Node here). The requirement-family table below still reads as checked on 2026-11-30.
+| Item | PRD | State |
+|---|---|---|
+| Skill registry with reviewed aliases, owner-only merge, shared by requirements, facts and concepts; no expert flag | LG-01, BR-01 | **Done** (S4.1) |
+| Demand view across the owner's saved roles with confirmation dates and requirements that name no skill | LG-05 | **Partial** (S4.2): the owner's own roles only, as counted signals; no curricula or dated official references |
+| JD requirement → skill → evidence → gap type → next action, with an evidence question for a missing-evidence gap | BR-02, CE-06 | **Done** (S4.3): questions come from role gaps, not from the work graph |
+| Learning plan ordered by must-have and role count, with reasons, owner order, pause and weekly time | LG-06 | **Partial** (S4.4): no prerequisite model; an experience gap never enters the plan |
+| Material from a public link and image snapshots; fetched and pasted text stays untrusted data | LI-01, LI-02 | **Done** (S4.5): a snapshot is a reference nothing can cite; no image text extraction (O8 open) |
+| Concepts and practice items proposed by a model from the numbered source lines, kept only with a verified quote | LI-05, PQ-03, PQ-04 | **Done** (S4.6): an AI-drafted rubric counts only after the owner reviews it |
+| Lesson at the assessed level and a tutor answer, each step marked from source or added guidance | LI-04, LI-08, LI-10 | **Partial** (S4.7): lessons are their own kind, so the session's `generated_walkthrough` stays `not_configured`; no diagrams (LI-09) |
+| AI-proposed grade per attempt, quotes from the answer only, not a review | PQ-05 | **Partial** (S4.8): an accepted AI grade records its basis and is excluded from the stage while O12 is open |
+| Spaced revisits: a ladder step per valid owner review, bounded due queue, snooze and pause; time alone never lowers a stage | LG-08, PQ-08 | **Done** (S4.9) |
+| Progress per skill with work facts and learning stage apart, and a read-only Ask that cites only records it was sent | LG-02, LG-03 | **Done** (S4.10): no percentage, no blended number |
+| Learning never strengthens an employment claim | BR-03, BR-04 | **Done** (S4.11): the only facts the slice creates are the owner's staged, private answers; approval stays on the career decision route |
+
 ## The main gap: the existing app was not folded in
 
 The PRD says to extend the existing app (PRD §1, §3). TECHNICAL-DESIGN §3.1 gives each old component a new
@@ -53,7 +71,7 @@ home, and §13 migrates the old data, after which the legacy UI retires. None of
 | `profile.py` | Source artifact + staged CE claims | **Done (UC-02, 2026-11-30)**: 19 staged private facts; Amazon end date missing (flagged); contact details stay in the account |
 | Today screen (S01) | Next actions for pending work | **Done (UC-03)**: shows staged facts, unconfirmed roles and undecided draft sections |
 | `interview.py` | Practice (PQ) | Not moved; the workspace has its own interview pack and mock interview (UC-12, `workspace_interview.py`) |
-| `upskill.py`, `graph.py` | Learning graph / Bridge | Not moved |
+| `upskill.py`, `graph.py` | Learning graph / Bridge | Not moved; the workspace has its own skill registry, demand view, plan, revisits and progress (UC-13, `workspace_skills.py`) |
 | `research.py` | Owner-scoped task (OD) | Not moved |
 | `finalize.py` DOCX | RS-13 from the shared model | Not moved |
 | Legacy React screens | Retired after parity | Still reachable as "Legacy utilities" |
