@@ -45,6 +45,7 @@ def walk(client, prompts):
     app_rec = _ok(client.post(f"{W}/applications", headers=H(), json={
         "opportunity_id": opp["id"], "resume_id": draft["id"], "release_id": rel["id"], "stage": "applied",
         "confirm_applied": True}))
+    sent_release, sent_package = store.get(1, career.RELEASE, rel["id"]), app_rec["data"]["package"]
     assert client.post(f"{W}/applications/{app_rec['id']}/interview-pack", headers=H(), json={}).status_code == 409
 
     # 2. the owner records the shortlist; nothing changes a stage on its own
@@ -56,6 +57,8 @@ def walk(client, prompts):
 
     # 3. the pack, from the PDF that was sent, twice; an edit to the draft afterwards does not change it
     _patch_line(client, draft, "Program manager who leads 9 platform teams.", [fact["id"]])
+    vendor = _fact(client, "Coordinated 7 vendor teams during the platform migration")
+    newer = _release(client, _patch_line(client, draft, "Program manager who coordinated 7 vendor teams.", [vendor["id"]]))
     url = f"{W}/applications/{app_rec['id']}/interview-pack"
     made = client.post(url, headers=H(), json={"producer": "template"})
     again = client.post(url, headers=H(), json={"producer": "template"})
@@ -74,6 +77,11 @@ def walk(client, prompts):
         for point in q["talking_points"]:
             assert point["fact_ids"]
     assert "40 LPA" not in str(data)
+    assert data["pdf_sha256"] == rel["data"]["pdf_sha256"] != newer["data"]["pdf_sha256"]
+    for q in lines:
+        assert q["basis"]["fact_ids"] == [fact["id"]] and q["talking_points"]
+        assert all(p["fact_ids"] == [fact["id"]] for p in q["talking_points"])
+    assert "7 vendor" not in str(pack)
 
     # 4. the mock interview: attempts are append-only; the owner's own review works with AI off
     first_q = data["questions"][0]["id"]
@@ -104,6 +112,9 @@ def walk(client, prompts):
     # 7. the stage is still the owner's; Today no longer asks for interview prep once practice started
     final = _ok(client.get(f"{W}/applications/{app_rec['id']}", headers=H()))
     assert final["data"]["stage"] == "shortlisted" and len(final["data"]["history"]) == len(app_rec["data"]["history"])
+    assert final["data"]["package"] == sent_package
+    released = store.get(1, career.RELEASE, rel["id"])
+    assert (released["revision"], released["data"]) == (sent_release["revision"], sent_release["data"])
     kinds = [q["kind"] for q in _ok(client.get(f"{W}/summary", headers=H()))["queue"]]
     assert "interview_prep" not in kinds
 
