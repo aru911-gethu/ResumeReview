@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from . import workspace_career as career
 from . import workspace_discovery as discovery
+from . import workspace_interview as interview
 from . import workspace_store as store
 from . import workspace_tailor as tailor
 
@@ -302,7 +303,7 @@ def fit_view(owner: int, opportunity_id: str) -> dict:
 # --- one screen per job (UC-09 S1.7) ------------------------------------------------------------------
 
 STEP_CODES = ("confirm_jd", "resolve_stale", "assess_fit", "create_draft", "review_draft",
-              "render_pdf", "approve_pdf", "record_application", "none")
+              "render_pdf", "approve_pdf", "record_application", "prepare_interview", "none")
 TERMINAL_STAGES = {"rejected", "withdrawn"}
 
 
@@ -321,6 +322,7 @@ def next_step(role: dict, fit: dict, drafts: list[dict], applications: list[dict
     current = next((d for d in drafts if d["current"]), None)
     draft = f"#/resumes/{current['id']}" if current else ""
     recorded = next((a for a in applications if a["stage"] != "prepared"), None)
+    shortlisted = next((a for a in applications if a["stage"] in interview.PACK_STAGES), None)
     release_id = current["release_id"] if current and current.get("release_current") else None
     named = [a for a in applications if release_id and a["release_id"] == release_id]
 
@@ -332,6 +334,9 @@ def next_step(role: dict, fit: dict, drafts: list[dict], applications: list[dict
     rules = [
         (lambda: data.get("confirmation") is None,
          lambda: _step("confirm_jd", "Confirm the requirements you read in the JD.", f"{job}/fit")),
+        (lambda: shortlisted is not None,
+         lambda: _step("prepare_interview", "Continue your mock interview." if shortlisted.get("has_pack")
+                       else "Shortlisted. Build your interview pack.", f"{job}/interview")),
         (lambda: recorded is not None,
          lambda: _step("none", f"Application recorded as {recorded['stage']}.", f"{job}/history")),
         (lambda: bool(data.get("issues")),
@@ -429,13 +434,14 @@ def _release_rows(owner: int, view: dict) -> list[dict]:
     return rows
 
 
-def _application_row(record: dict) -> dict:
+def _application_row(record: dict, has_pack: bool = False) -> dict:
     data = record["data"]
     history = data.get("history") or []
     return {"id": record["id"], "revision": record["revision"], "stage": data["stage"],
             "release_id": data["package"]["release_id"], "resume_id": data["package"]["resume_id"],
             "recorded_at": history[0]["at"] if history else record["created_at"],
-            "applied_confirmed": any(h.get("applied_confirmed_by_user") is True for h in history)}
+            "applied_confirmed": any(h.get("applied_confirmed_by_user") is True for h in history),
+            "has_pack": has_pack}
 
 
 def job_workspace(owner: int, opportunity_id: str) -> dict:
@@ -456,7 +462,9 @@ def job_workspace(owner: int, opportunity_id: str) -> dict:
     newest = max((d for d in drafts if d["current"]), key=lambda d: d["updated_at"], default=None)
     for d in drafts:
         d["current"] = d is newest
-    applications = [_application_row(a) for a in store.list_records(owner, career.APPLICATION)
+    packed = {p["data"]["application_id"] for p in store.list_records(owner, interview.PACK)
+              if p["data"]["state"] == "current"}
+    applications = [_application_row(a, a["id"] in packed) for a in store.list_records(owner, career.APPLICATION)
                     if a["data"]["package"]["opportunity_id"] == opportunity_id]
     renderer_ready = workspace_home.capabilities(owner)["features"]["validated_pdf_release"]
     return {"opportunity": _role_row(role), "fit": fit, "drafts": drafts, "releases": releases,

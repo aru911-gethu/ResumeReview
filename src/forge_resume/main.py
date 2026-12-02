@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from . import auth, echo, extract, graph, guard, interview, jobs, llm, refine, research, reviews, tailor, upskill, usersettings, workextract, workgraph, workquestions
 from .config import settings
-from . import workspace_ai, workspace_career, workspace_discovery, workspace_fit, workspace_handlers, workspace_home, workspace_learning, workspace_ops, workspace_store, workspace_tailor
+from . import workspace_ai, workspace_career, workspace_discovery, workspace_fit, workspace_handlers, workspace_home, workspace_interview, workspace_learning, workspace_ops, workspace_store, workspace_tailor
 from .workspace_body_limit import LearningIntakeBodyLimit
 from .profile import Profile, load_profile, save_profile
 
@@ -498,6 +498,7 @@ app.include_router(workspace_ops.build_router(current_user))
 app.include_router(workspace_ai.build_router(current_user))
 app.include_router(workspace_tailor.build_router(current_user))
 app.include_router(workspace_fit.build_router(current_user))
+app.include_router(workspace_interview.build_router(current_user))
 workspace_handlers.register_all()   # UC-10 R4: the same set as the worker
 
 # Strict deployment requires the React build; developer mode keeps the legacy

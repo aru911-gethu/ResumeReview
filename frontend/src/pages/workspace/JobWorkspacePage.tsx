@@ -1,9 +1,10 @@
 // UC-09 S1.7: one screen per job. Reads GET /opportunities/{id}/workspace (read-only aggregate) and reuses the
 // existing role detail and application form; it never writes on its own.
+import { useState } from "react"
 import { useResource } from "@/hooks/useResource"
 import { href } from "@/hooks/useHashRoute"
-import { arr, obj, reasonText, str, when, type WsRecord } from "@/lib/workspace"
-import { Empty, ErrorNotice, Loading, Notice, PageHeader, StatusTag } from "@/components/workspace/ui"
+import { arr, obj, reasonText, str, when, ws, WsError, type WsRecord } from "@/lib/workspace"
+import { Btn, Empty, ErrorNotice, Loading, Notice, PageHeader, StatusTag } from "@/components/workspace/ui"
 import { OpportunityDetail } from "@/pages/workspace/OpportunitiesPage"
 import { ApplicationRow, Applications } from "@/pages/workspace/ResumePreview"
 
@@ -18,7 +19,7 @@ interface ReleaseRow {
   release_id: string; resume_id: string; resume_revision: number; released_at: string; pdf_sha256: string
   stale_reasons: unknown[]; unconfirmed_fact_ids: string[]; download_url: string
 }
-interface AppRow { id: string; stage: string; release_id: string; resume_id: string; recorded_at: string; applied_confirmed: boolean }
+interface AppRow { id: string; stage: string; release_id: string; resume_id: string; recorded_at: string; applied_confirmed: boolean; has_pack: boolean }
 interface JobWorkspace {
   opportunity: { id: string; revision: number; title: string; company: string; url: string | null; status: string; requirement_count: number }
   fit: { work: { state: string; counts: Record<string, Record<string, number>>; unknown: number }; salary: { state: string; reason: string; basis: string | null }; freshness: { jd_received_at: string | null; last_checked_at: string | null; recheck_required: boolean } }
@@ -35,21 +36,26 @@ const TABS = [
   { sub: "apply", label: "PDF and apply" },
   { sub: "history", label: "History" },
 ] as const
+const INTERVIEW_TAB = { sub: "interview", label: "Interview" }
+const INTERVIEW_STAGES: readonly string[] = ["shortlisted", "interviewing"]
 
 const STEP_LABEL: Record<string, string> = {
   confirm_jd: "Confirm requirements", resolve_stale: "Review what changed", assess_fit: "Assess fit",
   create_draft: "Create résumé draft", review_draft: "Review lines", render_pdf: "Render PDF",
   approve_pdf: "Check and approve PDF", record_application: "Record application",
+  prepare_interview: "Prepare for the interview",
 }
 const SALARY_LABEL: Record<string, string> = { meets: "meets your target", below: "below your target", unknown: "unknown", not_comparable: "not comparable" }
 
 export function JobWorkspacePage({ id, sub }: { id: string; sub?: string }) {
   const job = useResource<JobWorkspace>(`/opportunities/${encodeURIComponent(id)}/workspace`)
-  const tab = TABS.some((t) => t.sub === (sub ?? "")) ? sub ?? "" : ""
   if (job.loading && !job.data) return <Loading what="the job" />
   if (job.error && !job.data) return <ErrorNotice error={job.error} what="this job" onRetry={() => void job.reload()} />
   if (!job.data) return null
   const j = job.data
+  const shortlisted = j.applications.find((a) => INTERVIEW_STAGES.includes(a.stage))
+  const tabs: readonly { sub: string; label: string }[] = shortlisted ? [...TABS, INTERVIEW_TAB] : TABS
+  const tab = tabs.some((t) => t.sub === (sub ?? "")) ? sub ?? "" : ""
   return (
     <>
       <PageHeader
@@ -60,7 +66,7 @@ export function JobWorkspacePage({ id, sub }: { id: string; sub?: string }) {
       />
       <nav aria-label="This job">
         <ul className="ws-subnav">
-          {TABS.map((t) => (
+          {tabs.map((t) => (
             <li key={t.sub}>
               <a href={href("opportunities", id, t.sub || undefined)} aria-current={tab === t.sub ? "page" : undefined}>{t.label}</a>
             </li>
@@ -75,6 +81,7 @@ export function JobWorkspacePage({ id, sub }: { id: string; sub?: string }) {
       {tab === "resume" && <Drafts job={j} />}
       {tab === "apply" && <Apply job={j} onChanged={() => void job.reload()} />}
       {tab === "history" && <History job={j} />}
+      {tab === "interview" && shortlisted && <Interview app={shortlisted} onChanged={() => void job.reload()} />}
     </>
   )
 }
@@ -226,6 +233,88 @@ function History({ job }: { job: JobWorkspace }) {
           <li key={r.release_id}>{when(r.released_at)} · <span className="ws-mono">{str(r.pdf_sha256).slice(0, 12)}</span></li>
         ))}
       </ol>
+    </section>
+  )
+}
+
+// UC-12 S3.2: the interview pack for the application at shortlisted or interviewing, built from the PDF it sent.
+interface PackQuestion {
+  id: string; group: string; text: string; note: string | null
+  basis: { requirement_index: number | null; section_id: string | null; fact_ids: string[] }
+  talking_points: { text: string; fact_ids: string[] }[]
+}
+interface PackView extends WsRecord<{ created_at: string; producer: string; questions: PackQuestion[]; questions_to_ask: string[] }> {
+  stale_reasons: unknown[]
+}
+const PACK_GROUPS = [
+  ["role", "About the role"], ["resume_line", "About your résumé"], ["gap", "Where your facts are thin"],
+  ["behavioural", "Behavioural"], ["company", "About the company"],
+] as const
+
+function basisText(q: PackQuestion): string {
+  if (q.basis.section_id) return "From your line in the PDF you sent"
+  if (q.basis.requirement_index !== null) return `From requirement ${q.basis.requirement_index + 1}`
+  return ""
+}
+
+function Interview({ app, onChanged }: { app: AppRow; onChanged: () => void }) {
+  const path = `/applications/${encodeURIComponent(app.id)}/interview-pack`
+  const pack = useResource<PackView>(path)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<WsError | null>(null)
+  const build = async () => {
+    setBusy(true); setError(null)
+    try {
+      pack.replace(await ws.post<PackView>(path, { producer: "template" }))
+      onChanged()
+    } catch (err) { setError(err instanceof WsError ? err : new WsError(String(err), 0, null)) } finally { setBusy(false) }
+  }
+  const p = pack.data
+  if (!p && pack.loading) return <Loading what="the interview pack" />
+  const buildButton = <Btn disabled={busy} onClick={() => void build()}>{busy ? "Building…" : p ? "Build a new pack" : "Build interview pack"}</Btn>
+  const stale = p ? arr(p.stale_reasons).map(reasonText) : []
+  return (
+    <section className="ws-section" aria-labelledby="job-interview">
+      <h2 id="job-interview" className="ws-h2">Interview pack</h2>
+      {error && <ErrorNotice error={error} what="the interview pack" />}
+      {!p && pack.error && pack.error.status !== 404 && <ErrorNotice error={pack.error} what="the interview pack" onRetry={() => void pack.reload()} />}
+      {!p && pack.error?.status === 404 && <Empty title="No interview pack yet" action={buildButton} />}
+      {p && <>
+        <p className="ws-meta">{p.data.producer === "template" && "Template questions, no AI · "}Built {when(p.data.created_at)} from the PDF you sent · application <StatusTag status={app.stage} /></p>
+        {stale.length > 0 && <Notice tone="warn" title="This pack may be out of date"><p>{stale.join("; ")}</p>{buildButton}</Notice>}
+        <Btn disabled>Start mock interview</Btn>
+        {PACK_GROUPS.map(([group, label]) => {
+          const questions = p.data.questions.filter((q) => q.group === group)
+          if (questions.length === 0) return null
+          return (
+            <div key={group}>
+              <h3 className="ws-h3">{label}</h3>
+              <ol className="ws-plain">
+                {questions.map((q) => (
+                  <li key={q.id}>
+                    <p>{q.text}</p>
+                    {basisText(q) && <p className="ws-meta">{basisText(q)}</p>}
+                    {q.note && <p className="ws-hint">{q.note}</p>}
+                    {q.talking_points.length > 0 && (
+                      <ul className="ws-plain">
+                        {q.talking_points.map((t, i) => (
+                          <li key={i}>
+                            {t.text} {t.fact_ids.map((f) => <a key={f} href={href("evidence", f)}>View fact</a>)}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )
+        })}
+        <h3 className="ws-h3">Questions to ask them</h3>
+        <ul className="ws-plain">
+          {p.data.questions_to_ask.map((q) => <li key={q}>{q}</li>)}
+        </ul>
+      </>}
     </section>
   )
 }
