@@ -285,3 +285,14 @@ def test_fact_policy_read_failure_shows_the_error_not_may_be_sent_to_ai():
     assert text.count('label={excluded ? "never sent to AI" : "may be sent to AI"}') == 1
     assert '{policy.error ? <ErrorNotice error={policy.error} what="whether this fact may be sent to AI" /> : <StatusTag status={excluded ? "blocked" : "validated"} label={excluded ? "never sent to AI" : "may be sent to AI"} />}' in text
     assert "<input type=\"checkbox\" checked={excluded} disabled={busy || policy.loading || Boolean(policy.error)}" in text
+
+
+DISCOVERY_TSX = FRONTEND / "pages" / "workspace" / "DiscoveryPage.tsx"
+
+
+def test_shares_n_terms_counts_every_match_not_only_the_example_terms():
+    text = DISCOVERY_TSX.read_text(encoding="utf-8")
+    line = next(x for x in text.splitlines() if "terms with your facts" in x)
+    assert line.strip().startswith("? `Shares ${Number(obj(item.evidenced_fit).matched_count ?? arr(obj(item.evidenced_fit).matched_terms).length)} terms with your facts")
+    assert '` (${arr(obj(item.evidenced_fit).matched_terms).map(String).join(", ")})`' in line
+    assert line.endswith(". Not an assessment.`")
