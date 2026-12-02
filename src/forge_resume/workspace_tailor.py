@@ -94,7 +94,8 @@ _LABEL_PART = re.compile(r"[|()\[\]·•;]|\s[-–—]\s|,\s")
 _LINKEDIN_JOB = re.compile(r"linkedin\.com/(?:comm/)?jobs/(?:view/(?:[^/?#]*-)?(\d{6,})|.*[?&]currentJobId=(\d{6,}))")
 # Every <name> block a prompt uses: untrusted text may carry none of them, so it cannot forge another block.
 PROMPT_BLOCKS = ("job_description", "fit_matrix", "requirements", "resume_lines", "listing", "resume", "profile",
-                 "units", "history", "request", "company", "context", "evidence", "chat", "question")
+                 "units", "history", "request", "company", "context", "evidence", "chat", "question", "answer",
+                 "transcript", "rubric")
 
 AI_GUARD = (
     "You tailor lines of Arun's résumé to a job without inventing anything. Hard rules: use only facts that are "
