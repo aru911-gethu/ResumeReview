@@ -26,6 +26,7 @@ PURPOSES: dict[str, frozenset[str]] = {
     "refine": frozenset({"jd_public", "career_private"}),
     "suggest": frozenset({"jd_public", "career_private"}),
     "interview": frozenset({"jd_public", "career_private"}),
+    "interview_feedback": frozenset({"jd_public", "career_private", "answers"}),   # UC-12 S3.3; S3.4 calls it
     "profile_import": frozenset({"career_private"}),
     "work_import": frozenset({"career_private"}),
     "research": frozenset({"jd_public"}),
@@ -35,7 +36,7 @@ PURPOSES: dict[str, frozenset[str]] = {
 AREAS: dict[str, tuple[str, ...]] = {
     "resume":     ("requirements", "fit", "tailor", "suggest", "refine"),
     "job_search": ("research", "rank"),
-    "interview":  ("interview",),                     # S3.3 adds "interview_feedback"
+    "interview":  ("interview", "interview_feedback"),
     "import":     ("profile_import", "work_import"),
     "teaching":   (),                                 # S4.6 adds "diagnose"; S4.7 adds "teach", "tutor"
     "practice":   (),                                 # S4.6 adds "question_gen"; S4.8 adds "grade"

@@ -61,8 +61,8 @@ Existing tests that could be affected: `test_workspace_ui_contract.py::test_stag
   and disputed facts are never used). No score, no hiring prediction.
 - `input_sha256` covers release, confirmation, producer `template` and the cited facts' revisions (gap 7). The same
   hash returns the current pack (200, `created:false`) unless `force`; a new pack (201) marks the current one
-  `superseded` in the same transaction. Until S3.3 a `model` request is served by the template producer and stored
-  as `producer:"template"` with `fallback_reason`.
+  `superseded` in the same transaction. Until S3.3 a `model` request was served by the template producer and stored
+  as `producer:"template"` with `fallback_reason`; S3.3 replaced this with the model producer below.
 - `pack_view` adds `stale_reasons`: the release's reasons, "a cited fact changed", "the JD was confirmed again after
   this PDF". Reading changes nothing.
 - Job page: `next_step` gives `prepare_interview` (`#/opportunities/<id>/interview`) for an application at
@@ -75,7 +75,32 @@ Existing tests that could be affected: `test_workspace_ui_contract.py::test_stag
   `test_pack_reports_stale_when_a_cited_fact_changes`, `test_pack_uses_the_confirmation_that_was_sent`,
   `test_pack_routes_are_owner_scoped`, `test_next_step_prepares_the_interview`, `test_main_app_mounts_the_pack_routes`.
 ### S3.3 AI questions and answer feedback
-To be filled in when S3.3 lands.
+- Purpose `interview_feedback` (`jd_public`, `career_private`, `answers`) is in area `interview` and has its label in
+  Settings; S3.4 makes the call.
+- Model producer (`producer:"model"`): only when AI is on (`workspace_ai.ai_state`), never inside a transaction:
+  `llm.ask(INTERVIEW_GUARD, user, PackDraft, purpose="interview")`. The prompt holds the requirement lines
+  `[R<i>] (<kind>; match: <class>; facts: <sent IDs>)` in `<requirements>`, the released lines that cite facts
+  `[<section ID>] <text>` in `<resume_lines>` (gap 14) and the fact block of `tailor._prompt_facts`. Pay wording is
+  withheld (`has_pay` for requirements, `owner_pay` for lines), tags are fenced (`unfenced`); no preferences, no
+  compensation, no JD body, title or employer.
+- The reply is cleaned by code: fact IDs only from those sent; a `resume_line` question must name a sent section
+  ID; a talking point with no sent fact ID, or with a number its facts do not hold, is dropped; groups other than
+  the five are dropped; a question with pay wording, an instruction, hiring-odds wording or a number the sent text
+  does not hold is dropped (gap 15); caps per group 10/6/5/5/5; a gap question without a fact gets the note.
+- Fallback: AI off or blocked (the block code), a failed call or a reply that does not validate
+  (`model_error_<Class>`), nothing usable left (`model_reply_unusable`): the template pack is stored as
+  `producer:"template"` with `fallback_reason`; `model_call_id` and `fact_ids_sent` record what was sent. Replay:
+  gap 16. Inputs that change while the model writes give 409.
+- `company_notes` stays `null` until the owner saves notes: PUT `/interview-packs/{id}/notes` `{text}` with
+  `If-Match`, `{text, source:"owner", updated_at, actor}`, current pack only, blank clears; a new pack keeps them;
+  never sent to a model. The legacy `research` purpose is not used for a pack (gap 17).
+- Job page: "Build with AI" only when AI is on; the producer and any fallback reason are shown; notes are edited in
+  a text box and shown as text.
+- Tests (`tests/test_workspace_interview_model.py`): `test_model_pack_prompt_has_no_pay_preferences_or_jd_body`,
+  `test_model_reply_is_cleaned_by_code`, `test_model_pack_is_one_call_then_replayed`,
+  `test_model_pack_falls_back_when_blocked`, `test_model_pack_falls_back_when_the_reply_is_unusable`,
+  `test_owner_notes_need_if_match_and_stay_the_owners`, `test_interview_feedback_purpose_is_in_the_interview_area`;
+  `test_ai_consent.py::test_catalogue` gains `interview_feedback`.
 ### S3.4 The mock interview
 To be filled in when S3.4 lands.
 
@@ -102,3 +127,15 @@ To be filled in when S3.4 lands.
     model names that was sent.
 11. Open (owner): O7 (stage name; never automatic); stage transitions back from `shortlisted`; ordering
     when more questions qualify than the caps; whether dates count as numbers.
+12. S3.3: the step names no tests; the names above were chosen and live in a new file.
+13. S3.3: the model is tried only when `ai_state` is `enabled`, so an AI-off request never reaches the gateway
+    (keeps `test_template_pack_makes_no_model_call` as it is); the block code is the fallback reason.
+14. S3.3: "the released lines" are those that cite facts (the name and contact line is not sent), at most 20; a line
+    citing a fact excluded from AI is not sent.
+15. S3.3: numbers in a talking point must be in its cited facts, in a question in the sent text; hiring-odds wording
+    reuses `workspace_discovery._CHANCE`, after removing quoted metrics such as `30%` (their number is still checked).
+16. S3.3: a model pack hashes with producer `model`. A fallback pack made after a call (`model_call_id` set) is
+    returned to the next `model` request (gap 7, no second call); one made before anything was sent is retried and,
+    if still blocked, the same template pack is returned. `force` always rebuilds.
+17. S3.3: notes go on the current pack only (409 on a superseded one) and are carried to the next pack. The model
+    may write `company` questions; it is sent nothing about the company, and the guard forbids company facts.

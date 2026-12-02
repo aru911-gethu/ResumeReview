@@ -4,7 +4,7 @@ import { useState } from "react"
 import { useResource } from "@/hooks/useResource"
 import { href } from "@/hooks/useHashRoute"
 import { arr, obj, reasonText, str, when, ws, WsError, type WsRecord } from "@/lib/workspace"
-import { Btn, Empty, ErrorNotice, Loading, Notice, PageHeader, StatusTag } from "@/components/workspace/ui"
+import { Btn, Empty, ErrorNotice, Field, Loading, Notice, PageHeader, StatusTag } from "@/components/workspace/ui"
 import { OpportunityDetail } from "@/pages/workspace/OpportunitiesPage"
 import { ApplicationRow, Applications } from "@/pages/workspace/ResumePreview"
 
@@ -243,7 +243,11 @@ interface PackQuestion {
   basis: { requirement_index: number | null; section_id: string | null; fact_ids: string[] }
   talking_points: { text: string; fact_ids: string[] }[]
 }
-interface PackView extends WsRecord<{ created_at: string; producer: string; questions: PackQuestion[]; questions_to_ask: string[] }> {
+interface PackData {
+  created_at: string; producer: string; fallback_reason: string | null; questions: PackQuestion[]; questions_to_ask: string[]
+  company_notes: { text: string; updated_at: string } | null
+}
+interface PackView extends WsRecord<PackData> {
   stale_reasons: unknown[]
 }
 const PACK_GROUPS = [
@@ -260,18 +264,29 @@ function basisText(q: PackQuestion): string {
 function Interview({ app, onChanged }: { app: AppRow; onChanged: () => void }) {
   const path = `/applications/${encodeURIComponent(app.id)}/interview-pack`
   const pack = useResource<PackView>(path)
-  const [busy, setBusy] = useState(false)
+  const summary = useResource<Record<string, unknown>>("/summary")
+  const aiOn = str(obj(summary.data).ai) === "enabled"
+  const [busy, setBusy] = useState("")
   const [error, setError] = useState<WsError | null>(null)
-  const build = async () => {
-    setBusy(true); setError(null)
-    try {
-      pack.replace(await ws.post<PackView>(path, { producer: "template" }))
-      onChanged()
-    } catch (err) { setError(err instanceof WsError ? err : new WsError(String(err), 0, null)) } finally { setBusy(false) }
+  const [notes, setNotes] = useState<string | null>(null)
+  async function run(label: string, fn: () => Promise<void>) {
+    setBusy(label); setError(null)
+    try { await fn() } catch (err) { setError(err instanceof WsError ? err : new WsError(String(err), 0, null)) } finally { setBusy("") }
   }
+  const build = (producer: "template" | "model") => run(producer, async () => {
+    pack.replace(await ws.post<PackView>(path, { producer }))
+    onChanged()
+  })
+  const saveNotes = (current: PackView) => run("notes", async () => {
+    pack.replace(await ws.put<PackView>(`/interview-packs/${encodeURIComponent(current.id)}/notes`, { text: notes ?? "" }, current.revision))
+    setNotes(null)
+  })
   const p = pack.data
   if (!p && pack.loading) return <Loading what="the interview pack" />
-  const buildButton = <Btn disabled={busy} onClick={() => void build()}>{busy ? "Building…" : p ? "Build a new pack" : "Build interview pack"}</Btn>
+  const buildButton = <>
+    <Btn disabled={!!busy} onClick={() => void build("template")}>{busy === "template" ? "Building…" : p ? "Build a new pack" : "Build interview pack"}</Btn>
+    {aiOn && <Btn variant="quiet" disabled={!!busy} onClick={() => void build("model")}>{busy === "model" ? "AI is writing…" : "Build with AI"}</Btn>}
+  </>
   const stale = p ? arr(p.stale_reasons).map(reasonText) : []
   return (
     <section className="ws-section" aria-labelledby="job-interview">
@@ -280,8 +295,9 @@ function Interview({ app, onChanged }: { app: AppRow; onChanged: () => void }) {
       {!p && pack.error && pack.error.status !== 404 && <ErrorNotice error={pack.error} what="the interview pack" onRetry={() => void pack.reload()} />}
       {!p && pack.error?.status === 404 && <Empty title="No interview pack yet" action={buildButton} />}
       {p && <>
-        <p className="ws-meta">{p.data.producer === "template" && "Template questions, no AI · "}Built {when(p.data.created_at)} from the PDF you sent · application <StatusTag status={app.stage} /></p>
-        {stale.length > 0 && <Notice tone="warn" title="This pack may be out of date"><p>{stale.join("; ")}</p>{buildButton}</Notice>}
+        <p className="ws-meta">{p.data.producer === "model" ? "Questions written by AI · " : "Template questions, no AI · "}Built {when(p.data.created_at)} from the PDF you sent · application <StatusTag status={app.stage} /></p>
+        {p.data.fallback_reason && <p className="ws-meta">AI was not used: {p.data.fallback_reason.replace(/_/g, " ")}.</p>}
+        {stale.length > 0 ? <Notice tone="warn" title="This pack may be out of date"><p>{stale.join("; ")}</p>{buildButton}</Notice> : aiOn && p.data.producer !== "model" && buildButton}
         <Btn disabled>Start mock interview</Btn>
         {PACK_GROUPS.map(([group, label]) => {
           const questions = p.data.questions.filter((q) => q.group === group)
@@ -314,6 +330,12 @@ function Interview({ app, onChanged }: { app: AppRow; onChanged: () => void }) {
         <ul className="ws-plain">
           {p.data.questions_to_ask.map((q) => <li key={q}>{q}</li>)}
         </ul>
+        <h3 className="ws-h3">Your notes on the company</h3>
+        <Field label="Notes">
+          {(i) => <textarea id={i} className="ws-input ws-textarea" rows={4} value={notes ?? p.data.company_notes?.text ?? ""} onChange={(e) => setNotes(e.target.value)} />}
+        </Field>
+        {p.data.company_notes && <p className="ws-meta">Saved {when(p.data.company_notes.updated_at)}</p>}
+        <Btn disabled={!!busy || notes === null} onClick={() => void saveNotes(p)}>{busy === "notes" ? "Saving…" : "Save notes"}</Btn>
       </>}
     </section>
   )
