@@ -87,6 +87,9 @@ approx est from dollar dollars rupee rupees euro euros pound pounds""".split() +
 PAY_WITHHELD = "(line withheld: pay wording)"
 _LABEL_PART = re.compile(r"[|()\[\]·•;]|\s[-–—]\s|,\s")
 _LINKEDIN_JOB = re.compile(r"linkedin\.com/(?:comm/)?jobs/(?:view/(?:[^/?#]*-)?(\d{6,})|.*[?&]currentJobId=(\d{6,}))")
+# Every <name> block a prompt uses: untrusted text may carry none of them, so it cannot forge another block.
+PROMPT_BLOCKS = ("job_description", "fit_matrix", "requirements", "resume_lines", "listing", "resume", "profile",
+                 "units", "history", "request", "company", "context", "evidence", "chat")
 
 AI_GUARD = (
     "You tailor lines of Arun's résumé to a job without inventing anything. Hard rules: use only facts that are "
@@ -166,9 +169,14 @@ def model_label(text: str | None, limit: int = 200) -> str:
 
 
 def unfenced(text: str | None, tag: str) -> str:
-    """Untrusted text that is about to go inside <tag>...</tag>: any copy of that tag in the text is removed, so
-    the text cannot end the block early or open a second one."""
-    return re.sub(rf"<\s*/?\s*{re.escape(tag)}\b[^>]*>?", " ", text or "", flags=re.I)
+    """Untrusted text that is about to go inside <tag>...</tag>: any copy of that tag or of a PROMPT_BLOCKS tag is
+    removed until none is left, so the text cannot end the block early, open a second one or forge another."""
+    names = "|".join(re.escape(name) for name in sorted({tag, *PROMPT_BLOCKS}, key=len, reverse=True))
+    fence = re.compile(rf"<[\s/]*(?:{names})\b(?:[^<>\n]{{0,200}}>)?", re.I)
+    text = text or ""
+    while (cleaner := fence.sub(" ", text)) != text:
+        text = cleaner
+    return text
 
 
 # --- fact helpers (also used by the release gate) ----------------------------------------------
