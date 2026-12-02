@@ -1,6 +1,6 @@
 """UC-09 one job end to end (oracle). Synthetic fixtures only: tests/fixtures/uc09/.
 
-One walk, run twice: with AI off, and with the model mocked. Every repeatable action is clicked twice.
+One walk, run twice: with AI off, and with the model mocked. Passes since UC-09 S1.9 (marks removed, S1.10 step 1). Every repeatable action is clicked twice.
 Steps refer to docs/product/usecases/UC-09-one-job-end-to-end.md.
 """
 import json
@@ -184,10 +184,9 @@ def walk(client, prompts: list[str] | None):
     draft = _ok(client.get(f"{W}/resumes/{rid}", headers=H()))
     assert draft["data"]["releases"][-1]["stale_reasons"]
     summary = _ok(client.get(f"{W}/summary", headers=H()))
-    assert summary["queue"][0]["kind"] == "stale_release"
+    assert summary["queue"][0]["kind"] == "release_stale"
 
 
-@pytest.mark.xfail(strict=True, reason="UC-09 in progress")
 def test_one_job_end_to_end_ai_off(monkeypatch):
     def refuse(*args, **kwargs):
         raise AssertionError("no model call with AI off")
@@ -197,7 +196,6 @@ def test_one_job_end_to_end_ai_off(monkeypatch):
     walk(client, None)
 
 
-@pytest.mark.xfail(strict=True, reason="UC-09 in progress")
 def test_one_job_end_to_end_ai_mocked(monkeypatch):
     prompts: list[str] = []
 

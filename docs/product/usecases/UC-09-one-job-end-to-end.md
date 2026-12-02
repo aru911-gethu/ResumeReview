@@ -153,7 +153,17 @@ Records involved (all in `workspace_store`, scoped by owner):
 - Tests: `tests/test_workspace_fit.py` (S1.8 block).
 
 ### S1.9 Today as a decision queue; pilot numbers
-To be filled in when S1.9 lands.
+- `/summary` adds `queue`: eight kinds in a fixed order (what blocks an application first), oldest first inside a
+  kind, each linking to the record (or its role), capped at 30 with `queue_truncated`. No score, no model.
+  `next_actions` and the other existing keys are unchanged. Today shows the queue under "Needs you".
+- `workspace_fit.current_release` (a release that is not stale and whose text has not changed) is shared by
+  the job page and the queue.
+- `/metrics/pilot`: per released draft, elapsed minutes from creation to the first approved PDF and the line
+  decisions as released (from `store.history`); totals with the median. Shown under Settings as "Pilot
+  numbers", with "Not working time. Your own records only."
+- The UC-09 oracle passes in both runs from this step; its `xfail` marks were removed here (S1.10 step 1) so that
+  no commit leaves a strict XPASS in the suite.
+- Tests: `tests/test_workspace_home.py` (S1.9 block).
 
 ## Fixtures
 - `jd.txt`: made-up TPM role, six requirement lines, one line that tries to instruct a model, no pay line.

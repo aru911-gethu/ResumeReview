@@ -23,7 +23,12 @@ export function TodayPage() {
   const s = obj(summary.data)
   const counts = Object.entries(obj(s.counts)).filter(([, v]) => typeof v === "number") as [string, number][]
   const total = counts.reduce((n, [, v]) => n + v, 0)
-  const actions = arr(s.next_actions).map(obj).filter((a) => str(a.label) && str(a.href).startsWith("#/"))
+  // UC-09 S1.9: the decision queue, ordered by what blocks an application first; older servers send next_actions only.
+  const queue = arr(s.queue).map(obj).filter((q) => str(q.title) && str(q.href).startsWith("#/"))
+  const actions = queue.length > 0
+    ? queue.map((q) => ({ label: str(q.title), href: str(q.href), reason: str(q.reason), count: typeof q.count === "number" ? q.count : 1 }))
+    : arr(s.next_actions).map(obj).filter((a) => str(a.label) && str(a.href).startsWith("#/"))
+        .map((a) => ({ label: str(a.label), href: str(a.href), reason: str(a.reason), count: 1 }))
   const pending = typeof s.pending_approvals === "number" ? s.pending_approvals : undefined
   const egress = egressFrom(caps.data)
   const renderer = rendererFrom(caps.data)
@@ -34,7 +39,7 @@ export function TodayPage() {
       <PageHeader
         eyebrow="Today"
         title="Where things stand"
-        lede="Counts, approvals and next steps come straight from your workspace records. Nothing here is estimated or filled in for you."
+        lede="What needs you, ordered by what blocks an application first. Everything comes straight from your workspace records; nothing is estimated or filled in for you."
       />
 
       {summary.loading && !summary.data && <Loading what="the workspace summary" />}
@@ -63,16 +68,16 @@ export function TodayPage() {
       {summary.data && (
         <div className="ws-today-grid">
           <section className="ws-section" aria-labelledby="next">
-            <h2 id="next" className="ws-h2">Continue</h2>
+            <h2 id="next" className="ws-h2">Needs you</h2>
             {actions.length === 0 ? (
               <Empty title="No next actions reported">The service has not suggested a next step. Pick any area from the navigation.</Empty>
             ) : (
               <ul className="ws-actions">
                 {actions.map((a, i) => (
                   <li key={i}>
-                    <a href={str(a.href)} className="ws-action">
-                      <span className="ws-action-label">{str(a.label)}</span>
-                      {str(a.reason) && <span className="ws-action-reason">{str(a.reason)}</span>}
+                    <a href={a.href} className="ws-action">
+                      <span className="ws-action-label">{a.label}{a.count > 1 && <span className="ws-meta"> ({a.count})</span>}</span>
+                      {a.reason && <span className="ws-action-reason">{a.reason}</span>}
                       <span aria-hidden="true" className="ws-arrow">→</span>
                     </a>
                   </li>

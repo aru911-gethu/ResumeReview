@@ -46,6 +46,144 @@ def capabilities(owner: int | None = None):
     }
 
 
+QUEUE_KINDS = ("release_stale", "fact_blocks_release", "draft_needs_decisions", "role_needs_confirmation",
+               "fit_not_assessed", "pdf_needs_approval", "release_not_applied", "facts_to_review")
+QUEUE_LIMIT = 30
+CLOSED_STAGES = {"rejected", "withdrawn"}
+REVIEW_STATUSES = ("staged", "proposed", "needs_clarification")
+
+
+def queue(owner: int, records: dict) -> tuple[list[dict], bool]:
+    """Today as a decision queue (UC-09 S1.9): fixed order, oldest first inside a kind. No score, no model.
+
+    `records` are the lists `summary` already loaded (evidence, opportunities, resumes, applications)."""
+    import copy
+
+    from . import workspace_career as career
+    from . import workspace_fit as fit
+
+    def item(kind, title, reason, href, record_id, updated_at, count=1):
+        return {"kind": kind, "title": title, "reason": reason, "href": href, "count": count,
+                "record_id": record_id, "_at": updated_at or ""}
+
+    roles = {r["id"]: r for r in records["opportunities"]}
+    role_title = lambda rid: (f"{roles[rid]['data'].get('title')} — {roles[rid]['data'].get('company')}"
+                              if rid in roles else "a role")
+    apps = records["applications"]
+    items: list[dict] = []
+    drafts_by_role: dict[str, int] = {}
+    for record in records["resumes"]:
+        try:
+            view = career._resume_view(owner, copy.deepcopy(record))
+            rid = view["data"]["opportunity"]["id"]
+        except (KeyError, TypeError, store.DomainError):
+            continue        # not a complete workspace draft (e.g. a partial migrated record); the counts above still list it
+        data = view["data"]
+        drafts_by_role[rid] = drafts_by_role.get(rid, 0) + 1
+        title = data.get("title") or "Draft"
+        release = data.get("release")
+        if release:
+            entry = next((r for r in data.get("releases", []) if r["release_id"] == release["release_id"]), {})
+            closed = any(a["data"]["package"]["release_id"] == release["release_id"] and a["data"]["stage"] in CLOSED_STAGES
+                         for a in apps)
+            if entry.get("stale_reasons") and not closed:
+                items.append(item("release_stale", f"Approved PDF out of date: {title}", entry["stale_reasons"][0],
+                                  f"#/opportunities/{rid}/apply", view["id"], view["updated_at"]))
+        for blocker in data.get("release_blockers") or []:
+            fid = blocker.get("fact_id")
+            items.append(item("fact_blocks_release", f"Confirm a fact for {title}",
+                              "An approved PDF is waiting on this fact.", f"#/evidence/{fid}", fid, view["updated_at"]))
+        if not release:
+            undecided = [s for s in data["sections"] if s.get("decision") is None]
+            if undecided:
+                again = sum(1 for s in undecided if s.get("needs_resolution"))
+                reason = f"{len(undecided)} line{'' if len(undecided) == 1 else 's'} undecided"
+                if again:
+                    reason += f", {again} need you to pick again"
+                items.append(item("draft_needs_decisions", f"Decide lines in {title}", reason,
+                                  f"#/resumes/{view['id']}", view["id"], view["updated_at"], len(undecided)))
+        current = fit.current_release(owner, view)
+        if current is None and any(c.get("status") == "validated" for c in data.get("candidates") or []):
+            items.append(item("pdf_needs_approval", f"Approve the PDF of {title}", "PDF rendered, not approved.",
+                              f"#/resumes/{view['id']}/preview", view["id"], view["updated_at"]))
+        if current is not None and not any(a["data"]["package"]["release_id"] == current["release_id"] for a in apps):
+            items.append(item("release_not_applied", f"Apply with {title}", "PDF approved, no application recorded.",
+                              f"#/opportunities/{rid}/apply", view["id"], view["updated_at"]))
+    for role in records["opportunities"]:
+        data = role["data"]
+        if data.get("status") == "unconfirmed":
+            items.append(item("role_needs_confirmation", f"Confirm {role_title(role['id'])}", "Requirements not confirmed.",
+                              f"#/opportunities/{role['id']}/fit", role["id"], role["updated_at"]))
+        elif (data.get("confirmation") and not drafts_by_role.get(role["id"])
+              and fit.fit_summary(data, None)["state"] == "not_assessed"):
+            items.append(item("fit_not_assessed", f"Assess fit for {role_title(role['id'])}", "Fit not assessed.",
+                              f"#/opportunities/{role['id']}/fit", role["id"], role["updated_at"]))
+    waiting = [e for e in records["evidence"] if e["data"].get("status") in REVIEW_STATUSES]
+    if waiting:
+        items.append(item("facts_to_review", "Review your facts",
+                          f"{len(waiting)} fact{'' if len(waiting) == 1 else 's'} waiting for your review.",
+                          "#/evidence", None, min(e["updated_at"] for e in waiting), len(waiting)))
+    items.sort(key=lambda i: (QUEUE_KINDS.index(i["kind"]), i["_at"]))
+    for i in items:
+        del i["_at"]
+    return items[:QUEUE_LIMIT], len(items) > QUEUE_LIMIT
+
+
+def pilot_metrics(owner: int) -> dict:
+    """Read-only. One row per released draft. No estimate, no average across owners."""
+    import statistics
+    from datetime import datetime
+
+    from . import workspace_career as career
+
+    def minutes(start: str, end: str) -> int:
+        return int((datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds() // 60)
+
+    rows = []
+    for record in store.list_records(owner, career.RESUME):
+        data = record["data"]
+        releases = data.get("releases") or []
+        if not releases:
+            continue
+        first = min(releases, key=lambda r: r["released_at"])
+        row = {"resume_id": record["id"], "opportunity_id": data["opportunity"]["id"], "title": data.get("title"),
+               "created_at": record["created_at"], "first_released_at": first["released_at"],
+               "minutes_to_first_release": minutes(record["created_at"], first["released_at"])}
+        released = next((h for h in store.history(owner, career.RESUME, record["id"])
+                         if h["revision"] == first.get("resume_revision")), None)
+        if released is None:
+            row.update(lines=None, lines_reason="released revision not found")
+        else:
+            sections = released["data"]["sections"]
+            ai_texts = lambda s: {a.get("text") for a in s.get("alternatives") or [] if a.get("origin") == "ai"}
+            row["lines"] = {
+                "total": len(sections),
+                "kept": sum(1 for s in sections if s.get("decision") == "keep"),
+                "ai_accepted": sum(1 for s in sections if s.get("decision") == "accept" and s["selected_text"] in ai_texts(s)),
+                "edited": sum(1 for s in sections if s.get("decision") == "edit"),
+                "rejected": sum(1 for s in sections if s.get("decision") == "reject"),
+            }
+        runs = data.get("ai_runs") or []
+        proposed = sum(int(r.get("proposed") or 0) for r in runs)
+        accepted = (row.get("lines") or {}).get("ai_accepted", 0)
+        try:
+            refs = store.get(owner, career.RELEASE, first["release_id"])["data"].get("fact_refs") or []
+        except store.DomainError:
+            refs = []
+        row.update(ai_runs=len(runs), ai_proposed=proposed,
+                   ai_accepted_share=round(accepted / proposed, 2) if proposed else None,
+                   unconfirmed_facts_at_release=sum(1 for r in refs if "status" in r),
+                   review_notes_at_release=(None if released is None else
+                                            sum(1 for s in released["data"]["sections"]
+                                                if s.get("fact_link") == "auto" and s["selected_text"] != s["original_text"])))
+        rows.append(row)
+    times = [r["minutes_to_first_release"] for r in rows]
+    return {"definition": "pilot-metrics-1", "released_drafts": rows,
+            "totals": {"released_drafts": len(rows),
+                       "applications_recorded": len(store.list_records(owner, career.APPLICATION)),
+                       "median_minutes_to_first_release": statistics.median(times) if times else None}}
+
+
 def build_router(current_user):
     router = APIRouter(prefix="/api/workspace", tags=["workspace"])
 
@@ -89,12 +227,18 @@ def build_router(current_user):
             actions.append({"label": "Continue learning", "href": "#/learning"})
         state = workspace_ai.ai_state(user.id)  # UC-05: "enabled" or the block code
         on = state == "enabled"
+        queue_items, truncated = queue(user.id, records)
         return {"counts": counts, "pending_evidence_review": approvals, "pending_approvals": approvals, "next_actions": actions,
                 "pending_role_confirmations": unconfirmed, "undecided_sections": undecided,
                 "sections_needing_resolution": resolve,
                 "ai": state,
                 "status": "ai_assisted_workspace" if on else "local_manual_workspace",
                 "provider": "configured" if on else state,
-                "renderer": capabilities(user.id)["renderer"]}
+                "renderer": capabilities(user.id)["renderer"],
+                "queue": queue_items, "queue_truncated": truncated}
+
+    @router.get("/metrics/pilot")
+    def read_pilot_metrics(user=Depends(current_user)):
+        return pilot_metrics(user.id)
 
     return router

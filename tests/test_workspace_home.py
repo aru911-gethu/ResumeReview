@@ -62,3 +62,155 @@ def test_summary_status_and_provider_are_derived(monkeypatch):
     client.put("/api/workspace/ai", json=GRANT)
     on = client.get("/api/workspace/summary").json()
     assert on["status"] == "ai_assisted_workspace" and on["provider"] == "configured"
+
+
+# --- UC-09 S1.9: Today as a decision queue, and pilot numbers ------------------------------------
+
+import pytest
+from forge_resume import llm
+from forge_resume import workspace_store as store
+from forge_resume.config import settings
+from test_workspace_fit import (CHANGED, MASTER, W, H, _fact, _job_client, _patch_line, _release, _role)
+
+QUEUE_ORDER = ["release_stale", "fact_blocks_release", "draft_needs_decisions", "role_needs_confirmation",
+               "fit_not_assessed", "pdf_needs_approval", "release_not_applied", "facts_to_review"]
+
+
+def _draft_for(client, title, requirement="Run incident reviews"):
+    opp = _role(client, [{"text": requirement, "kind": "must"}])
+    master = store.create(1, "master_resume", {"name": "PM", "sections": MASTER})
+    draft = client.post(f"{W}/resumes/from-master", headers=H(),
+                        json={"opportunity_id": opp["id"], "master_id": master["id"], "title": title}).json()
+    return opp, draft
+
+
+def _revoke(client, fact):
+    current = client.get(f"{W}/evidence/{fact['id']}", headers=H()).json()
+    out = client.post(f"{W}/evidence/{fact['id']}/decision", headers=H(current["revision"]), json={"decision": "revoke"})
+    assert out.status_code == 200, out.text
+
+
+def _queue(client):
+    return client.get(f"{W}/summary", headers=H()).json()["queue"]
+
+
+def test_queue_order_is_fixed(monkeypatch):
+    client = _job_client(monkeypatch)
+    # 1 release_stale: released with a fact that is then revoked
+    a = _fact(client, "Led incident reviews across four engineering teams for the platform")
+    _, d1 = _draft_for(client, "D1")
+    _release(client, _patch_line(client, d1, CHANGED, [a["id"]]))
+    _revoke(client, a)
+    # 7 release_not_applied: released, no application
+    b = _fact(client, "Ran incident reviews across four engineering teams every week")
+    _, d7 = _draft_for(client, "D7")
+    _release(client, _patch_line(client, d7, CHANGED, [b["id"]]))
+    # 6 pdf_needs_approval: a validated candidate, no release
+    _, d6 = _draft_for(client, "D6")
+    assert client.post(f"{W}/resumes/{d6['id']}/candidate", headers=H(d6["revision"]), json={}).status_code == 201
+    # 2 fact_blocks_release (O1 on) and 8 facts_to_review: a changed line cites a staged fact
+    monkeypatch.setattr(settings, "require_confirmed_facts_for_release", True)
+    s = _fact(client, "Reviewed incidents across four engineering teams", decision=None)
+    _, d2 = _draft_for(client, "D2")
+    _patch_line(client, d2, CHANGED, [s["id"]])
+    # 3 draft_needs_decisions: a hand-pasted draft starts undecided
+    opp3 = _role(client, [{"text": "Write updates", "kind": "nice"}])
+    made = client.post(f"{W}/resumes", headers=H(), json={"opportunity_id": opp3["id"], "title": "D3", "sections": [
+        {"id": "s-1", "heading": "Summary", "original_text": "Program manager for platform teams."}]})
+    assert made.status_code == 201, made.text
+    # 4 role_needs_confirmation and 5 fit_not_assessed
+    client.post(f"{W}/opportunities", headers=H(), json={"title": "Unconfirmed", "company": "N", "jd": "Lead programs.",
+                                                         "lens": "technical-program-manager"})
+    _role(client, [{"text": "Lead programs", "kind": "must"}])
+    kinds = [item["kind"] for item in _queue(client)]
+    assert list(dict.fromkeys(kinds)) == QUEUE_ORDER
+    assert kinds == sorted(kinds, key=QUEUE_ORDER.index)
+
+
+def test_stale_release_leads_the_queue(monkeypatch):
+    client = _job_client(monkeypatch)
+    a = _fact(client, "Led incident reviews across four engineering teams for the platform")
+    opp, d = _draft_for(client, "D1")
+    _release(client, _patch_line(client, d, CHANGED, [a["id"]]))
+    _revoke(client, a)
+    first = _queue(client)[0]
+    assert first["kind"] == "release_stale" and opp["id"] in first["href"] and first["href"].endswith("/apply")
+    assert first["reason"].endswith("evidence now revoked")        # the first stale reason, in full
+
+
+def test_stale_release_item_clears_when_application_closed(monkeypatch):
+    client = _job_client(monkeypatch)
+    a = _fact(client, "Led incident reviews across four engineering teams for the platform")
+    opp, d = _draft_for(client, "D1")
+    rel = _release(client, _patch_line(client, d, CHANGED, [a["id"]]))
+    app_rec = client.post(f"{W}/applications", headers=H(), json={
+        "opportunity_id": opp["id"], "resume_id": d["id"], "release_id": rel["id"], "stage": "prepared"}).json()
+    _revoke(client, a)
+    assert any(i["kind"] == "release_stale" for i in _queue(client))
+    out = client.patch(f"{W}/applications/{app_rec['id']}", headers=H(app_rec["revision"]), json={"stage": "withdrawn"})
+    assert out.status_code == 200, out.text
+    assert not any(i["kind"] == "release_stale" for i in _queue(client))
+
+
+def test_queue_items_link_to_records_not_lists(monkeypatch):
+    test_queue_order_is_fixed(monkeypatch)
+    client = _job_client(monkeypatch)
+    for item in _queue(client):
+        assert item["href"].startswith("#/")
+        if item["kind"] == "facts_to_review":
+            assert item["href"] == "#/evidence" and item["count"] >= 1
+            continue
+        assert item["record_id"] and (item["record_id"] in item["href"] or "#/opportunities/" in item["href"]), item
+
+
+def test_summary_keeps_existing_keys(monkeypatch):
+    client = _job_client(monkeypatch)
+    _fact(client, "A staged fact", decision=None)
+    opp = _role(client, [{"text": "Write updates", "kind": "nice"}])
+    client.post(f"{W}/resumes", headers=H(), json={"opportunity_id": opp["id"], "title": "D", "sections": [
+        {"id": "s-1", "heading": "Summary", "original_text": "One."}, {"id": "s-2", "heading": "Skills", "original_text": "Two."}]})
+    s = client.get(f"{W}/summary", headers=H()).json()
+    assert s["pending_approvals"] == 1 and s["pending_evidence_review"] == 1
+    assert s["undecided_sections"] == 2 and s["sections_needing_resolution"] == 0
+    assert s["pending_role_confirmations"] == 0
+    assert [a["label"] for a in s["next_actions"]] == ["Review 1 staged career facts", "Decide 2 sections across 1 draft"]
+    assert s["queue_truncated"] is False
+
+
+def test_pilot_metrics_count_line_decisions(monkeypatch):
+    client = _job_client(monkeypatch)
+    a = _fact(client, "Led incident reviews across four engineering teams for the platform")
+    _, d = _draft_for(client, "D1")
+    monkeypatch.setattr(llm, "call_json", lambda system, user, schema, *, purpose=None: schema(
+        proposals=[{"section_id": "m-2", "text": CHANGED, "fact_ids": [a["id"]]}]))
+    assert client.post(f"{W}/resumes/{d['id']}/tailor", headers=H()).status_code == 200
+    draft = client.get(f"{W}/resumes/{d['id']}", headers=H()).json()
+    sections = [{"id": x["id"], "heading": x["heading"], "original_text": x["original_text"],
+                 "selected_text": CHANGED if x["id"] == "m-2" else x["original_text"],
+                 "fact_ids": [a["id"]] if x["id"] == "m-2" else [],
+                 "decision": "accept" if x["id"] == "m-2" else "keep"} for x in draft["data"]["sections"]]
+    draft = client.patch(f"{W}/resumes/{d['id']}", headers=H(draft["revision"]), json={"sections": sections}).json()
+    _release(client, draft)
+    out = client.get(f"{W}/metrics/pilot", headers=H())
+    assert out.status_code == 200, out.text
+    m = out.json()
+    assert m["definition"] == "pilot-metrics-1"
+    [row] = m["released_drafts"]
+    assert row["lines"] == {"total": 2, "kept": 1, "ai_accepted": 1, "edited": 0, "rejected": 0}
+    assert row["ai_runs"] == 1 and row["ai_proposed"] == 1 and row["ai_accepted_share"] == 1.0
+    assert isinstance(row["minutes_to_first_release"], int) and row["minutes_to_first_release"] >= 0
+    assert row["unconfirmed_facts_at_release"] == 0
+    assert m["totals"]["released_drafts"] == 1 and m["totals"]["applications_recorded"] == 0
+    assert m["totals"]["median_minutes_to_first_release"] == row["minutes_to_first_release"]
+
+
+def test_pilot_metrics_are_owner_scoped_and_read_only(monkeypatch):
+    client = _job_client(monkeypatch)
+    a = _fact(client, "Led incident reviews across four engineering teams for the platform")
+    _, d = _draft_for(client, "D1")
+    _release(client, _patch_line(client, d, CHANGED, [a["id"]]))
+    before = [(r["id"], r["revision"]) for r in store.list_records(1, "resume")]
+    assert len(client.get(f"{W}/metrics/pilot", headers=H()).json()["released_drafts"]) == 1
+    assert [(r["id"], r["revision"]) for r in store.list_records(1, "resume")] == before
+    other = client.get(f"{W}/metrics/pilot", headers={"X-Test-User": "2"}).json()
+    assert other["released_drafts"] == [] and other["totals"]["median_minutes_to_first_release"] is None

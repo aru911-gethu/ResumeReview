@@ -228,6 +228,8 @@ export function SettingsOpsPage({ id }: { id?: string }) {
         <TaskLauncher handlers={handlers} loaded={!!ops.data} onCreated={() => void tasks.reload()} />
       </section>
 
+      <PilotNumbers />
+
       <section className="ws-section" aria-labelledby="st-ops">
         <h2 id="st-ops" className="ws-h2">Operations</h2>
         <p className="ws-hint">Storage, schema, backup and renderer state. Values that look like secrets are hidden here as well as on the server.</p>
@@ -245,6 +247,43 @@ export function SettingsOpsPage({ id }: { id?: string }) {
         <a className="ws-btn ws-btn--quiet" href={legacyHref("jobs")}>Open legacy utilities</a>
       </section>
     </>
+  )
+}
+
+// UC-09 S1.9: read-only pilot numbers from GET /metrics/pilot. Your own records only; no estimate.
+function PilotNumbers() {
+  const m = useResource<Record<string, unknown>>("/metrics/pilot")
+  const rows = arr(m.data?.released_drafts).map(obj)
+  const totals = obj(m.data?.totals)
+  return (
+    <section className="ws-section" aria-labelledby="st-pilot">
+      <h2 id="st-pilot" className="ws-h2">Pilot numbers</h2>
+      <p className="ws-hint">Elapsed time from creating a draft to approving its first PDF. Not working time. Your own records only.</p>
+      {m.error && <ErrorNotice error={m.error} what="pilot numbers" />}
+      {m.data && rows.length === 0 && <p className="ws-hint">No approved PDFs yet.</p>}
+      {rows.length > 0 && (
+        <div className="ws-table-wrap">
+          <table className="ws-table">
+            <thead><tr><th scope="col">Draft</th><th scope="col">Minutes to first PDF</th><th scope="col">Lines kept / AI / edited / rejected</th><th scope="col">AI proposed</th><th scope="col">AI kept</th></tr></thead>
+            <tbody>
+              {rows.map((r) => {
+                const l = r.lines && typeof r.lines === "object" ? obj(r.lines) : null
+                return (
+                  <tr key={str(r.resume_id)}>
+                    <td>{str(r.title)}</td>
+                    <td>{String(r.minutes_to_first_release ?? "")}</td>
+                    <td>{l ? `${String(l.kept)} / ${String(l.ai_accepted)} / ${String(l.edited)} / ${String(l.rejected)} of ${String(l.total)}` : str(r.lines_reason)}</td>
+                    <td>{String(r.ai_proposed ?? 0)}</td>
+                    <td>{typeof r.ai_accepted_share === "number" ? `${String(l?.ai_accepted ?? 0)} of ${String(r.ai_proposed)}` : "—"}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {m.data && <p className="ws-meta">{String(totals.released_drafts ?? 0)} drafts with an approved PDF · {String(totals.applications_recorded ?? 0)} applications recorded{totals.median_minutes_to_first_release != null && ` · median ${String(totals.median_minutes_to_first_release)} minutes`}</p>}
+    </section>
   )
 }
 

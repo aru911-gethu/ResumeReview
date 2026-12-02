@@ -342,20 +342,37 @@ def _role_row(role: dict) -> dict:
             "requirement_count": len(data.get("requirements") or []), "issues": data.get("issues", [])}
 
 
+def changed_since_release(owner: int, resume_view: dict) -> bool:
+    """True when the draft's text differs from the document its latest release approved."""
+    release = resume_view["data"].get("release")
+    if not release:
+        return False
+    try:
+        content = store.get(owner, career.RELEASE, release["release_id"])["data"]["content_sha256"]
+    except store.DomainError:
+        return True
+    return content != career._canonical_sha(career._document(resume_view["data"]))
+
+
+def current_release(owner: int, resume_view: dict) -> dict | None:
+    """The draft's latest release when it is still current: not stale, and the text has not changed since it was
+    approved (S1.7 and S1.9). `resume_view` is a `career._resume_view` result (it carries `stale_reasons`)."""
+    data = resume_view["data"]
+    release = data.get("release")
+    if not release:
+        return None
+    entry = next((r for r in data.get("releases", []) if r["release_id"] == release["release_id"]), {})
+    if entry.get("stale_reasons") or changed_since_release(owner, resume_view):
+        return None
+    return release
+
+
 def _draft_row(owner: int, view: dict, current_confirmation: str | None) -> dict:
     data = view["data"]
     gate = data.get("gate") or {}
     release = data.get("release")
-    changed = False
-    release_current = False
-    if release:
-        entry = next((r for r in data.get("releases", []) if r["release_id"] == release["release_id"]), {})
-        try:
-            content = store.get(owner, career.RELEASE, release["release_id"])["data"]["content_sha256"]
-        except store.DomainError:
-            content = None
-        changed = content != career._canonical_sha(career._document(data))
-        release_current = not entry.get("stale_reasons") and not changed
+    changed = changed_since_release(owner, view)
+    release_current = current_release(owner, view) is not None
     candidates = data.get("candidates") or []                  # newest first
     reasons = gate.get("reasons") or []
     return {"id": view["id"], "title": data.get("title"), "revision": view["revision"], "updated_at": view["updated_at"],
