@@ -45,6 +45,7 @@ export function PracticePage({ id, sub }: { id?: string; sub?: string }) {
 function rubricLabel(status: string) {
   if (status === "user_reviewed") return "rubric reviewed"
   if (status === "user_authored_unreviewed") return "rubric unreviewed"
+  if (status === "ai_drafted_unreviewed") return "rubric AI-drafted, not reviewed"
   return status ? `rubric ${status.replace(/_/g, " ")}` : "rubric not reported"
 }
 

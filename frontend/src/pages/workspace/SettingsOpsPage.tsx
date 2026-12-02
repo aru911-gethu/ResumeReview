@@ -39,6 +39,8 @@ const PURPOSE_LABEL: Record<string, string> = {
   interview: "Prepare interview stories and questions",
   interview_feedback: "Give feedback on your mock interview answers",
   rank: "Give an opinion on how well inbox roles fit your facts (never reorders the list)",
+  diagnose: "Propose concepts from a course transcript (kept only with a quote from its lines)",
+  question_gen: "Draft practice questions for a concept (count only after you review the rubric)",
 }
 const CLASS_LABEL: Record<string, string> = {
   jd_public: "Job descriptions (public)",

@@ -170,6 +170,7 @@ function SessionDetail({ id }: { id: string }) {
   const [busy, setBusy] = useState(false)
   const [exported, setExported] = useState<{ revision: number; text: string } | null>(null)
   const [previewCleared, setPreviewCleared] = useState(false)
+  const [proposal, setProposal] = useState<string | null>(null)
   const exportRequest = useRef(0)
   const exportPreview = useRef<HTMLPreElement>(null)
   const previewStatus = useRef<HTMLParagraphElement>(null)
@@ -281,6 +282,33 @@ function SessionDetail({ id }: { id: string }) {
     }
   }
 
+  async function propose(path: string, what: string) {
+    let outcome = ""
+    if (await run(async () => {
+      const out = await ws.post<Record<string, unknown>>(path)
+      const kept = arr(out.concepts ?? out.items).length
+      outcome = `${out.replayed ? "Same source as last time, so no new AI call. " : ""}${kept} ${what} kept as AI drafts; ${Number(out.dropped_unverifiable ?? 0)} dropped because the quote is not in the cited lines.`
+    })) {
+      setProposal(outcome)
+      void concepts.reload()
+    }
+  }
+
+  async function confirmDrafted(conceptId: string) {
+    if (!window.confirm("Confirm every AI-drafted rubric for this concept? Reviewed attempts on them will then count.")) return
+    let outcome = ""
+    if (await run(async () => {
+      const items = await ws.get<Rec[]>(`/practice?concept_id=${encodeURIComponent(conceptId)}`)
+      const drafted = items.filter((p) => str(p.data.status) === "active" && str(obj(p.data.rubric).status) === "ai_drafted_unreviewed")
+      if (drafted.length === 0) {
+        outcome = "No AI-drafted rubric is waiting for review."
+        return
+      }
+      await ws.post(`/concepts/${encodeURIComponent(conceptId)}/rubric-review`, { decision: "confirm", items: drafted.map((p) => ({ id: p.id, revision: p.revision })) })
+      outcome = `${drafted.length} AI-drafted rubric${drafted.length === 1 ? "" : "s"} confirmed by you.`
+    })) setProposal(outcome)
+  }
+
   async function addNote() {
     const body = noteBody(note, noteType, noteTitle, notePublication, noteCitation)
     if (await run(() => ws.post(`/sessions/${encodeURIComponent(id)}/notes`, body, r.revision))) {
@@ -355,7 +383,7 @@ function SessionDetail({ id }: { id: string }) {
             return <li key={role}>{role}: {saved ? saved.revoked ? "revoked, withheld (source metadata hidden)" : `accepted as text · ${saved.line_count ?? "unknown"} lines · SHA-256 ${saved.sha256 ?? "unknown"}` : "not supplied"}</li>
           })}
         </ul>
-        <p className="ws-hint">Code version: {sources.code && !sources.code.revoked ? str(obj(versions[versions.length - 1]).code_version, "unknown (not verified)") : sources.code?.revoked ? "withheld (source revoked)" : "not applicable; no code supplied"}. {str(analysis.status) === "withheld_source_revoked" ? "Analysis withheld because a source was revoked; reference counts cannot be shown." : `${openRefs.length} unresolved reference${openRefs.length === 1 ? "" : "s"}; see below.`} Permission: {anyRevoked ? "export blocked by revocation" : isPublic ? "public study-pack export selected" : "private, no export"}. External model processing stays off.</p>
+        <p className="ws-hint">Code version: {sources.code && !sources.code.revoked ? str(obj(versions[versions.length - 1]).code_version, "unknown (not verified)") : sources.code?.revoked ? "withheld (source revoked)" : "not applicable; no code supplied"}. {str(analysis.status) === "withheld_source_revoked" ? "Analysis withheld because a source was revoked; reference counts cannot be shown." : `${openRefs.length} unresolved reference${openRefs.length === 1 ? "" : "s"}; see below.`} Permission: {anyRevoked ? "export blocked by revocation" : isPublic ? "public study-pack export selected" : "private, no export"}. External model processing stays off unless you ask for an AI proposal below.</p>
       </section>
       {!sources.transcript && <Notice tone="error" title="Transcript not returned">The service did not return this session's source text, so spans cannot be cited.</Notice>}
       {!sources.code && <Notice tone="info" title="No code supplied">References to code stay unresolved until you add code in a new version.</Notice>}
@@ -423,6 +451,11 @@ function SessionDetail({ id }: { id: string }) {
       <section className="ws-section" aria-labelledby="ls-concepts">
         <h3 id="ls-concepts" className="ws-h3">Concepts from this session</h3>
         {concepts.error && <ErrorNotice error={concepts.error} what="concepts" />}
+        {!sessionRevoked && <div className="ws-row">
+          <Btn variant="quiet" disabled={busy || egress === false || anyRevoked} onClick={() => void propose(`/sessions/${encodeURIComponent(id)}/propose-concepts`, "concepts")}>Propose concepts (AI)</Btn>
+          {egress === false && <span className="ws-hint">AI is off; record concepts from the selected lines.</span>}
+        </div>}
+        {proposal && <p className="ws-hint" role="status">{proposal}</p>}
         {mine.length === 0 && concepts.data && <p className="ws-hint">None recorded.</p>}
         <ul className="ws-index">
           {mine.map((c) => {
@@ -430,12 +463,14 @@ function SessionDetail({ id }: { id: string }) {
             const staleVersion = Number(obj(c.data.span).session_version) !== Number(d.current_version)
             return (
               <li key={c.id} className="ws-index-item">
-                <span className="ws-index-title">{str(c.data.name)} <StatusTag status="exposure" label="exposure · not mastery" />{staleVersion && <StatusTag status="stale" label="older source version" />}</span>
+                <span className="ws-index-title">{str(c.data.name)} <StatusTag status="exposure" label="exposure · not mastery" />{str(obj(c.data.origin).producer) === "model" && <> <StatusTag status="provisional" label="AI drafted" /></>}{staleVersion && <StatusTag status="stale" label="older source version" />}</span>
                 <span className="ws-index-meta">
                   {skillName(skills.data, str(c.data.skill_id)) || "no skill ID"} · {cs ? `${cs.source} lines ${cs.start}–${cs.end}` : "span not reported"}{" "}
                   {cs && !staleVersion && sources[cs.source] && !sources[cs.source]!.revoked && <Btn variant="ghost" onClick={() => setDrawer(cs)}>Show source</Btn>}
                   {cs && sources[cs.source]?.revoked && <StatusTag status="revoked" label="source withheld" />}
                   <a href={href("practice", "new", c.id)}>Write a question</a>
+                  {!staleVersion && !anyRevoked && egress !== false && <> <Btn variant="ghost" disabled={busy} onClick={() => void propose(`/concepts/${encodeURIComponent(c.id)}/propose-questions`, "questions")}>Propose questions (AI)</Btn></>}
+                  {" "}<Btn variant="ghost" disabled={busy || anyRevoked} onClick={() => void confirmDrafted(c.id)}>Confirm AI-drafted rubrics</Btn>
                 </span>
               </li>
             )
