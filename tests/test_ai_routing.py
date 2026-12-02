@@ -317,6 +317,30 @@ def test_key_put_with_stale_revision_keeps_the_old_key(client):
     assert usersettings.get_connection_key(1, conn["id"]) == KEY
 
 
+def test_key_put_whose_record_update_fails_restores_the_previous_key(client, monkeypatch):
+    new_key = "sk-newer-key-0123456789"
+    real_mutate = store.mutate
+    seen = []
+
+    def conflict_once(owner, kind, record_id, expected, transform):
+        if kind == workspace_ai.CONNECTION and not seen:
+            seen.append(usersettings.get_connection_key(owner, record_id))
+            raise store.DomainError(412, "revision conflict; current revision is 9")
+        return real_mutate(owner, kind, record_id, expected, transform)
+
+    for before in (None, KEY):
+        conn = _conn(client, name=f"Work {before}", key=before)
+        seen.clear()
+        monkeypatch.setattr(store, "mutate", conflict_once)
+        out = client.put(f"{C}/{conn['id']}/key", json={"api_key": new_key},
+                         headers={"If-Match": f'"{conn["revision"]}"'})
+        monkeypatch.setattr(store, "mutate", real_mutate)
+        assert out.status_code == 412 and new_key not in out.text
+        assert seen == [new_key]
+        assert usersettings.get_connection_key(1, conn["id"]) == before
+        assert workspace_ai.connection(1, conn["id"])["data"]["has_key"] is (before is not None)
+
+
 def test_key_custody_counts_connection_keys(client):
     before = usersettings.key_status()["encrypted_api_keys"]
     _conn(client)

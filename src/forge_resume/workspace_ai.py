@@ -421,9 +421,17 @@ def build_router(current_user) -> APIRouter:
         _domain(lambda: store.require_version(if_match))
         if store.require_version(if_match) != record["revision"]:
             raise HTTPException(412, f"revision conflict; current revision is {record['revision']}")
+        previous = usersettings.get_connection_key(user.id, connection_id)
         usersettings.set_connection_key(user.id, connection_id, body.api_key)
-        record = _domain(lambda: store.mutate(user.id, CONNECTION, connection_id, if_match,
-                                              lambda d: {**d, "has_key": True, "actor": user.id}))
+        try:
+            record = _domain(lambda: store.mutate(user.id, CONNECTION, connection_id, if_match,
+                                                  lambda d: {**d, "has_key": True, "actor": user.id}))
+        except Exception:                                    # the record did not change, so neither may the secret
+            if previous is None:
+                usersettings.clear_connection_key(user.id, connection_id)
+            else:
+                usersettings.set_connection_key(user.id, connection_id, previous)
+            raise
         return _etag(response, record)
 
     @router.delete("/ai/connections/{connection_id}", status_code=204)
