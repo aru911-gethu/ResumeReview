@@ -16,7 +16,6 @@ export function OpportunitiesPage({ id, sub }: { id?: string; sub?: string }) {
   const list = useResource<Opp[]>("/opportunities")
   const [creating, setCreating] = useState(false)
   const evaluating = id === "evaluate" && !!sub
-  const selected = !evaluating && id !== "evaluate" ? id : undefined
   return (
     <>
       <PageHeader
@@ -48,7 +47,7 @@ export function OpportunitiesPage({ id, sub }: { id?: string; sub?: string }) {
           <ul className="ws-index">
             {list.data?.map((r) => (
               <li key={r.id}>
-                <a href={href("opportunities", r.id)} className="ws-index-item" aria-current={r.id === selected ? "true" : undefined}>
+                <a href={href("opportunities", r.id)} className="ws-index-item">
                   <span className="ws-index-title">{str(r.data.title, "Untitled role")}</span>
                   <span className="ws-index-meta">
                     {str(r.data.company)} · <StatusTag status={recordStatus(r.data)} />
@@ -58,7 +57,6 @@ export function OpportunitiesPage({ id, sub }: { id?: string; sub?: string }) {
             ))}
           </ul>
         </section>
-        <div className="ws-split-detail">{selected && <OpportunityDetail key={selected} id={selected} onChanged={() => void list.reload()} />}</div>
       </div>
     </>
   )
@@ -209,7 +207,7 @@ const GAP_TYPES = [
   { value: "constraint", label: "constraint" },
 ]
 
-function OpportunityDetail({ id, onChanged }: { id: string; onChanged: () => void }) {
+export function OpportunityDetail({ id, onChanged }: { id: string; onChanged: () => void }) {
   const rec = useResource<Opp>(`/opportunities/${encodeURIComponent(id)}`)
   const evidence = useResource<WsRecord<Record<string, unknown>>[]>("/evidence")
   const summary = useResource<Record<string, unknown>>("/summary")

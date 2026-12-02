@@ -7,6 +7,7 @@ import { Shell } from "@/components/workspace/Shell"
 import { TodayPage } from "@/pages/workspace/TodayPage"
 import { DiscoveryPage } from "@/pages/workspace/DiscoveryPage"
 import { OpportunitiesPage } from "@/pages/workspace/OpportunitiesPage"
+import { JobWorkspacePage } from "@/pages/workspace/JobWorkspacePage"
 import { ResumeStudioPage } from "@/pages/workspace/ResumeStudioPage"
 import { CareerEvidencePage } from "@/pages/workspace/CareerEvidencePage"
 import { LearningStudioPage } from "@/pages/workspace/LearningStudioPage"
@@ -58,7 +59,11 @@ export default function App() {
       <Shell route={route} user={user} onLogout={() => void logout()}>
         <div key={key} className="ws-page">
           {route.section === "today" && <TodayPage />}
-          {route.section === "opportunities" && (route.id === "discovery" ? <DiscoveryPage sub={route.sub} /> : <OpportunitiesPage id={route.id} sub={route.sub} />)}
+          {/* Reserved IDs under opportunities: discovery, evaluate and (S2.2) inbox; any other ID is one job. */}
+          {route.section === "opportunities" && (
+            route.id === "discovery" ? <DiscoveryPage sub={route.sub} />
+            : !route.id || route.id === "evaluate" ? <OpportunitiesPage id={route.id} sub={route.sub} />
+            : <JobWorkspacePage key={route.id} id={route.id} sub={route.sub} />)}
           {route.section === "resumes" && <ResumeStudioPage id={route.id} sub={route.sub} />}
           {route.section === "evidence" && <CareerEvidencePage id={route.id} />}
           {route.section === "learning" && <LearningStudioPage id={route.id} />}

@@ -274,6 +274,153 @@ def fit_view(owner: int, opportunity_id: str) -> dict:
             "freshness": freshness(owner, data), "proposals": proposals, "issues": data.get("issues", [])}
 
 
+# --- one screen per job (UC-09 S1.7) ------------------------------------------------------------------
+
+STEP_CODES = ("confirm_jd", "resolve_stale", "assess_fit", "create_draft", "review_draft",
+              "render_pdf", "approve_pdf", "record_application", "none")
+TERMINAL_STAGES = {"rejected", "withdrawn"}
+
+
+def _step(code: str, reason: str, href: str, blocked: str | None = None) -> dict:
+    return {"code": code, "reason": reason, "href": href, "blocked": blocked}
+
+
+def next_step(role: dict, fit: dict, drafts: list[dict], applications: list[dict], renderer_ready: bool) -> dict:
+    """First matching rule wins. Pure: reads only the views it is given. Returns {code, reason, href, blocked}.
+
+    The rules are one ordered list so a later rule (S3.2: interview stage, before rule 2) is a one-line insert.
+    """
+    oid = role["id"]
+    job = f"#/opportunities/{oid}"
+    data = role["data"]
+    current = next((d for d in drafts if d["current"]), None)
+    draft = f"#/resumes/{current['id']}" if current else ""
+    recorded = next((a for a in applications if a["stage"] != "prepared"), None)
+    release_id = current["release_id"] if current and current.get("release_current") else None
+    named = [a for a in applications if release_id and a["release_id"] == release_id]
+
+    def review_reason() -> str:
+        if current["undecided"]:
+            return f"{current['undecided']} line{'' if current['undecided'] == 1 else 's'} need a decision"
+        return current.get("first_reason") or "Review the lines that block the PDF."
+
+    rules = [
+        (lambda: data.get("confirmation") is None,
+         lambda: _step("confirm_jd", "Confirm the requirements you read in the JD.", f"{job}/fit")),
+        (lambda: recorded is not None,
+         lambda: _step("none", f"Application recorded as {recorded['stage']}.", f"{job}/history")),
+        (lambda: bool(data.get("issues")),
+         lambda: _step("resolve_stale", data["issues"][0]["message"], f"{job}/fit")),
+        (lambda: current is None and fit["work"]["state"] == "not_assessed",
+         lambda: _step("assess_fit", "Say how each requirement is covered before tailoring.", f"{job}/fit")),
+        (lambda: current is None,
+         lambda: _step("create_draft", "Start a draft from your master résumé.", f"#/resumes/new/{oid}")),
+        (lambda: release_id is not None and not named,
+         lambda: _step("record_application", "PDF approved. Apply on the employer site, then record it here.",
+                       f"{job}/apply")),
+        (lambda: release_id is not None and any(a["stage"] == "prepared" for a in named),
+         lambda: _step("record_application", "Prepared. Confirm once you have applied.", f"{job}/apply")),
+        (lambda: not current["gate_ready"] or current["release_blockers"] > 0,
+         lambda: _step("review_draft", review_reason(), draft)),
+        (lambda: (current.get("candidate") or {}).get("status") == "validated",
+         lambda: _step("approve_pdf", "Check the PDF and approve it.", f"{draft}/preview")),
+        (lambda: True,
+         lambda: _step("render_pdf", "Render the PDF.", f"{draft}/preview",
+                       None if renderer_ready else "renderer_unavailable")),
+    ]
+    for condition, result in rules:
+        if condition():
+            return result()
+    raise AssertionError("unreachable: the last rule always matches")
+
+
+def _role_row(role: dict) -> dict:
+    data = role["data"]
+    return {"id": role["id"], "revision": role["revision"], "title": data.get("title"), "company": data.get("company"),
+            "url": data.get("url"), "lens": data.get("lens"), "status": data.get("status"),
+            "confirmation_id": (data.get("confirmation") or {}).get("confirmation_id"),
+            "requirement_count": len(data.get("requirements") or []), "issues": data.get("issues", [])}
+
+
+def _draft_row(owner: int, view: dict, current_confirmation: str | None) -> dict:
+    data = view["data"]
+    gate = data.get("gate") or {}
+    release = data.get("release")
+    changed = False
+    release_current = False
+    if release:
+        entry = next((r for r in data.get("releases", []) if r["release_id"] == release["release_id"]), {})
+        try:
+            content = store.get(owner, career.RELEASE, release["release_id"])["data"]["content_sha256"]
+        except store.DomainError:
+            content = None
+        changed = content != career._canonical_sha(career._document(data))
+        release_current = not entry.get("stale_reasons") and not changed
+    candidates = data.get("candidates") or []                  # newest first
+    reasons = gate.get("reasons") or []
+    return {"id": view["id"], "title": data.get("title"), "revision": view["revision"], "updated_at": view["updated_at"],
+            "current": data["opportunity"].get("confirmation_id") == current_confirmation,
+            "undecided": sum(1 for s in data["sections"] if s.get("decision") is None),
+            "gate_ready": gate.get("ready") is True,
+            "blockers": len(reasons) + len(data.get("release_blockers") or []),
+            "release_blockers": len(data.get("release_blockers") or []),
+            "first_reason": reasons[0]["message"] if reasons else None,
+            "review_notes": len(data.get("review_notes") or []),
+            "release_id": release["release_id"] if release else None,
+            "release_current": release_current, "changed_since_release": changed,
+            "candidate": {"id": candidates[0]["id"], "status": candidates[0]["status"]} if candidates else None}
+
+
+def _release_rows(owner: int, view: dict) -> list[dict]:
+    rows = []
+    for entry in view["data"].get("releases", []):
+        try:
+            refs = store.get(owner, career.RELEASE, entry["release_id"])["data"].get("fact_refs", [])
+        except store.DomainError:
+            refs = []
+        rows.append({"release_id": entry["release_id"], "resume_id": view["id"],
+                     "resume_revision": entry.get("resume_revision"), "released_at": entry.get("released_at"),
+                     "pdf_sha256": entry.get("pdf_sha256"), "stale_reasons": entry.get("stale_reasons", []),
+                     "unconfirmed_fact_ids": [r["evidence_id"] for r in refs if "status" in r],
+                     "download_url": f"/api/workspace/resumes/{view['id']}/download?release_id={entry['release_id']}"})
+    return rows
+
+
+def _application_row(record: dict) -> dict:
+    data = record["data"]
+    history = data.get("history") or []
+    return {"id": record["id"], "revision": record["revision"], "stage": data["stage"],
+            "release_id": data["package"]["release_id"], "resume_id": data["package"]["resume_id"],
+            "recorded_at": history[0]["at"] if history else record["created_at"],
+            "applied_confirmed": any(h.get("applied_confirmed_by_user") is True for h in history)}
+
+
+def job_workspace(owner: int, opportunity_id: str) -> dict:
+    """One job with its fit, drafts, releases and applications. Read-only: creates and changes nothing."""
+    from . import workspace_home
+
+    role = career._opportunity_view(owner, store.get(owner, career.OPPORTUNITY, opportunity_id))
+    fit = fit_view(owner, opportunity_id)
+    current_confirmation = (role["data"]["confirmation"] or {}).get("confirmation_id")
+    drafts, releases = [], []
+    for record in store.list_records(owner, career.RESUME):
+        if record["data"]["opportunity"]["id"] != opportunity_id:
+            continue
+        view = career._resume_view(owner, record)
+        drafts.append(_draft_row(owner, view, current_confirmation))
+        releases.extend(_release_rows(owner, view))
+    # The current draft is the newest one bound to the current confirmation; others are listed, never driving.
+    newest = max((d for d in drafts if d["current"]), key=lambda d: d["updated_at"], default=None)
+    for d in drafts:
+        d["current"] = d is newest
+    applications = [_application_row(a) for a in store.list_records(owner, career.APPLICATION)
+                    if a["data"]["package"]["opportunity_id"] == opportunity_id]
+    renderer_ready = workspace_home.capabilities(owner)["features"]["validated_pdf_release"]
+    return {"opportunity": _role_row(role), "fit": fit, "drafts": drafts, "releases": releases,
+            "applications": applications,
+            "next_step": next_step(role, fit, drafts, applications, renderer_ready)}
+
+
 # --- routes ------------------------------------------------------------------------------------------
 
 
@@ -286,6 +433,11 @@ def build_router(current_user) -> APIRouter:
     @errors
     def read_fit(opportunity_id: str, user=Depends(current_user)) -> dict:
         return fit_view(user.id, opportunity_id)
+
+    @router.get("/opportunities/{opportunity_id}/workspace")
+    @errors
+    def read_job_workspace(opportunity_id: str, user=Depends(current_user)) -> dict:
+        return job_workspace(user.id, opportunity_id)              # no ETag: it spans several records
 
     @router.post("/opportunities/{opportunity_id}/fit/propose")
     @errors

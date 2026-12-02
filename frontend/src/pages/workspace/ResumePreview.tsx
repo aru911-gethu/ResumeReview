@@ -96,7 +96,10 @@ export function ResumePreview({ id }: { id: string }) {
         eyebrow="Resume Studio · preview and release"
         title={str(d.title, "Untitled draft")}
         lede="Approving freezes the exact inspected candidate. Editing afterwards creates new work; the released document never changes."
-        actions={<a className="ws-btn ws-btn--ghost" href={href("resumes", r.id)}>Back to compare</a>}
+        actions={<>
+          <a className="ws-btn ws-btn--ghost" href={href("opportunities", str(obj(d.opportunity).id))}>Back to the job</a>
+          <a className="ws-btn ws-btn--ghost" href={href("resumes", r.id)}>Back to compare</a>
+        </>}
       />
       <RecordMeta record={r} />
 
@@ -241,7 +244,7 @@ export function ResumePreview({ id }: { id: string }) {
   )
 }
 
-function Applications({ resume, released }: { resume: Rec; released: boolean }) {
+export function Applications({ resume, released, onRecorded }: { resume: Rec; released: boolean; onRecorded?: () => void }) {
   const list = useResource<Rec[]>("/applications")
   const [stage, setStage] = useState<ApplicationStage>("prepared")
   const [notes, setNotes] = useState("")
@@ -267,6 +270,7 @@ function Applications({ resume, released }: { resume: Rec; released: boolean }) 
       setNotes("")
       setConfirmApplied(false)
       await list.reload()
+      onRecorded?.()
     } catch (err) {
       setError(err instanceof WsError ? err : new WsError(String(err), 0, null))
     } finally {
@@ -280,7 +284,7 @@ function Applications({ resume, released }: { resume: Rec; released: boolean }) 
       {list.error && <ErrorNotice error={list.error} what="applications" />}
       {mine.length === 0 && list.data && <p className="ws-hint">No applications recorded for this draft.</p>}
       <ul className="ws-index">
-        {mine.map((a) => <ApplicationRow key={a.id} app={a} latestReleaseId={latestReleaseId} onChanged={() => void list.reload()} />)}
+        {mine.map((a) => <ApplicationRow key={a.id} app={a} latestReleaseId={latestReleaseId} onChanged={() => { void list.reload(); onRecorded?.() }} />)}
       </ul>
       {released && packageProblems.length > 0 && <Notice tone="warn" title="Released package has changed dependencies">
         Preparation is blocked until a current package is released. You may still record a stage that happened, with the stale-package issues attached. {packageProblems.join("; ")}
@@ -322,7 +326,7 @@ function Applications({ resume, released }: { resume: Rec; released: boolean }) 
   )
 }
 
-function ApplicationRow({ app, latestReleaseId, onChanged }: { app: Rec; latestReleaseId: string; onChanged: () => void }) {
+export function ApplicationRow({ app, latestReleaseId, onChanged }: { app: Rec; latestReleaseId: string; onChanged: () => void }) {
   const [stage, setStage] = useState(str(app.data.stage) as ApplicationStage)
   const [confirmApplied, setConfirmApplied] = useState(false)
   const [error, setError] = useState<WsError | null>(null)

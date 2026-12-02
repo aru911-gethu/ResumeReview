@@ -289,3 +289,143 @@ def test_no_prompt_ever_contains_compensation_or_preferences(client, monkeypatch
     assert len(seen) == 3
     for text in seen:
         assert "4747474" not in text and "5858585" not in text
+
+
+# --- UC-09 S1.7: one screen per job --------------------------------------------------------------
+
+
+def _role_dict(confirmed=True, issues=()):
+    return {"id": "op1", "data": {"confirmation": {"confirmation_id": "c1"} if confirmed else None,
+                                  "issues": [{"message": m} for m in issues]}}
+
+
+def _draft_dict(**over):
+    row = {"id": "r1", "current": True, "undecided": 0, "gate_ready": True, "release_blockers": 0,
+           "first_reason": None, "release_id": None, "release_current": False, "candidate": None}
+    return {**row, **over}
+
+
+FIT_NONE = {"work": {"state": "not_assessed"}}
+FIT_DONE = {"work": {"state": "assessed"}}
+
+
+def test_next_step_walks_the_job():
+    ns = fit.next_step
+    cases = [
+        (ns(_role_dict(confirmed=False), FIT_NONE, [], [], True), "confirm_jd", "#/opportunities/op1/fit"),
+        (ns(_role_dict(issues=["listing changed"]), FIT_DONE, [_draft_dict()], [{"stage": "applied", "release_id": "x"}], True),
+         "none", "#/opportunities/op1/history"),
+        (ns(_role_dict(issues=["listing changed"]), FIT_DONE, [], [], True), "resolve_stale", "#/opportunities/op1/fit"),
+        (ns(_role_dict(), FIT_NONE, [], [], True), "assess_fit", "#/opportunities/op1/fit"),
+        (ns(_role_dict(), FIT_DONE, [], [], True), "create_draft", "#/resumes/new/op1"),
+        (ns(_role_dict(), FIT_DONE, [_draft_dict(release_id="rel1", release_current=True)], [], True),
+         "record_application", "#/opportunities/op1/apply"),
+        (ns(_role_dict(), FIT_DONE, [_draft_dict(release_id="rel1", release_current=True)],
+            [{"stage": "prepared", "release_id": "rel1"}], True), "record_application", "#/opportunities/op1/apply"),
+        (ns(_role_dict(), FIT_DONE, [_draft_dict(undecided=2, gate_ready=False)], [], True), "review_draft", "#/resumes/r1"),
+        (ns(_role_dict(), FIT_DONE, [_draft_dict(candidate={"id": "c", "status": "validated"})], [], True),
+         "approve_pdf", "#/resumes/r1/preview"),
+        (ns(_role_dict(), FIT_DONE, [_draft_dict()], [], True), "render_pdf", "#/resumes/r1/preview"),
+    ]
+    for step, code, href in cases:
+        assert (step["code"], step["href"]) == (code, href), step
+        assert step["code"] in fit.STEP_CODES
+    assert cases[1][0]["reason"] == "Application recorded as applied."
+    assert cases[5][0]["reason"] != cases[6][0]["reason"]
+    assert cases[7][0]["reason"] == "2 lines need a decision"
+    blocked = ns(_role_dict(), FIT_DONE, [_draft_dict()], [], False)
+    assert blocked["code"] == "render_pdf" and blocked["blocked"] == "renderer_unavailable"
+    assert ns(_role_dict(), FIT_DONE, [_draft_dict()], [], True)["blocked"] is None
+    stale_blocker = ns(_role_dict(), FIT_DONE, [_draft_dict(release_blockers=1, first_reason="confirm f5")], [], True)
+    assert stale_blocker["code"] == "review_draft" and stale_blocker["reason"] == "confirm f5"
+
+
+def _job_client(monkeypatch):
+    from test_workspace_career import FakeRenderer
+    from forge_resume import workspace_home
+
+    fake = FakeRenderer()
+    monkeypatch.setattr(career, "_renderer", lambda: fake)
+    app = FastAPI()
+    for module in (career, tailor, fit, workspace_ai, workspace_home):
+        app.include_router(module.build_router(_user))
+    return TestClient(app)
+
+
+def _released_job(client):
+    fact = _fact(client, "Led incident reviews across four engineering teams for the platform")
+    opp = _role(client, [{"text": "Run incident reviews", "kind": "must"}])
+    opp = client.post(f"{W}/opportunities/{opp['id']}/matches", headers=H(opp["revision"]),
+                      json={"matches": [_match(0, "direct", [fact["id"]])]}).json()
+    master = store.create(1, "master_resume", {"name": "PM", "sections": MASTER})
+    draft = client.post(f"{W}/resumes/from-master", headers=H(),
+                        json={"opportunity_id": opp["id"], "master_id": master["id"]}).json()
+    cand = client.post(f"{W}/resumes/{draft['id']}/candidate", headers=H(draft["revision"]), json={})
+    assert cand.status_code == 201, cand.text
+    draft = client.get(f"{W}/resumes/{draft['id']}", headers=H()).json()
+    rel = client.post(f"{W}/resumes/{draft['id']}/release", headers=H(draft["revision"]),
+                      json={"candidate_id": cand.json()["id"]})
+    assert rel.status_code == 201, rel.text
+    return opp, draft, rel.json()
+
+
+def test_next_step_ignores_drafts_of_an_older_confirmation(monkeypatch):
+    client = _job_client(monkeypatch)
+    opp = _role(client, [{"text": "Run incident reviews", "kind": "must"}])
+    master = store.create(1, "master_resume", {"name": "PM", "sections": MASTER})
+    client.post(f"{W}/resumes/from-master", headers=H(), json={"opportunity_id": opp["id"], "master_id": master["id"]})
+    current = client.get(f"{W}/opportunities/{opp['id']}", headers=H()).json()
+    client.post(f"{W}/opportunities/{opp['id']}/confirm", headers=H(current["revision"]),
+                json={"requirements": [{"text": "Run incident reviews", "kind": "must"}]})
+    job = client.get(f"{W}/opportunities/{opp['id']}/workspace", headers=H()).json()
+    assert [d["current"] for d in job["drafts"]] == [False]
+    assert job["next_step"]["code"] in ("assess_fit", "create_draft")
+
+
+def test_edit_after_release_asks_for_a_new_render(monkeypatch):
+    client = _job_client(monkeypatch)
+    opp, draft, rel = _released_job(client)
+    job = client.get(f"{W}/opportunities/{opp['id']}/workspace", headers=H()).json()
+    assert job["next_step"]["code"] == "record_application" and job["drafts"][0]["changed_since_release"] is False
+    draft = client.get(f"{W}/resumes/{draft['id']}", headers=H()).json()
+    sections = [{"id": s["id"], "heading": s["heading"], "original_text": s["original_text"],
+                 "selected_text": s["selected_text"], "fact_ids": [], "decision": s["decision"] or "keep"}
+                for s in draft["data"]["sections"]]
+    sections[1]["heading"] = "Summary"                      # a standard heading: changes the document only
+    client.patch(f"{W}/resumes/{draft['id']}", headers=H(draft["revision"]), json={"sections": sections})
+    job = client.get(f"{W}/opportunities/{opp['id']}/workspace", headers=H()).json()
+    assert job["drafts"][0]["changed_since_release"] is True
+    assert job["next_step"]["code"] in ("render_pdf", "review_draft")
+    assert [r["release_id"] for r in job["releases"]] == [rel["id"]]
+
+
+def test_job_workspace_is_read_only(monkeypatch):
+    client = _job_client(monkeypatch)
+    opp, _, _ = _released_job(client)
+    kinds = (career.EVIDENCE, career.OPPORTUNITY, career.RESUME, career.CANDIDATE, career.RELEASE,
+             career.APPLICATION, fit.PREFERENCES, "model_call")
+    before = {k: [(r["id"], r["revision"]) for r in store.list_records(1, k)] for k in kinds}
+    for _ in range(3):
+        assert client.get(f"{W}/opportunities/{opp['id']}/workspace", headers=H()).status_code == 200
+    after = {k: [(r["id"], r["revision"]) for r in store.list_records(1, k)] for k in kinds}
+    assert after == before
+
+
+def test_job_workspace_is_owner_scoped(monkeypatch):
+    client = _job_client(monkeypatch)
+    opp = _role(client, [{"text": "Run incident reviews", "kind": "must"}])
+    other = client.get(f"{W}/opportunities/{opp['id']}/workspace", headers={"X-Test-User": "2"})
+    assert other.status_code == 404
+    assert client.get(f"{W}/opportunities/nope/workspace", headers=H()).status_code == 404
+
+
+def test_job_workspace_download_url_serves_the_release(monkeypatch):
+    client = _job_client(monkeypatch)
+    opp, _, rel = _released_job(client)
+    job = client.get(f"{W}/opportunities/{opp['id']}/workspace", headers=H()).json()
+    row = job["releases"][0]
+    assert row["download_url"].startswith("/api/workspace/resumes/") and row["unconfirmed_fact_ids"] == []
+    pdf = client.get(row["download_url"], headers=H())
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+    import hashlib
+    assert hashlib.sha256(pdf.content).hexdigest() == rel["data"]["pdf_sha256"]

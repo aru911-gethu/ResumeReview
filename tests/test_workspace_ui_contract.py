@@ -209,3 +209,24 @@ def test_review_save_defers_untouched_lines():
 def test_ask_more_selects_nothing():
     ask_more = _inner(REVIEW_TSX.read_text(encoding="utf-8"), "askMore")
     assert "setChoices(" not in ask_more and "Nothing is selected for you" in ask_more
+
+
+APP_TSX = FRONTEND / "App.tsx"
+JOB_TSX = FRONTEND / "pages" / "workspace" / "JobWorkspacePage.tsx"
+
+
+def test_job_page_routing_keeps_reserved_ids():
+    app = APP_TSX.read_text(encoding="utf-8")
+    assert "JobWorkspacePage" in app
+    route = app[app.index('route.section === "opportunities"'):]
+    route = route[: route.index("\n          {route.section ===", 1)]
+    assert route.index('"discovery"') < route.index("JobWorkspacePage")
+    assert route.index('"evaluate"') < route.index("JobWorkspacePage")
+    assert "key={route.id}" in route
+
+
+def test_employer_link_opens_a_new_tab_and_calls_nothing():
+    text = JOB_TSX.read_text(encoding="utf-8")
+    block = text[text.index("function EmployerLink("):text.index("function Apply(")]
+    assert 'target="_blank"' in block and 'rel="noopener noreferrer"' in block
+    assert "ws.post" not in block and "ws.put" not in block and "ws.patch" not in block and "fetch(" not in block

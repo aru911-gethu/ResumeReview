@@ -127,7 +127,17 @@ Records involved (all in `workspace_store`, scoped by owner):
   (S1.6 tests).
 
 ### S1.7 One screen per job
-To be filled in when S1.7 lands.
+- GET `/opportunities/{id}/workspace` returns the role, its fit, drafts, releases, applications and the next
+  step. It is read-only: it never creates a draft, fit or proposal.
+- `next_step` is one ordered list of rules, first match wins: confirm the JD; an application past `prepared`
+  means nothing left (`none`); a stale role; assess fit; create a draft; record the application for a current
+  release; review lines; approve a validated PDF; render (blocked when the PDF service is down). Only the newest
+  draft of the current confirmation drives it; a release counts only while it is not stale and the text has not
+  changed since approval.
+- The page `#/opportunities/<id>` has tabs Overview, Requirements and fit, Résumé, PDF and apply, History. The
+  employer link opens a new tab and records nothing. The application form is the existing one, reused.
+- Reserved IDs under `opportunities`: `discovery`, `evaluate`, `inbox` (S2.2).
+- Tests: `tests/test_workspace_fit.py` (S1.7 block), `tests/test_workspace_ui_contract.py` (routing, employer link).
 
 ### S1.8 "Why is this line here?"
 To be filled in when S1.8 lands.

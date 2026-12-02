@@ -164,6 +164,7 @@ export function ResumeReview({ id }: { id: string }) {
       <header className="rv-bar">
         <div className="rv-bar-main">
           <a className="rv-back" href={href("resumes")}>← All drafts</a>
+          {roleId && <a className="rv-back" href={href("opportunities", roleId)}>Back to the job</a>}
           <h1 className="rv-title">{str(data.title, "Untitled draft")}</h1>
           <p className="rv-sub">{changed} of {reviewable.length} lines changed{dirty ? ` · ${dirtyIds.length} unsaved` : ""}{unconfirmed ? ` · uses ${unconfirmed} fact${unconfirmed === 1 ? "" : "s"} you haven't confirmed yet` : ""}</p>
         </div>
