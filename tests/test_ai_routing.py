@@ -346,6 +346,17 @@ def test_connection_test_route_never_raises(client, monkeypatch):
     assert out.status_code == 200 and out.json() == {"ok": False, "code": "call_failed"} and KEY not in out.text
 
 
+def test_connection_test_route_checks_the_area_cap(client, owner_ctx, sdk):
+    conn = _conn(client)
+    area = workspace_ai.area_of("requirements")
+    _routes(client, {"areas": {area: {"daily_request_cap": 1}}})
+    llm.call_json("s", "u", Out, purpose="requirements")
+    assert len(sdk) == 1 and len(calls_today()) == 1
+    out = client.post(f"{C}/{conn['id']}/test")
+    assert out.status_code == 200 and out.json() == {"ok": False, "code": "blocked_route_budget"}
+    assert len(sdk) == 1 and len(calls_today()) == 1
+
+
 def test_route_problems_send_nothing(client, owner_ctx, sdk):
     conn = _conn(client, enabled=False)
     _routes(client, {"areas": {"resume": {"connection_id": conn["id"], "model": "claude-haiku-5-5"}}})

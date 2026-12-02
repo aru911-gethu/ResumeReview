@@ -158,7 +158,7 @@ def _route(purpose: str | None) -> dict:
                                        fallback_max_tokens=MAX_TOKENS)
     override = _route_override.get()
     if override:
-        route = {**route, **override, "caps": (None, None)}
+        route = {**route, **override}
     return route
 
 
