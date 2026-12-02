@@ -511,7 +511,8 @@ def check_sources(owner: int, force: bool = False, trigger: str = "manual") -> d
 
     started = now()
     interval = (timedelta(minutes=FORCE_FLOOR_MINUTES) if force
-                else timedelta(hours=settings.discovery_min_check_interval_hours))
+                else max(timedelta(hours=settings.discovery_min_check_interval_hours),
+                         timedelta(minutes=FORCE_FLOOR_MINUTES)))
     results, fetched, requests = [], 0, 0
     new = new_version = 0
     for source in sorted(store.list_records(owner, SOURCE), key=lambda s: s["created_at"]):

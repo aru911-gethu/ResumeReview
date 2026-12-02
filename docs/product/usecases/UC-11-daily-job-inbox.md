@@ -54,7 +54,7 @@ queue order tests.
 ### S2.1 Check all due sources in one call
 - `check_sources(owner, force, trigger)` decides per source before fetching: not in `FETCHABLE` →
   `manual_source`; not enabled → `source_disabled`; not acknowledged → `CONNECTOR_BLOCK`; attempted within the
-  interval (`discovery_min_check_interval_hours`, default 6, O5; 5 minutes with `force`) → `checked_recently`
+  interval (`discovery_min_check_interval_hours`, default 6, O5, never below the 5-minute `force` floor; 5 minutes with `force`) → `checked_recently`
   with `next_due_at`; over 25 in one call → `batch_limit`. The anchor is `last_attempt_at`, so a failing source
   is not retried in a loop. Each source is fetched on its own; one failure (even an exception) never stops the
   others.

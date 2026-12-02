@@ -92,6 +92,16 @@ def test_force_still_respects_the_floor(client, net, monkeypatch):
     assert _check(client, force=True)["data"]["network_requests"] == 1 and len(seen) == 2
 
 
+@pytest.mark.parametrize("hours", [0, -1])
+def test_an_interval_below_the_force_floor_still_keeps_it(client, net, monkeypatch, hours):
+    seen, _ = net
+    monkeypatch.setattr(settings, "discovery_min_check_interval_hours", hours)
+    gh = _gh(client)
+    _check(client)
+    [entry] = _check(client)["data"]["results"]
+    assert entry["source_id"] == gh["id"] and entry["reason"] == "checked_recently" and len(seen) == 1
+
+
 def test_check_never_fetches_unacknowledged_or_manual_sources(client, net):
     seen, _ = net
     fh = _source(client, name="FH", capability="freehire", query="program manager")
