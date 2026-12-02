@@ -248,3 +248,10 @@ def test_connection_buttons_are_disabled_while_a_request_runs():
     assert '<Btn variant="danger" disabled={busy} onClick={() => window.confirm(' in block
     assert '<Btn variant="ghost" disabled={busy} onClick={() => void run(async () => {' in block
     assert "<Btn disabled={busy} onClick={() => void run(async () => {" in block
+
+
+def test_connection_row_shows_the_data_classes_it_may_receive():
+    block = _connections(SETTINGS_TSX.read_text(encoding="utf-8"))
+    row = block[block.index('<li key={c.id} className="ws-row">'):block.index("</li>")]
+    line = next(x for x in row.splitlines() if "{arr(d.models).map(String).join" in x)
+    assert line.endswith('{arr(d.models).map(String).join(", ")} · {arr(d.allowed_data_classes).map(String).join(", ") || "no data classes"}')

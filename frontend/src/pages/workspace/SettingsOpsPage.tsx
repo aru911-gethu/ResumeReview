@@ -136,7 +136,7 @@ function Connections({ onChanged }: { onChanged: () => void }) {
           const builtin = c.id === "default"
           return (
             <li key={c.id} className="ws-row">
-              <strong>{str(d.name)}</strong> · {str(d.provider) === "claude_cli" ? "Claude CLI (admin)" : "Anthropic API"} · {d.enabled === true ? "on" : "off"} · {arr(d.models).map(String).join(", ")}
+              <strong>{str(d.name)}</strong> · {str(d.provider) === "claude_cli" ? "Claude CLI (admin)" : "Anthropic API"} · {d.enabled === true ? "on" : "off"} · {arr(d.models).map(String).join(", ")} · {arr(d.allowed_data_classes).map(String).join(", ") || "no data classes"}
               {" "}<StatusTag status={d.has_key === true ? "enabled" : "disabled"} label={d.has_key === true ? "key saved" : "no key"} />
               {builtin ? <a href={legacyHref("settings")}>Edit in settings</a> : <>
                 <Btn variant="quiet" onClick={() => setForm({ id: c.id, revision: c.revision, name: str(d.name), provider: str(d.provider), enabled: d.enabled === true, models: arr(d.models).map(String).join(","), classes: arr(d.allowed_data_classes).map(String) })}>Edit</Btn>
