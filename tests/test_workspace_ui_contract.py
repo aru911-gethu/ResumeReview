@@ -325,3 +325,19 @@ def test_classes_used_by_the_new_screens_have_a_css_rule():
     css = WORKSPACE_CSS.read_text(encoding="utf-8")
     for name in ("ws-inbox-row", "rv-runs", "rv-why-line", "ws-employer-link"):
         assert re.search(rf"^\.{name} \{{[^}}]+\}}$", css, re.M), name
+
+
+FIT_PANEL_TSX = FRONTEND / "components" / "workspace" / "FitPanel.tsx"
+
+
+def test_suggest_fit_note_survives_the_remount_its_own_proposal_causes():
+    panel = FIT_PANEL_TSX.read_text(encoding="utf-8")
+    assert "useState(\"\")\n" not in panel[panel.index("const [error, setError]"):panel.index("const [pay, setPay]")]
+    assert "onOpportunity: (next: Opp) => void; note: string; onNote: (next: string) => void }" in panel
+    propose = panel[panel.index("const propose = "):panel.index("const savePay = ")]
+    assert propose.index("onNote(out.replayed ?") < propose.index("onOpportunity(out.opportunity)")
+    assert "setNote(" not in panel
+    page = OPPORTUNITIES_TSX.read_text(encoding="utf-8")
+    detail = page[page.index("export function OpportunityDetail("):]
+    assert detail.index('const [fitNote, setFitNote] = useState("")') < detail.index('if (rec.loading && !rec.data) return <Loading what="the role" />')
+    assert "<FitPanel key={r.revision} id={id} opportunity={r} " in detail and "note={fitNote} onNote={setFitNote} />" in detail

@@ -37,7 +37,7 @@ function num(v: string): number | null {
   return v.trim() && Number.isFinite(n) ? n : null
 }
 
-export function FitPanel({ id, opportunity, aiEnabled, onOpportunity }: { id: string; opportunity: Opp; aiEnabled: boolean; onOpportunity: (next: Opp) => void }) {
+export function FitPanel({ id, opportunity, aiEnabled, onOpportunity, note, onNote }: { id: string; opportunity: Opp; aiEnabled: boolean; onOpportunity: (next: Opp) => void; note: string; onNote: (next: string) => void }) {
   const base = `/opportunities/${encodeURIComponent(id)}`
   const fit = useResource<FitView>(`${base}/fit`)
   const prefs = useResource<WsRecord<Record<string, unknown>> | null>("/preferences")
@@ -45,19 +45,18 @@ export function FitPanel({ id, opportunity, aiEnabled, onOpportunity }: { id: st
   const target = obj(prefs.data?.data.salary)
   const [busy, setBusy] = useState("")
   const [error, setError] = useState<WsError | null>(null)
-  const [note, setNote] = useState("")
   const [pay, setPay] = useState({ min: str(comp.min), max: str(comp.max), currency: str(comp.currency), pay_period: str(comp.pay_period, "year"), basis: str(comp.basis, "unknown") })
   const [goal, setGoal] = useState<{ min: string; currency: string; pay_period: string } | null>(null)
   const goalView = goal ?? { min: str(target.min), currency: str(target.currency), pay_period: str(target.pay_period, "year") }
 
   async function run(label: string, fn: () => Promise<void>) {
-    setBusy(label); setError(null); setNote("")
+    setBusy(label); setError(null); onNote("")
     try { await fn() } catch (err) { setError(err instanceof WsError ? err : new WsError(String(err), 0, null)) } finally { setBusy("") }
   }
 
   const propose = (producer: "offline" | "model") => run(producer, async () => {
     const out = await ws.post<{ opportunity: Opp; replayed: boolean }>(`${base}/fit/propose`, { producer })
-    setNote(out.replayed ? "Nothing changed since the last suggestion; showing it again." : "Suggestions added under each requirement. They are not saved as your fit until you save matches.")
+    onNote(out.replayed ? "Nothing changed since the last suggestion; showing it again." : "Suggestions added under each requirement. They are not saved as your fit until you save matches.")
     onOpportunity(out.opportunity)
   })
 

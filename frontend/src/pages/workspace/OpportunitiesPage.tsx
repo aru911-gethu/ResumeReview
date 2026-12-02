@@ -217,6 +217,7 @@ export function OpportunityDetail({ id, onChanged }: { id: string; onChanged: ()
   const [matchDraft, setMatchDraft] = useState<Record<number, MatchDraft> | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<WsError | null>(null)
+  const [fitNote, setFitNote] = useState("")
   useUnsaved(reqDraft !== null || matchDraft !== null)
 
   if (rec.loading && !rec.data) return <Loading what="the role" />
@@ -353,7 +354,7 @@ export function OpportunityDetail({ id, onChanged }: { id: string; onChanged: ()
       )}
 
       {confirmed && (
-        <FitPanel key={r.revision} id={id} opportunity={r} aiEnabled={str(summary.data?.ai) === "enabled"} onOpportunity={(next) => { rec.replace(next); onChanged() }} />
+        <FitPanel key={r.revision} id={id} opportunity={r} aiEnabled={str(summary.data?.ai) === "enabled"} onOpportunity={(next) => { rec.replace(next); onChanged() }} note={fitNote} onNote={setFitNote} />
       )}
 
       {confirmed && (
