@@ -4,7 +4,8 @@ states. An answer becomes a fact only through save-as-fact. No real model: call_
 """
 import pytest
 
-from forge_resume import llm, workspace_ai, workspace_home as home, workspace_interview as interview
+from forge_resume import llm, workspace_ai, workspace_career as career, workspace_home as home
+from forge_resume import workspace_interview as interview
 from forge_resume import workspace_learning as learning, workspace_store as store, workspace_tailor as tailor
 from test_ai_consent import owner_ctx  # noqa: F401
 from test_workspace_fit import H, W, _fact, _match
@@ -367,6 +368,27 @@ def test_save_as_fact_creates_a_staged_private_fact(client, monkeypatch):
     assert attempt["revision"] == one["revision"] and attempt["data"] == one["data"]
 
 
+def test_save_as_fact_twice_makes_one_fact(client, monkeypatch):
+    _refuse(monkeypatch)
+    job = _sent(client)
+    pack = _pack(client, job)
+    one = _ok(_attempt(client, pack), 201)
+    two = _ok(_attempt(client, pack), 201)
+    facts_before = len(store.list_records(1, "evidence"))
+    body = {"title": "Weekly reviews", "text": "Ran weekly reviews for 4 teams."}
+    url = f"{W}/interview-attempts/{one['id']}/save-as-fact"
+    first = client.post(url, headers=H(), json=body)
+    again = client.post(url, headers=H(), json=body)
+    assert (first.status_code, again.status_code) == (201, 200)
+    assert again.json() == first.json() and again.headers["ETag"] == first.headers["ETag"]
+    assert len(store.list_records(1, "evidence")) == facts_before + 1
+    other_text = _ok(client.post(url, headers=H(), json={**body, "text": "Ran weekly reviews for 5 teams."}), 201)
+    other_title = _ok(client.post(url, headers=H(), json={**body, "title": "Reviews"}), 201)
+    other_attempt = _ok(client.post(f"{W}/interview-attempts/{two['id']}/save-as-fact", headers=H(), json=body), 201)
+    assert len({first.json()["id"], other_text["id"], other_title["id"], other_attempt["id"]}) == 4
+    assert len(store.list_records(1, "evidence")) == facts_before + 4
+
+
 def test_interview_attempts_do_not_change_learning_assessment(client, ai_on, monkeypatch):
     client.app.include_router(learning.build_router(study._current_user))
     _, concept, item = study._ready_item(client)
@@ -390,6 +412,74 @@ def test_interview_attempts_do_not_change_learning_assessment(client, ai_on, mon
     assert study._stage(client, concept["id"]) == before
     assert store.list_records(1, learning.ATTEMPT) == practice_before
     assert interview.ATTEMPT != learning.ATTEMPT and len(store.list_records(1, interview.ATTEMPT)) == 2
+
+
+def _records(*kinds):
+    return {kind: {r["id"]: (r["revision"], r["data"]) for r in store.list_records(1, kind)} for kind in kinds}
+
+
+def test_interview_attempts_change_no_fact_draft_release_or_stage(client, ai_on, monkeypatch):
+    ai_on(**FEEDBACK_AI)
+    _fake(monkeypatch, {"covered_points": [0], "suggestions": ["Name the teams."]})
+    job = _sent(client)
+    pack = _pack(client, job)
+    kinds = (career.EVIDENCE, career.RESUME, career.RELEASE, career.APPLICATION)
+    before = _records(*kinds)
+    one = _ok(_attempt(client, pack), 201)
+    reviewed = _ok(client.post(f"{W}/interview-attempts/{one['id']}/self-review", headers=H(one["revision"]),
+                               json={"verdict": "ok"}))
+    _ok(_feedback(client, reviewed))
+    _ok(_feedback(client, reviewed, force=True))
+    assert _records(*kinds) == before
+    saved = _ok(client.post(f"{W}/interview-attempts/{one['id']}/save-as-fact", headers=H(),
+                            json={"title": "Reviews", "text": "Ran reviews for 4 teams."}), 201)
+    after = _records(*kinds)
+    assert {k: v for k, v in after[career.EVIDENCE].items() if k != saved["id"]} == before[career.EVIDENCE]
+    assert {k: after[k] for k in kinds[1:]} == {k: before[k] for k in kinds[1:]}
+
+
+def test_interview_routes_are_owner_scoped(client, ai_on, monkeypatch):
+    ai_on(**FEEDBACK_AI)
+    seen = _fake(monkeypatch, EMPTY)
+    job = _sent(client)
+    pack = _pack(client, job)
+    one = _ok(_attempt(client, pack), 201)
+    kinds = (interview.PACK, interview.ATTEMPT, career.EVIDENCE, career.APPLICATION)
+    before = _records(*kinds)
+    attempt = f"{W}/interview-attempts/{one['id']}"
+    calls = [
+        ("post", _url(job), {"producer": "model", "force": True}), ("get", _url(job), None),
+        ("get", f"{W}/interview-packs/{pack['id']}", None),
+        ("put", f"{W}/interview-packs/{pack['id']}/notes", {"text": "mine"}),
+        ("post", f"{W}/interview-packs/{pack['id']}/attempts",
+         {"question_id": "q1", "answer": "x", "duration_seconds": 1}),
+        ("get", f"{W}/interview-packs/{pack['id']}/attempts", None),
+        ("post", f"{attempt}/self-review", {"verdict": "ok"}), ("post", f"{attempt}/feedback", {"force": True}),
+        ("post", f"{attempt}/save-as-fact", {"title": "t", "text": "x"})]
+    for method, url, body in calls:
+        sent = getattr(client, method)(url, headers={**OTHER, "If-Match": '"1"'}, **({"json": body} if body else {}))
+        assert sent.status_code == 404, (method, url, sent.text)
+    assert seen == [] and _records(*kinds) == before
+
+
+def test_today_lists_interview_prep_until_the_first_attempt(client, monkeypatch):
+    _refuse(monkeypatch)
+    first = _sent(client, stage="interviewing")
+    second = _sent(client)
+
+    def prep():
+        queue = _ok(client.get(f"{W}/summary", headers=H()))["queue"]
+        return [(q["record_id"], q["href"], q["reason"]) for q in queue if q["kind"] == "interview_prep"]
+
+    build = "Build your interview pack."
+    second_item = (second["app"]["id"], f"#/opportunities/{second['opp']['id']}/interview", build)
+    assert prep() == [(first["app"]["id"], f"#/opportunities/{first['opp']['id']}/interview", build), second_item]
+    _ok(_attempt(client, _pack(client, first)), 201)
+    assert prep() == [second_item]
+    app = second["app"]
+    for stage in ("rejected", "offer", "withdrawn"):
+        app = _ok(client.patch(f"{W}/applications/{app['id']}", headers=H(app["revision"]), json={"stage": stage}))
+        assert prep() == [], stage
 
 
 def test_today_asks_for_interview_prep_until_practice_starts(client, monkeypatch):

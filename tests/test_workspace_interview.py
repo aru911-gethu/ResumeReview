@@ -276,6 +276,20 @@ def test_next_step_prepares_the_interview(client):
     assert fit.next_step(role, {"work": {"state": "assessed"}}, [], [row], True)["code"] == "none"
 
 
+def test_next_step_finds_a_shortlisted_application_among_others():
+    role = {"id": "op1", "data": {"confirmation": {"confirmation_id": "c1"}, "issues": []}}
+    work = {"work": {"state": "assessed"}}
+    rows = [{"stage": "rejected", "release_id": "x"}, {"stage": "shortlisted", "release_id": "y"}]
+    assert fit.next_step(role, work, [], rows, True) == {
+        "code": "prepare_interview", "reason": "Shortlisted. Build your interview pack.",
+        "href": "#/opportunities/op1/interview", "blocked": None}
+    rows = [{"stage": "applied", "release_id": "x", "has_pack": False},
+            {"stage": "interviewing", "release_id": "y", "has_pack": True}]
+    assert fit.next_step(role, work, [], rows, True)["reason"] == "Continue your mock interview."
+    rows = [{"stage": "rejected", "release_id": "x", "has_pack": True}, {"stage": "offer", "release_id": "y"}]
+    assert fit.next_step(role, work, [], rows, True)["code"] != "prepare_interview"
+
+
 def test_main_app_mounts_the_pack_routes():
     from forge_resume.main import app
 

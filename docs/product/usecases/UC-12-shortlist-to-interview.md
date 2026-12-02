@@ -120,7 +120,7 @@ Existing tests that could be affected: `test_workspace_ui_contract.py::test_stag
   `force`. A blocked call is the gateway's 403 with the code; a failed call or an invalid reply gives 502
   `model_error_<Class>` and stores nothing (gap 20).
 - Save-as-fact `{title, text}` creates a staged, private fact through `career._create_evidence` with
-  `origin: {kind: "interview_attempt", attempt_id, pack_id, question_id}` (gap 22); the attempt is not changed.
+  `origin: {kind: "interview_attempt", attempt_id, pack_id, question_id}` (gap 22); the same title and text from the same attempt return that fact with 200; the attempt is not changed.
 - No score, no hiring prediction, no readiness percentage. Attempts are not `practice_attempt` records and never
   reach `workspace_learning.assessment`; nothing changes an application stage.
 - Today: `interview_prep` right after `release_stale`, one per application at `shortlisted` or `interviewing` with

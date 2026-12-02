@@ -602,15 +602,23 @@ def feedback(owner: int, actor: int, attempt_id: str, force: bool = False) -> tu
                             lambda data: {**data, "ai_feedback": stored}), False
 
 
-def save_as_fact(owner: int, attempt_id: str, body: SaveFactIn) -> dict:
+def save_as_fact(owner: int, attempt_id: str, body: SaveFactIn) -> tuple[dict, bool]:
     """The owner's words from an attempt as a new fact: staged and private, like any new fact. The attempt is not
-    changed; the fact's `origin` names it."""
+    changed; the fact's `origin` names it. Returns the fact and whether it was made now: the same title and text
+    from the same attempt return the fact made before."""
     if not body.title.strip() or not body.text.strip():
         raise store.DomainError(422, "a fact needs a title and text")
-    data = store.get(owner, ATTEMPT, attempt_id)["data"]
-    origin = {"kind": ATTEMPT, "attempt_id": attempt_id, "pack_id": data["pack_id"], "question_id": data["question_id"]}
-    return career._create_evidence(owner, career.EvidenceIn(title=body.title, text=body.text, publication="private"),
-                                   extra={"origin": origin})
+    with store.transaction():
+        data = store.get(owner, ATTEMPT, attempt_id)["data"]
+        held = next((e for e in store.list_records(owner, career.EVIDENCE)
+                     if (e["data"].get("origin") or {}).get("attempt_id") == attempt_id
+                     and (e["data"]["fact"]["title"], e["data"]["source"]["text"]) == (body.title, body.text)), None)
+        if held:
+            return held, False
+        origin = {"kind": ATTEMPT, "attempt_id": attempt_id, "pack_id": data["pack_id"],
+                  "question_id": data["question_id"]}
+        return career._create_evidence(owner, career.EvidenceIn(title=body.title, text=body.text,
+                                                                publication="private"), extra={"origin": origin}), True
 
 
 def build_router(current_user) -> APIRouter:
@@ -674,6 +682,9 @@ def build_router(current_user) -> APIRouter:
     @router.post("/interview-attempts/{attempt_id}/save-as-fact", status_code=201)
     @errors
     def post_save_as_fact(attempt_id: str, body: SaveFactIn, response: Response, user=Depends(current_user)) -> dict:
-        return career._etag(response, save_as_fact(user.id, attempt_id, body))
+        record, created = save_as_fact(user.id, attempt_id, body)
+        if not created:
+            response.status_code = 200
+        return career._etag(response, record)
 
     return router
