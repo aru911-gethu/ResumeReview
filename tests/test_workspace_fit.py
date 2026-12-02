@@ -534,6 +534,27 @@ def _traced_job(client, line_fact=None, staged=False):
     return fact, opp, draft, rel, app_rec
 
 
+SERVED = "Wrote clear monthly notes for directors."
+
+
+def _served_line(client, monkeypatch, fact, opp):
+    """A second draft whose changed line is the AI alternative serving R1, a requirement with no match facts."""
+    def fake(system, user, schema, *, purpose=None):
+        return schema(proposals=[{"section_id": "m-2", "text": SERVED, "why": "updates", "question": "",
+                                  "fact_ids": [], "requirement_indexes": [1]}])
+
+    monkeypatch.setattr(llm, "call_json", fake)
+    opp = client.get(f"{W}/opportunities/{opp['id']}", headers=H()).json()
+    saved = client.post(f"{W}/opportunities/{opp['id']}/matches", headers=H(opp["revision"]), json={"matches": [
+        _match(0, "direct", [fact["id"]]), _match(1, "unknown", gap="missing-evidence")]})
+    assert saved.status_code == 200, saved.text
+    master = store.create(1, "master_resume", {"name": "PM 2", "sections": MASTER})
+    draft = client.post(f"{W}/resumes/from-master", headers=H(),
+                        json={"opportunity_id": opp["id"], "master_id": master["id"]}).json()
+    assert client.post(f"{W}/resumes/{draft['id']}/tailor", headers=H()).status_code == 200
+    return _patch_line(client, draft, SERVED, [])
+
+
 def test_trace_links_requirement_fact_line_release_application(monkeypatch):
     client = _job_client(monkeypatch)
     fact, opp, draft, rel, app_rec = _traced_job(client)
@@ -576,13 +597,21 @@ def test_trace_lists_changed_lines_that_serve_nothing(monkeypatch):
 
 def test_trace_never_counts_a_line_as_evidence(monkeypatch):
     client = _job_client(monkeypatch)
-    _, opp, _, _, _ = _traced_job(client)
+    fact, opp, _, _, _ = _traced_job(client)
+    served = _served_line(client, monkeypatch, fact, opp)
+    line = next(s for s in served["data"]["sections"] if s["id"] == "m-2")
+    assert line["selected_text"] == SERVED and line["fact_ids"] == []
+    assert [a["serves"] for a in line["alternatives"] if a["text"] == SERVED] == [[1]]
     trace = client.get(f"{W}/opportunities/{opp['id']}/trace", headers=H()).json()
     for requirement in trace["requirements"]:
         for f in requirement["facts"]:
             assert set(f["via"]) <= {"match", "line"}
     text = str(trace)
     assert "supported_by" not in text and "line_count" not in text
+    r1 = trace["requirements"][1]
+    assert r1["facts"] == []
+    assert [(x["resume_id"], x["section_id"], x["via"], x["fact_ids"]) for x in r1["lines"]] == [
+        (served["id"], "m-2", "serves", [])]
 
 
 def test_evidence_uses_reports_status_at_release(monkeypatch):
