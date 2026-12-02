@@ -13,11 +13,16 @@
 * `gap_actions` (S4.3) sends each gap on a current match to the action that can close it. Missing evidence becomes a
   templated `evidence_question`, asked once per skill or requirement text; the owner's answer is the only fact this
   creates, staged and private. An experience or constraint gap gets no study action.
+* `propose_plan` (S4.4) proposes study for each skill with a conceptual-knowledge gap in a saved role: a sort (must-have
+  roles, roles, learning stage, name) with a reason from the same numbers, never a percentage. A skill whose only gap
+  is real experience is never proposed. The one `learning_plan` is the owner's: only the owner's PUT sets its order,
+  statuses and weekly time, and `owner_override` records where the owner chose otherwise than the app.
 * No model call here.
 """
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
 from typing import Annotated, Literal, get_args
 
 from fastapi import APIRouter, Depends, Header, Response
@@ -30,6 +35,7 @@ from . import workspace_store as store
 
 SKILL = "skill"
 QUESTION = "evidence_question"
+PLAN = "learning_plan"
 MAX_OPEN_QUESTIONS = 3
 QUESTION_TEMPLATE = "What have you done that shows {requirement}? Name the project, your part and one result."
 EXPERIENCE_NOTE = "Experience gap. Study does not close it."
@@ -41,6 +47,9 @@ RECORD_ID = re.compile(r"[0-9a-f]{32}")
 # `+` and `#` stay: "C", "C++" and "C#" are different skills.
 _SEPARATORS = re.compile(r"[^\w+#]+|_+")
 MAX_NAME = 200
+DEFAULT_WEEKLY_MINUTES = 180
+MAX_WEEKLY_MINUTES = 7 * 24 * 60
+MAX_PLAN_ITEMS = 100
 
 Name = Annotated[str, Field(min_length=1, max_length=MAX_NAME)]
 Scope = Literal["applied", "saved", "all"]
@@ -68,6 +77,16 @@ class MergeIn(_Body):
 
 class AnswerIn(_Body):
     text: str = Field(min_length=1, max_length=career.MAX_TEXT)
+
+
+class PlanItemIn(_Body):
+    skill_id: str = Field(min_length=1, max_length=64)
+    status: Literal["proposed", "active", "paused", "done"] = "active"
+
+
+class PlanIn(_Body):
+    weekly_minutes: int = Field(ge=0, le=MAX_WEEKLY_MINUTES)
+    items: list[PlanItemIn] = Field(max_length=MAX_PLAN_ITEMS)
 
 
 def normalise(name: str) -> str:
@@ -396,6 +415,176 @@ def dismiss_question(owner: int, question_id: str) -> dict:
         return store.mutate(owner, QUESTION, question_id, question["revision"], lambda d: {**d, "status": "dismissed"})
 
 
+def _moment(value) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _revisit_due(revisit, now: datetime) -> bool:
+    """S4.9 puts `revisit` on a concept. Without it nothing is due; a time that does not parse is not past."""
+    if not isinstance(revisit, dict) or revisit.get("paused"):
+        return False
+    due, snoozed = _moment(revisit.get("due_at")), revisit.get("snoozed_until")
+    return due is not None and due <= now and (not snoozed or (_moment(snoozed) or now) < now)
+
+
+def _concepts_by_skill(owner: int, records: dict[str, dict]) -> dict[str, dict]:
+    """Per live skill: the highest stage over its concepts and whether one of them is due for a revisit."""
+    now, found = datetime.now(timezone.utc), {}
+    for concept in store.list_records(owner, learning.CONCEPT):
+        value = concept["data"].get("skill_id")
+        skill_id = _resolve(records, value) if isinstance(value, str) else None
+        if skill_id is None:
+            continue
+        stage = learning.STAGES.index(learning.assessment(owner, concept)["stage"])
+        row = found.setdefault(skill_id, {"stage": 0, "due": False})
+        row["stage"] = max(row["stage"], stage)
+        row["due"] = row["due"] or _revisit_due(concept["data"].get("revisit"), now)
+    return found
+
+
+def _mentioned(owner: int, records: dict[str, dict], skill_ids: list[str]) -> set[str]:
+    """Skills whose name or alias is in a session title or current transcript, as whole words. A revoked session or
+    transcript is not read."""
+    if not skill_ids:
+        return set()
+    texts = []
+    for session in store.list_records(owner, learning.SESSION):
+        if session["data"].get("revocation"):
+            continue
+        parts = [session["data"].get("title") or ""]
+        ref = learning._version_entry(session).get("transcript")
+        if ref and ref["source_id"] not in learning.revoked_source_ids(session):
+            parts.append(store.get(owner, learning.SOURCE, ref["source_id"])["data"]["text"])
+        texts.append(f" {normalise(' '.join(parts))} ")
+    found = set()
+    for skill_id in skill_ids:
+        data = records[skill_id]["data"]
+        keys = {data["key"], *(normalise(alias) for alias in data["aliases"])}
+        if any(f" {key} " in text for key in keys for text in texts):
+            found.add(skill_id)
+    return found
+
+
+def _reason(row: dict, total: int, stage: str) -> str:
+    must, roles = row["as_must"], row["roles"]
+    noun = "saved role" if total == 1 else "saved roles"
+    if must:
+        head = f"Must-have in {must} of {total} {noun}" + (f", asked in {roles}" if roles > must else "")
+    elif roles:
+        head = f"Asked in {roles} of {total} {noun}"
+    else:
+        head = "No saved role asks for it"
+    return f"{head}; stage {stage.replace('_', ' ')}"
+
+
+def _plan_rows(owner: int, extra: list[str] | None = None) -> tuple[list[dict], set[str]]:
+    """Rows for the candidates (a conceptual-knowledge gap on a current match of a saved role) and for `extra`, in
+    proposal order: `as_must` descending, `roles` descending, learning stage ascending, name. Reads only."""
+    records, found = _by_id(owner), demand(owner, "saved")
+    counted = {row["skill_id"]: row for row in found["skills"]}
+    candidates = {s for s, row in counted.items() if row["gap_types"]["conceptual-knowledge"]}
+    skill_ids = list(dict.fromkeys([*candidates, *(extra or [])]))
+    concepts = _concepts_by_skill(owner, records)
+    mentioned = _mentioned(owner, records, [s for s in skill_ids if s not in concepts])
+    ranked = []
+    for skill_id in skill_ids:
+        row = counted.get(skill_id, {"as_must": 0, "roles": 0, "gap_types": {}})
+        concept = concepts.get(skill_id)
+        stage = learning.STAGES[concept["stage"]] if concept else "unknown"
+        if concept:
+            step = "revisit" if concept["due"] else "practise"
+        else:
+            step = "learn" if skill_id in mentioned else "diagnose"
+        data = records[skill_id]["data"]
+        ranked.append(((-row["as_must"], -row["roles"], learning.STAGES.index(stage), data["key"], skill_id), {
+            "skill_id": skill_id, "name": data["name"], "reason": _reason(row, found["roles_total"], stage),
+            "next_step": step, **({"note": EXPERIENCE_NOTE} if row["gap_types"].get("real-experience") else {})}))
+    ranked.sort(key=lambda pair: pair[0])
+    return [row for _, row in ranked], candidates
+
+
+def _proposals(rows: list[dict], candidates: set[str], planned: set[str] = frozenset()) -> list[dict]:
+    shown = [row for row in rows if row["skill_id"] in candidates and row["skill_id"] not in planned]
+    return [{**row, "priority": i, "status": "proposed", "owner_override": None, "added_at": None, "source": "demand"}
+            for i, row in enumerate(shown, 1)]
+
+
+def propose_plan(owner: int) -> dict:
+    """What the app would plan now, from `demand` and the learning assessment. Writes nothing."""
+    rows, candidates = _plan_rows(owner)
+    return {"weekly_minutes": DEFAULT_WEEKLY_MINUTES, "items": _proposals(rows, candidates)}
+
+
+def _plan_record(owner: int) -> dict | None:
+    return next(iter(store.list_records(owner, PLAN)), None)
+
+
+def _planned(owner: int, record: dict) -> dict[str, dict]:
+    """The plan's items by live skill; after a merge the first item for the target wins."""
+    records, items = _by_id(owner), {}
+    for item in record["data"]["items"]:
+        if (skill_id := _resolve(records, item["skill_id"])) is not None:
+            items.setdefault(skill_id, {**item, "skill_id": skill_id})
+    return items
+
+
+def plan_view(owner: int) -> dict:
+    """The plan with each item's name, reason and next step read fresh, and the proposals not in it."""
+    record = _plan_record(owner)
+    if record is None:
+        return {"plan": None, "proposals": propose_plan(owner)["items"]}
+    items = _planned(owner, record)
+    rows, candidates = _plan_rows(owner, list(items))
+    fresh = {row["skill_id"]: row for row in rows}
+    shown = [{**{k: v for k, v in item.items() if k != "note"}, **fresh[skill_id]} for skill_id, item in items.items()]
+    return {"plan": {**record, "data": {**record["data"], "items": shown}},
+            "proposals": _proposals(rows, candidates, set(items))}
+
+
+def _override(status: str, priority: int, app_rank: int, before: dict | None, now: str) -> dict | None:
+    """What the owner chose that the app would not: a status other than active, or a place other than the app's
+    order. It keeps its first time while it stays the same."""
+    chosen = {**({"status": status} if status != "active" else {}),
+              **({"priority": priority} if priority != app_rank else {})}
+    if not chosen:
+        return None
+    if before and {k: v for k, v in before.items() if k != "at"} == chosen:
+        return before
+    return {**chosen, "at": now}
+
+
+def put_plan(owner: int, expected, body: PlanIn) -> dict:
+    """The owner's plan: list order is priority. The first PUT creates it without If-Match."""
+    with store.transaction():
+        ids = require_ids(owner, [item.skill_id for item in body.items])
+        if len(ids) != len(body.items):
+            raise store.DomainError(422, "a skill is listed twice")
+        existing = _plan_record(owner)
+        before = _planned(owner, existing) if existing else {}
+        rows, candidates = _plan_rows(owner, ids)
+        fresh = {row["skill_id"]: row for row in rows}
+        rank = {row["skill_id"]: i for i, row in enumerate((r for r in rows if r["skill_id"] in set(ids)), 1)}
+        now, items = store.now(), []
+        for priority, (skill_id, entry) in enumerate(zip(ids, body.items), 1):
+            old = before.get(skill_id, {})
+            items.append({**{k: v for k, v in fresh[skill_id].items() if k != "name"}, "priority": priority,
+                          "status": entry.status,
+                          "owner_override": _override(entry.status, priority, rank[skill_id],
+                                                      old.get("owner_override"), now),
+                          "added_at": old.get("added_at") or now,
+                          "source": old.get("source") or ("demand" if skill_id in candidates else "owner")})
+        data = {"weekly_minutes": body.weekly_minutes, "status": "active", "updated_at": now, "items": items}
+        if existing is None:
+            return store.create(owner, PLAN, data)
+        return store.mutate(owner, PLAN, existing["id"], expected, lambda _: data)
+
+
 def create_skill(owner: int, actor: int, name: str) -> tuple[dict, bool]:
     text, key = _clean(name)
     with store.transaction():
@@ -589,6 +778,17 @@ def build_router(current_user) -> APIRouter:
     @errors
     def read_gap_actions(opportunity_id: str | None = None, user=Depends(current_user)) -> list[dict]:
         return gap_actions(user.id, opportunity_id)
+
+    @router.get("/learning/plan")
+    @errors
+    def read_plan(user=Depends(current_user)) -> dict:
+        return plan_view(user.id)
+
+    @router.put("/learning/plan")
+    @errors
+    def put_plan_route(body: PlanIn, response: Response, if_match: str | None = if_match_header,
+                       user=Depends(current_user)) -> dict:
+        return career._etag(response, put_plan(user.id, if_match, body))
 
     @router.post("/evidence-questions/{question_id}/answer", status_code=201)
     @errors

@@ -669,3 +669,214 @@ def test_wording_gap_links_the_line_that_serves_it(job_client, no_model):
     role = _matched(client, _confirm(client, role, _req("Run incident reviews")),
                     _match(0, "partial", [fact["id"]], "wording"))
     assert [(a["href"], a["section_id"]) for a in _gaps(client, role)] == [(drafts, None)]
+
+
+# --- S4.4 learning plan -----------------------------------------------------------------------------
+
+PAST, FUTURE = "2020-01-01T00:00:00+00:00", "2999-01-01T00:00:00+00:00"
+PLAN_KINDS = ("learning_plan", "evidence_question", "evidence", "skill", "concept", "opportunity")
+
+
+def _plan(client, user=1):
+    out = client.get(f"{W}/learning/plan", headers=_as(user))
+    assert out.status_code == 200, out.text
+    return out.json()
+
+
+def _put_plan(client, items, minutes=120, revision=None, code=200, user=1):
+    body = {"weekly_minutes": minutes, "items": [{"skill_id": s, "status": status} for s, status in items]}
+    out = client.put(f"{W}/learning/plan", headers=_as(user, revision), json=body)
+    assert out.status_code == code, out.text
+    return out.json()
+
+
+def _nice(text, *skill_ids):
+    return {**_req(text, *skill_ids), "kind": "nice"}
+
+
+def _gapped(client, *rows):
+    role = _confirm(client, _opportunity(client), *(requirement for requirement, _ in rows))
+    return _matched(client, role, *(_match(i, "none", [], gap) for i, (_, gap) in enumerate(rows)))
+
+
+def _study(client, *requirements):
+    return _gapped(client, *((requirement, "conceptual-knowledge") for requirement in requirements))
+
+
+def _revisit(concept, **fields):
+    record = store.get(1, "concept", concept["id"])
+    revisit = {"step": 1, "due_at": PAST, "paused": False, "snoozed_until": None, **fields}
+    store.update(1, "concept", concept["id"], record["revision"], {**record["data"], "revisit": revisit})
+
+
+def _can_explain(client, concept):
+    item = client.post(f"{W}/practice", headers=H(), json={
+        "concept_id": concept["id"], "mode": "concept", "prompt": "Why store the message key?",
+        "expected_points": ["a repeated message is skipped"], "source_start": 2, "source_end": 2,
+        "quotes": ["stores each message key"]}).json()
+    item = client.post(f"{W}/practice/{item['id']}/rubric-review", headers=H(item["revision"]),
+                       json={"decision": "confirm"}).json()
+    attempt = client.post(f"{W}/practice/{item['id']}/attempts", headers=H(),
+                          json={"answer": "A repeated message is skipped."}).json()
+    reviewed = client.post(f"{W}/practice/{item['id']}/attempts/{attempt['id']}/review", headers=H(),
+                           json={"verdict": "meets", "points_met": [0]})
+    assert reviewed.status_code == 200, reviewed.text
+
+
+def _records(user=1):
+    return {kind: sorted((r["id"], r["revision"]) for r in store.list_records(user, kind)) for kind in PLAN_KINDS}
+
+
+def test_plan_priority_is_a_stable_sort_with_reasons(client, no_model):
+    chef, airflow = _skill(client, "Chef"), _skill(client, "Airflow")
+    kafka, sql, avro, docker, beam = (_skill(client, n) for n in ("Kafka", "SQL", "Avro", "Docker", "Beam"))
+    _study(client, _req("Design Kafka pipelines", kafka["id"]), _req("Write SQL", sql["id"]),
+           _req("Define Avro schemas", avro["id"]), _req("Ship containers", docker["id"]),
+           _nice("Run Beam jobs", beam["id"]))
+    _study(client, _req("Run Kafka clusters", kafka["id"]), _nice("Tune SQL", sql["id"]),
+           _nice("Port Beam jobs", beam["id"]), _nice("Schedule Airflow DAGs", airflow["id"]),
+           _nice("Automate with Chef", chef["id"]))
+    _opportunity(client, _req("Unconfirmed Kafka work", kafka["id"]))
+
+    plan = _plan(client)
+    assert plan["plan"] is None and skills.propose_plan(1)["items"] == plan["proposals"]
+    order = [kafka, sql, avro, docker, beam, airflow, chef]
+    assert [p["skill_id"] for p in plan["proposals"]] == [s["id"] for s in order]
+    assert [s["skill_id"] for s in _demand(client)["skills"]].index(beam["id"]) == 2
+    assert [p["priority"] for p in plan["proposals"]] == list(range(1, 8))
+    rows = {p["skill_id"]: p for p in plan["proposals"]}
+    assert rows[kafka["id"]] == {"skill_id": kafka["id"], "name": "Kafka", "priority": 1, "status": "proposed",
+                                 "reason": "Must-have in 2 of 2 saved roles; stage unknown", "next_step": "diagnose",
+                                 "owner_override": None, "added_at": None, "source": "demand"}
+    assert rows[sql["id"]]["reason"] == "Must-have in 1 of 2 saved roles, asked in 2; stage unknown"
+    assert rows[avro["id"]]["reason"] == "Must-have in 1 of 2 saved roles; stage unknown"
+    assert rows[beam["id"]]["reason"] == "Asked in 2 of 2 saved roles; stage unknown"
+    assert rows[chef["id"]]["reason"] == "Asked in 1 of 2 saved roles; stage unknown"
+    assert {p["next_step"] for p in plan["proposals"]} == {"diagnose"}
+
+    session = _session(client)
+    concept = _concept(client, session, avro["id"])
+    plan = _plan(client)
+    assert [p["skill_id"] for p in plan["proposals"]] == [s["id"] for s in (kafka, sql, docker, avro, beam, airflow,
+                                                                            chef)]
+    rows = {p["skill_id"]: p for p in plan["proposals"]}
+    assert (rows[kafka["id"]]["next_step"], rows[docker["id"]]["next_step"]) == ("learn", "diagnose")
+    assert rows[avro["id"]]["next_step"] == "practise"
+    assert rows[avro["id"]]["reason"] == "Must-have in 1 of 2 saved roles; stage introduced"
+
+    def step():
+        return {p["skill_id"]: p for p in _plan(client)["proposals"]}[avro["id"]]["next_step"]
+
+    _revisit(concept)
+    assert step() == "revisit"
+    for fields in ({"paused": True}, {"snoozed_until": FUTURE}, {"due_at": FUTURE}):
+        _revisit(concept, **fields)
+        assert step() == "practise", fields
+    _revisit(concept, snoozed_until=PAST)
+    assert step() == "revisit"
+    _revisit(concept, paused=True)
+
+    _can_explain(client, _concept(client, session, avro["id"]))
+    plan = _plan(client)
+    rows = {p["skill_id"]: p for p in plan["proposals"]}
+    assert rows[avro["id"]]["reason"] == "Must-have in 1 of 2 saved roles; stage can explain"
+    assert rows[avro["id"]]["next_step"] == "practise" and rows[avro["id"]]["priority"] == 4
+    before = _records()
+    assert _plan(client) == plan and _records() == before
+    words = json.dumps(plan).lower()
+    assert all(banned not in words for banned in ("%", "percent", "probability", "score", "market"))
+    assert _plan(client, user=2) == {"plan": None, "proposals": []}
+
+
+def test_owner_override_survives_a_new_proposal(client, no_model):
+    kafka, graph, docker = _skill(client, "Kafka"), _skill(client, "Graph databases"), _skill(client, "Docker")
+    _study(client, _req("Design Kafka pipelines", kafka["id"]), _nice("Model graph data", graph["id"]))
+    assert [p["skill_id"] for p in _plan(client)["proposals"]] == [kafka["id"], graph["id"]]
+    url = f"{W}/learning/plan"
+    body = {"weekly_minutes": 120, "items": [{"skill_id": kafka["id"], "status": "active"}]}
+    for bad in ({**body, "weekly_minutes": -1}, {**body, "weekly_minutes": 10081}, {**body, "status": "paused"},
+                {**body, "items": [{"skill_id": kafka["id"], "status": "approved"}]},
+                {**body, "items": [{"skill_id": kafka["id"], "status": "active", "priority": 9}]},
+                {**body, "items": [{"skill_id": MISSING, "status": "active"}]},
+                {**body, "items": [{"skill_id": kafka["id"]}, {"skill_id": kafka["id"]}]}):
+        assert client.put(url, headers=H(), json=bad).status_code == 422, bad
+    assert store.list_records(1, "learning_plan") == []
+
+    saved = _put_plan(client, [(graph["id"], "active"), (kafka["id"], "paused")])
+    assert saved["revision"] == 1 and saved["data"]["weekly_minutes"] == 120 and saved["data"]["status"] == "active"
+    graph_item, kafka_item = saved["data"]["items"]
+    assert (graph_item["skill_id"], graph_item["priority"], graph_item["status"]) == (graph["id"], 1, "active")
+    assert (kafka_item["skill_id"], kafka_item["priority"], kafka_item["status"]) == (kafka["id"], 2, "paused")
+    assert {k: v for k, v in kafka_item["owner_override"].items() if k != "at"} == {"status": "paused", "priority": 2}
+    assert {k: v for k, v in graph_item["owner_override"].items() if k != "at"} == {"priority": 1}
+    assert kafka_item["source"] == graph_item["source"] == "demand" and kafka_item["added_at"]
+    assert kafka_item["reason"] == "Must-have in 1 of 1 saved role; stage unknown"
+    assert client.put(url, headers=H(), json=body).status_code == 428
+    assert client.put(url, headers=H(saved["revision"] + 1), json=body).status_code == 412
+
+    _study(client, _req("Run Kafka clusters", kafka["id"]), _req("Ship containers", docker["id"]))
+    assert [p["skill_id"] for p in skills.propose_plan(1)["items"]] == [kafka["id"], docker["id"], graph["id"]]
+    assert skills.propose_plan(1)["items"][0]["status"] == "proposed"
+    before = _records()
+    plan = _plan(client)
+    assert _records() == before and plan["plan"]["revision"] == saved["revision"]
+    assert [(i["skill_id"], i["status"], i["priority"]) for i in plan["plan"]["data"]["items"]] == [
+        (graph["id"], "active", 1), (kafka["id"], "paused", 2)]
+    shown = plan["plan"]["data"]["items"][1]
+    assert shown["owner_override"] == kafka_item["owner_override"] and shown["name"] == "Kafka"
+    assert shown["reason"] == "Must-have in 2 of 2 saved roles; stage unknown"
+    assert [p["skill_id"] for p in plan["proposals"]] == [docker["id"]] and plan["proposals"][0]["priority"] == 1
+
+    again = _put_plan(client, [(graph["id"], "active"), (kafka["id"], "paused"), (docker["id"], "active")], 90,
+                      saved["revision"])
+    items = {i["skill_id"]: i for i in again["data"]["items"]}
+    assert again["revision"] == 2 and again["data"]["weekly_minutes"] == 90
+    assert items[kafka["id"]]["owner_override"] == kafka_item["owner_override"]
+    assert items[kafka["id"]]["added_at"] == kafka_item["added_at"] and items[kafka["id"]]["status"] == "paused"
+    assert items[docker["id"]]["source"] == "demand" and items[docker["id"]]["owner_override"]["priority"] == 3
+    assert _plan(client)["proposals"] == []
+
+    back = _put_plan(client, [(kafka["id"], "active"), (docker["id"], "active"), (graph["id"], "done")], 90,
+                     again["revision"])
+    items = {i["skill_id"]: i for i in back["data"]["items"]}
+    assert items[kafka["id"]]["owner_override"] is None and items[docker["id"]]["owner_override"] is None
+    assert {k: v for k, v in items[graph["id"]]["owner_override"].items() if k != "at"} == {"status": "done"}
+    assert len(store.list_records(1, "learning_plan")) == 1
+    theirs = client.put(url, headers=_as(2), json=body)
+    assert theirs.status_code == 422 and _plan(client, user=2) == {"plan": None, "proposals": []}
+
+
+def test_real_experience_gaps_never_enter_the_plan(client, no_model):
+    robotics, kafka, ml = _skill(client, "Robotics"), _skill(client, "Kafka"), _skill(client, "Machine learning")
+    hiring, berlin = _skill(client, "Hiring"), _skill(client, "Berlin office")
+    _gapped(client, (_req("Ten years of robotics", robotics["id"]), "real-experience"),
+            (_req("Design Kafka pipelines", kafka["id"]), "conceptual-knowledge"),
+            (_req("Train models", ml["id"]), "conceptual-knowledge"),
+            (_req("Hire engineers", hiring["id"]), "missing-evidence"),
+            (_req("Work from Berlin", berlin["id"]), "constraint"))
+    _gapped(client, (_req("Robotics in production", robotics["id"]), "real-experience"),
+            (_req("Ship models", ml["id"]), "real-experience"))
+    before = _records()
+
+    plan = _plan(client)
+    assert [p["skill_id"] for p in plan["proposals"]] == [ml["id"], kafka["id"]]
+    assert all(s["id"] not in json.dumps(plan) for s in (robotics, hiring, berlin))
+    rows = {p["skill_id"]: p for p in plan["proposals"]}
+    assert rows[ml["id"]]["note"] == EXPERIENCE_NOTE and "note" not in rows[kafka["id"]]
+    assert _records() == before and _questions() == []
+
+    saved = _put_plan(client, [(p["skill_id"], "active") for p in plan["proposals"]])
+    assert robotics["id"] not in json.dumps(saved) and robotics["id"] not in json.dumps(_plan(client))
+
+    added = _put_plan(client, [(kafka["id"], "active"), (ml["id"], "active"), (robotics["id"], "active")],
+                      revision=saved["revision"])
+    item = added["data"]["items"][2]
+    assert (item["skill_id"], item["source"], item["note"]) == (robotics["id"], "owner", EXPERIENCE_NOTE)
+    assert item["reason"] == "Must-have in 2 of 2 saved roles; stage unknown" and item["next_step"] == "diagnose"
+    assert robotics["id"] not in json.dumps(_plan(client)["proposals"])
+    lone = _skill(client, "Rust")
+    added = _put_plan(client, [(lone["id"], "active")], revision=added["revision"])
+    assert added["data"]["items"][0]["reason"] == "No saved role asks for it; stage unknown"
+    assert added["data"]["items"][0]["source"] == "owner" and "note" not in added["data"]["items"][0]
+    assert [p["skill_id"] for p in _plan(client)["proposals"]] == [ml["id"], kafka["id"]]
+    assert _questions() == [] and store.list_records(1, "evidence") == []

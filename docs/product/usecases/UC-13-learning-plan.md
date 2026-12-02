@@ -180,7 +180,30 @@ Existing tests that could be affected:
   an answer box, Save answer and Dismiss. An answered question links its staged, private fact.
 - Tests: `tests/test_workspace_skills.py` (the four S4.3 tests and `test_wording_gap_links_the_line_that_serves_it`).
 ### S4.4 Learning plan
-To be filled in when S4.4 lands.
+- `workspace_skills.propose_plan(owner)` reads `demand(owner, "saved")` and the learning assessment, writes nothing
+  and makes no model call → `{weekly_minutes: 180, items}`. Candidates are the skills with a `conceptual-knowledge`
+  gap on a current match of a saved role. The order is a sort, not a score: `as_must` and `roles` descending, learning
+  stage ascending (the highest over the skill's concepts, `unknown` with none), then the normalised name. `reason`:
+  "Must-have in m of N saved roles[, asked in r]; stage s", "Asked in r of N saved roles; stage s" or "No saved role
+  asks for it; stage s".
+- `next_step`: `revisit` when a concept of the skill has a due `revisit` (S4.9's field: `due_at` not after now, not
+  paused, `snoozed_until` empty or past; without the field never due), else `practise` when the skill has a concept,
+  else `learn` when a session title or current transcript (not revoked) names the skill or an alias as whole words,
+  else `diagnose`.
+- GET `/learning/plan` → `{plan, proposals}` (gap 2): the plan with each item's `name`, `reason`, `next_step` and
+  `note` read fresh (a merged skill reads as its target) and the proposals for skills not in it, numbered from 1.
+  PUT `/learning/plan` `{weekly_minutes, items: [{skill_id, status}]}` replaces the items in list order (gap 8); an
+  item keeps its `added_at` and `source`, and a skill that was not proposed is an owner add (`source: "owner"`).
+- `owner_override` is `{status?, priority?, at}`: a status other than `active`, or a place other than the app's order
+  of the same skills, else null; `at` stays while it is unchanged. Only the owner's PUT changes status, order or
+  weekly time, so a later proposal never undoes them.
+- A skill whose only gaps are `real-experience` is never proposed; the owner may add it, and an item with any
+  experience gap carries the note "Experience gap. Study does not close it." (gap 17 stays open). The plan read does
+  not call `gap_actions`, so it asks no evidence question.
+- Also decided: with every concept at `can_explain` or above and no revisit due, `next_step` is `practise` (the spec
+  is silent); `weekly_minutes` 0 to 10080; at most 100 items; an item `status` defaults to `active`.
+- Tests: `tests/test_workspace_skills.py` (`test_plan_priority_is_a_stable_sort_with_reasons`,
+  `test_owner_override_survives_a_new_proposal`, `test_real_experience_gaps_never_enter_the_plan`).
 ### S4.5 Material from links and snapshots
 - `link_preview(url, title)` behind POST `/sessions/from-link` `{url, title?}` (URL up to 300 characters, the
   `source_label` limit) reads one page through `discovery_fetch.safe_get` (`allowed_hosts=None`, 3 MB, every
