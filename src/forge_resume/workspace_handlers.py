@@ -9,9 +9,11 @@ from . import workspace_ops as ops
 
 def _rank(owner: int, input_ids: list[str], task: dict) -> dict:
     """UC-11 S2.3: the AI opinion for one search (input: the intent id). Its cache makes a repeat free."""
-    from . import workspace_discovery as discovery
+    from . import llm, workspace_discovery as discovery
 
     result = discovery.model_rank(owner, input_ids[0]) if input_ids else {}
+    if result.get("state") == "degraded":
+        raise llm.EgressBlocked(result["reason"])       # execute fails the task with this code and never retries it
     return {"result_ids": [result["record_id"]] if result.get("record_id") else []}
 
 

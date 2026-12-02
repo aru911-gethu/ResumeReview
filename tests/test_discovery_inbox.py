@@ -363,7 +363,21 @@ def test_model_rank_failure_degrades_to_deterministic(client, pay_net, monkeypat
     out = client.post(f"{W}/inbox/model-rank", json={"intent_id": intent["id"]}).json()
     assert out == {**out, "state": "degraded", "reason": "blocked_egress_not_configured"}
     inbox = _inbox(client, intent["id"])
-    assert len(inbox["items"]) == 2 and inbox["model_rank"]["state"] in ("not_requested", "degraded")
+    assert len(inbox["items"]) == 2 and inbox["model_rank"]["state"] == "not_requested"
+
+
+from test_ai_consent import GRANT, grant, owner_ctx, sdk  # noqa: F401  (fixtures)
+
+
+def test_model_rank_through_the_gateway_without_a_rank_grant(client, pay_net, owner_ctx, sdk):
+    from forge_resume.main import app
+    assert "rank" not in GRANT["purposes"]
+    grant(TestClient(app))
+    _gh(client)
+    _check(client)
+    out = wd.model_rank(1, _intent(client)["id"])
+    assert out == {"state": "degraded", "reason": "blocked_data_class_not_permitted", "replayed": False}
+    assert sdk == [] and store.list_records(1, workspace_ai.MODEL_CALL) == [] and store.list_records(1, wd.MODEL_RANK) == []
 
 
 def test_model_rank_never_changes_order(client, pay_net, monkeypatch):
@@ -439,6 +453,20 @@ def test_daily_check_handler_runs_check_then_reminders(client, net, monkeypatch)
     [check] = store.list_records(1, wd.CHECK)
     assert data["result_ids"] == [check["id"]] and check["data"]["trigger"] == "scheduled"
     assert seen == ["boards-api.greenhouse.io"] and called == [1]
+
+
+def test_rank_handler_fails_the_task_when_the_call_is_blocked(client, net, monkeypatch):
+    from test_workspace_ops import _fake_sdk, _grant
+    _grant(monkeypatch, purposes=("rank",), request_cap=0)
+    calls = _fake_sdk(monkeypatch)
+    _gh(client)
+    _check(client)
+    workspace_handlers.register_all()
+    task, _ = ops.enqueue(1, "discovery.rank", [_intent(client)["id"]], "rank:1:blocked-0001")
+    assert ops.execute(ops.claim("w"), "w") == "failed"
+    data = ops.get_task(1, task["id"])["data"]
+    assert data["state"] == "failed" and data["error_code"] == "blocked_budget" and data["result_ids"] == []
+    assert calls == [] and store.list_records(1, wd.MODEL_RANK) == []
 
 
 def test_discover_run_is_idempotent_per_day():

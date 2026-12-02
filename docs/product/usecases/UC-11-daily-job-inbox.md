@@ -83,7 +83,7 @@ queue order tests.
   groups and fact IDs dropped, missing groups `unknown`, instruction-like reasons blanked) and stored as
   `discovery_model_rank` keyed by intent, listing hashes and fact revisions; a repeat replays without a call.
   Failure returns `degraded` and the list stays deterministic. The AI opinion never reorders the list. A search that ranks no group returns `not_requested` (reason `no_listings`) without a call.
-- Background: handler `discovery.rank` (uses_model, purpose `rank`, max_attempts 1).
+- Background: handler `discovery.rank` (uses_model, purpose `rank`, max_attempts 1). A degraded opinion ends the task `failed` with its reason code and no result id.
 - Screen: "Ask AI for an opinion" when AI is on; each row shows "AI opinion" next to the deterministic reasons.
 - Tests: `tests/test_discovery_inbox.py` (S2.3); `test_catalogue` and `REGISTERED_KINDS` updated.
 ### S2.4 The daily check, unattended
