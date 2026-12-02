@@ -256,6 +256,19 @@ export function ResumeReview({ id }: { id: string }) {
                   <textarea className="ws-input ws-textarea rv-edit" aria-label="Your own wording" rows={3} value={c.text}
                     onChange={(e) => setChoices((p) => ({ ...p, [s.id]: { text: e.target.value, fact_ids: [], decision: e.target.value === s.original_text ? "keep" : "edit" } }))} />
                 )}
+                {c.text !== s.original_text && (() => {
+                  // UC-09 S1.8: requirements the chosen version serves, and the facts linked to it. No new call.
+                  const serves = alts.find((a) => a.text === c.text)?.serves ?? []
+                  const linked = c.fact_ids.length ? c.fact_ids : s.fact_ids
+                  const factStatus = (fid: string) => str(obj((evidence.data ?? []).find((e) => e.id === fid)?.data).status, "missing")
+                  return (
+                    <details className="rv-why-line">
+                      <summary>Why this line?</summary>
+                      <p className="ws-meta">Serves: {serves.length ? serves.map(requirementText).join("; ") : "no requirement recorded"}</p>
+                      <p className="ws-meta">Linked facts: {linked.length ? linked.map((fid) => `${factTitle(fid)} (${factStatus(fid)})`).join("; ") : "none yet"}</p>
+                    </details>
+                  )
+                })()}
                 <div className="rv-links">
                   {!custom && <button type="button" className="rv-link" onClick={() => setEditing((p) => ({ ...p, [s.id]: true }))}>✎ edit myself</button>}
                   <button type="button" className="rv-link rv-link--ai" disabled={!!busy} onClick={() => void askMore(s, "more")}>{busy === s.id ? "asking…" : "✦ ask AI for another version"}</button>

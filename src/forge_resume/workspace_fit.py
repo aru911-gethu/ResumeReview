@@ -421,6 +421,138 @@ def job_workspace(owner: int, opportunity_id: str) -> dict:
             "next_step": next_step(role, fit, drafts, applications, renderer_ready)}
 
 
+# --- "Why is this line here?" (UC-09 S1.8) -----------------------------------------------------------
+# Read-only projections: nothing is stored. Rule BR-06: a résumé line is never evidence. Lines are listed under
+# `lines` and facts under `facts`; no `via` value lets a line stand in for a fact.
+
+
+def _fact_brief(owner: int, evidence_id: str) -> tuple[str | None, str]:
+    try:
+        data = store.get(owner, career.EVIDENCE, evidence_id)["data"]
+    except store.DomainError:
+        return None, "missing"
+    return (data.get("fact") or {}).get("title") or data.get("source", {}).get("label"), data["status"]
+
+
+def _chosen_serves(section: dict) -> list[int]:
+    chosen = next((a for a in section.get("alternatives") or [] if a.get("text") == section["selected_text"]), None)
+    return list((chosen or {}).get("serves") or [])
+
+
+def trace(owner: int, opportunity_id: str) -> dict:
+    role = store.get(owner, career.OPPORTUNITY, opportunity_id)
+    data = role["data"]
+    confirmation_id = (data.get("confirmation") or {}).get("confirmation_id")
+    matches = {m["requirement_index"]: m for m in data.get("matches") or []}
+    drafts = [r for r in store.list_records(owner, career.RESUME) if r["data"]["opportunity"]["id"] == opportunity_id]
+    releases = [r for r in store.list_records(owner, career.RELEASE) if any(d["id"] == r["data"]["resume_id"] for d in drafts)]
+    applications = [a for a in store.list_records(owner, career.APPLICATION)
+                    if a["data"]["package"]["opportunity_id"] == opportunity_id]
+    changed = [(d, s) for d in drafts for s in d["data"]["sections"] if s["selected_text"] != s["original_text"]]
+    linked: set[tuple[str, str]] = set()
+    rows = []
+    for requirement in data.get("requirements") or []:
+        index = requirement["index"]
+        match = matches.get(index)
+        match_facts = [ref["evidence_id"] for ref in (match or {}).get("fact_revisions", [])]
+        lines = []
+        for draft, section in changed:
+            if index in _chosen_serves(section):
+                via = "serves"
+            elif match_facts and set(section.get("fact_ids") or []) & set(match_facts):
+                via = "shared_fact"
+            else:
+                continue
+            linked.add((draft["id"], section["id"]))
+            lines.append({"resume_id": draft["id"], "section_id": section["id"], "heading": section.get("heading"),
+                          "decision": section.get("decision"), "changed": True, "via": via,
+                          "fact_ids": list(section.get("fact_ids") or []), "fact_link": section.get("fact_link")})
+        facts: dict[str, dict] = {}
+        for ref in (match or {}).get("fact_revisions", []):
+            title, status = _fact_brief(owner, ref["evidence_id"])
+            facts[ref["evidence_id"]] = {"evidence_id": ref["evidence_id"], "title": title, "status": status,
+                                         "via": ["match"], "problem": career._ref_problem(owner, ref)}
+        for line in lines:
+            for fid in line["fact_ids"]:
+                if fid in facts:
+                    if "line" not in facts[fid]["via"]:
+                        facts[fid]["via"].append("line")
+                    continue
+                title, status = _fact_brief(owner, fid)
+                facts[fid] = {"evidence_id": fid, "title": title, "status": status, "via": ["line"], "problem": None}
+        # A release counts for a listed line when its stored document carried a changed version of that line.
+        carried = []
+        for release in releases:
+            doc = {s["id"]: s["selected_text"] for s in release["data"]["document"]["sections"]}
+            for line in lines:
+                original = next(s["original_text"] for d, s in changed
+                                if d["id"] == line["resume_id"] and s["id"] == line["section_id"])
+                if release["data"]["resume_id"] == line["resume_id"] and doc.get(line["section_id"], original) != original:
+                    carried.append(release)
+                    break
+        release_ids = {r["id"] for r in carried}
+        rows.append({
+            "index": index, "text": requirement["text"], "kind": requirement.get("kind", "other"),
+            "match": None if match is None else {"classification": match["classification"], "gap_type": match["gap_type"],
+                                                 "current": data.get("matches_confirmation_id") == confirmation_id},
+            "facts": list(facts.values()), "lines": lines,
+            "releases": [{"release_id": r["id"], "resume_id": r["data"]["resume_id"], "released_at": r["data"]["released_at"],
+                          "stale_reasons": career._release_problems(owner, r)} for r in carried],
+            "applications": [{"id": a["id"], "stage": a["data"]["stage"], "release_id": a["data"]["package"]["release_id"]}
+                             for a in applications if a["data"]["package"]["release_id"] in release_ids],
+        })
+    # Changed lines that serve no requirement: listed with the PDFs that carried them and the applications that sent
+    # those PDFs, so nothing on the page is unexplained.
+    unlinked = []
+    for d, s in changed:
+        if (d["id"], s["id"]) in linked:
+            continue
+        carried_ids = [r["id"] for r in releases if r["data"]["resume_id"] == d["id"]
+                       and {x["id"]: x["selected_text"] for x in r["data"]["document"]["sections"]}.get(s["id"], s["original_text"]) != s["original_text"]]
+        unlinked.append({"resume_id": d["id"], "section_id": s["id"], "heading": s.get("heading"),
+                         "fact_ids": list(s.get("fact_ids") or []), "release_ids": carried_ids,
+                         "application_ids": [a["id"] for a in applications if a["data"]["package"]["release_id"] in carried_ids]})
+    return {"opportunity_id": opportunity_id, "confirmation_id": confirmation_id, "requirements": rows,
+            "unlinked_lines": unlinked}
+
+
+def evidence_uses(owner: int, evidence_id: str) -> dict:
+    from . import workspace_ai
+
+    evidence = store.get(owner, career.EVIDENCE, evidence_id)            # a foreign ID is a 404
+    matches = []
+    for role in store.list_records(owner, career.OPPORTUNITY):
+        for match in role["data"].get("matches") or []:
+            for ref in match.get("fact_revisions", []):
+                if ref["evidence_id"] == evidence_id:
+                    matches.append({"opportunity_id": role["id"], "title": role["data"].get("title"),
+                                    "requirement_index": match["requirement_index"],
+                                    "problem": career._ref_problem(owner, ref)})
+    lines, sent = [], []
+    for resume in store.list_records(owner, career.RESUME):
+        for section in resume["data"]["sections"]:
+            if evidence_id in (section.get("fact_ids") or []):
+                lines.append({"resume_id": resume["id"], "title": resume["data"].get("title"),
+                              "section_id": section["id"], "changed": section["selected_text"] != section["original_text"]})
+        for run in resume["data"].get("ai_runs") or []:
+            if evidence_id in (run.get("fact_ids_sent") or []):
+                sent.append({"resume_id": resume["id"], "run_id": run.get("id"), "purpose": run.get("purpose"),
+                             "at": run.get("at")})
+    releases = []
+    for release in store.list_records(owner, career.RELEASE):
+        ref = next((r for r in release["data"].get("fact_refs") or [] if r["evidence_id"] == evidence_id), None)
+        if ref is not None:
+            releases.append({"release_id": release["id"], "resume_id": release["data"]["resume_id"],
+                             "released_at": release["data"]["released_at"],
+                             "status_at_release": ref.get("status", "approved")})
+    release_ids = {r["release_id"] for r in releases}
+    applications = [{"id": a["id"], "stage": a["data"]["stage"], "opportunity_id": a["data"]["package"]["opportunity_id"]}
+                    for a in store.list_records(owner, career.APPLICATION) if a["data"]["package"]["release_id"] in release_ids]
+    return {"evidence_id": evidence_id, "status": evidence["data"]["status"],
+            "ai_excluded": evidence_id in workspace_ai.excluded_fact_ids(owner),
+            "matches": matches, "lines": lines, "releases": releases, "applications": applications, "sent_to_ai": sent}
+
+
 # --- routes ------------------------------------------------------------------------------------------
 
 
@@ -438,6 +570,16 @@ def build_router(current_user) -> APIRouter:
     @errors
     def read_job_workspace(opportunity_id: str, user=Depends(current_user)) -> dict:
         return job_workspace(user.id, opportunity_id)              # no ETag: it spans several records
+
+    @router.get("/opportunities/{opportunity_id}/trace")
+    @errors
+    def read_trace(opportunity_id: str, user=Depends(current_user)) -> dict:
+        return trace(user.id, opportunity_id)
+
+    @router.get("/evidence/{evidence_id}/uses")
+    @errors
+    def read_evidence_uses(evidence_id: str, user=Depends(current_user)) -> dict:
+        return evidence_uses(user.id, evidence_id)
 
     @router.post("/opportunities/{opportunity_id}/fit/propose")
     @errors

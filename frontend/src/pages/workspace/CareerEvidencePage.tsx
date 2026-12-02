@@ -188,6 +188,33 @@ const ALLOWED: Record<string, string[]> = {
   revoked: [],
 }
 
+// UC-09 S1.8: where a fact is used, read from GET /evidence/{id}/uses (read-only). Shown before the decision buttons.
+function FactUses({ id, revision }: { id: string; revision: number }) {
+  const uses = useResource<Record<string, unknown>>(`/evidence/${encodeURIComponent(id)}/uses?r=${revision}`)
+  if (!uses.data) return uses.error ? <ErrorNotice error={uses.error} what="where this fact is used" /> : null
+  const u = uses.data
+  const matches = arr(u.matches).map(obj)
+  const lines = arr(u.lines).map(obj)
+  const releases = arr(u.releases).map(obj)
+  const apps = arr(u.applications).map(obj)
+  const sent = arr(u.sent_to_ai).map(obj)
+  const nothing = !matches.length && !lines.length && !releases.length && !apps.length && !sent.length
+  return (
+    <section className="ws-section" aria-labelledby="ev-uses">
+      <h3 id="ev-uses" className="ws-h3">Where this is used</h3>
+      {nothing && <p className="ws-hint">Not used by any role, draft or PDF yet.</p>}
+      {releases.length > 0 && <Notice tone="warn" title="Approved PDFs rely on this">Rejecting this marks {releases.length} approved PDF{releases.length === 1 ? "" : "s"} as needing review.</Notice>}
+      <ul className="ws-plain">
+        {matches.map((m, i) => <li key={`m${i}`}>Fit for <a href={href("opportunities", str(m.opportunity_id), "fit")}>{str(m.title, "a role")}</a>, requirement {Number(m.requirement_index) + 1}{str(m.problem) && ` — ${str(m.problem)}`}</li>)}
+        {lines.map((l, i) => <li key={`l${i}`}>{l.changed ? "Changed line" : "Line"} in <a href={href("resumes", str(l.resume_id))}>{str(l.title, "a draft")}</a></li>)}
+        {releases.map((r, i) => <li key={`r${i}`}>Approved PDF of {when(str(r.released_at))}{str(r.status_at_release) !== "approved" && ` (was ${str(r.status_at_release)} then)`}</li>)}
+        {apps.map((a, i) => <li key={`a${i}`}>Application, {str(a.stage)}</li>)}
+        {sent.length > 0 && <li>Sent to AI in {sent.length} run{sent.length === 1 ? "" : "s"}</li>}
+      </ul>
+    </section>
+  )
+}
+
 function EvidenceDetail({ id, onChanged }: { id: string; onChanged: () => void }) {
   const rec = useResource<Evidence>(`/evidence/${encodeURIComponent(id)}`)
   const policy = useResource<{ excluded_fact_ids: string[] }>("/ai/fact-policy")
@@ -291,6 +318,7 @@ function EvidenceDetail({ id, onChanged }: { id: string; onChanged: () => void }
           Open source
         </Btn>
       </div>
+      <FactUses id={id} revision={r.revision} />
       <section className="ws-decide" aria-labelledby="ev-decide">
         <h3 id="ev-decide" className="ws-h3">Decision</h3>
         {allowed.length === 0 && <p className="ws-hint">No further decisions are possible on {status} evidence. Add a new entry if the facts changed.</p>}

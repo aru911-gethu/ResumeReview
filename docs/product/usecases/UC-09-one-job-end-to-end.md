@@ -140,7 +140,17 @@ Records involved (all in `workspace_store`, scoped by owner):
 - Tests: `tests/test_workspace_fit.py` (S1.7 block), `tests/test_workspace_ui_contract.py` (routing, employer link).
 
 ### S1.8 "Why is this line here?"
-To be filled in when S1.8 lands.
+- GET `/opportunities/{id}/trace` joins, per requirement, the owner's match, the facts behind it (from the match
+  and from the linked lines), the changed lines that serve it (the chosen version's `serves`, else a shared
+  fact), the approved PDFs whose stored document carried such a line, and the applications that sent them.
+  Changed lines that serve no requirement are listed under `unlinked_lines`, with their PDFs and applications,
+  so nothing is unexplained.
+- GET `/evidence/{id}/uses` lists the matches, lines, PDFs (with the fact's status at release), applications and
+  AI runs that used one fact.
+- Both are read-only and store nothing. Rule BR-06: a line is never evidence; there is no "supported by lines".
+- Screens: "Why?" per requirement on the job's fit tab, "Why this line?" on changed review cards, and "Where this
+  is used" on the fact page before the decision buttons ("Rejecting this marks N approved PDFs as needing review").
+- Tests: `tests/test_workspace_fit.py` (S1.8 block).
 
 ### S1.9 Today as a decision queue; pilot numbers
 To be filled in when S1.9 lands.

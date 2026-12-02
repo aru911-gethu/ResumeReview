@@ -20,7 +20,7 @@ interface ReleaseRow {
 }
 interface AppRow { id: string; stage: string; release_id: string; resume_id: string; recorded_at: string; applied_confirmed: boolean }
 interface JobWorkspace {
-  opportunity: { id: string; title: string; company: string; url: string | null; status: string; requirement_count: number }
+  opportunity: { id: string; revision: number; title: string; company: string; url: string | null; status: string; requirement_count: number }
   fit: { work: { state: string; counts: Record<string, Record<string, number>>; unknown: number }; salary: { state: string; reason: string; basis: string | null }; freshness: { jd_received_at: string | null; last_checked_at: string | null; recheck_required: boolean } }
   drafts: DraftRow[]
   releases: ReleaseRow[]
@@ -68,7 +68,10 @@ export function JobWorkspacePage({ id, sub }: { id: string; sub?: string }) {
         </ul>
       </nav>
       {tab === "" && <Overview job={j} />}
-      {tab === "fit" && <OpportunityDetail id={id} onChanged={() => void job.reload()} />}
+      {tab === "fit" && <>
+        <OpportunityDetail id={id} onChanged={() => void job.reload()} />
+        <TracePanel id={id} revision={j.opportunity.revision} />
+      </>}
       {tab === "resume" && <Drafts job={j} />}
       {tab === "apply" && <Apply job={j} onChanged={() => void job.reload()} />}
       {tab === "history" && <History job={j} />}
@@ -94,6 +97,51 @@ function Overview({ job }: { job: JobWorkspace }) {
         <li>Job text saved {when(job.fit.freshness.jd_received_at ?? "")}{job.fit.freshness.last_checked_at ? ` · listing last checked ${when(job.fit.freshness.last_checked_at)}` : ""}{job.fit.freshness.recheck_required ? " · recheck the listing" : ""}.</li>
         <li>{job.drafts.length} draft{job.drafts.length === 1 ? "" : "s"}, {job.releases.length} approved PDF{job.releases.length === 1 ? "" : "s"}, {job.applications.length} application{job.applications.length === 1 ? "" : "s"}.</li>
       </ul>
+    </section>
+  )
+}
+
+// UC-09 S1.8: "Why?" per requirement, from GET /opportunities/{id}/trace (read-only). A line is never shown as a fact.
+function TracePanel({ id, revision }: { id: string; revision: number }) {
+  const t = useResource<Record<string, unknown>>(`/opportunities/${encodeURIComponent(id)}/trace?r=${revision}`)
+  if (!t.data) return t.error ? <ErrorNotice error={t.error} what="the trace" /> : null
+  const reqs = arr(t.data.requirements).map(obj)
+  const unlinked = arr(t.data.unlinked_lines).map(obj)
+  return (
+    <section className="ws-section" aria-labelledby="job-why">
+      <h2 id="job-why" className="ws-h2">Why each line is there</h2>
+      <ol className="ws-plain">
+        {reqs.map((q) => {
+          const facts = arr(q.facts).map(obj)
+          const lines = arr(q.lines).map(obj)
+          const rels = arr(q.releases).map(obj)
+          const apps = arr(q.applications).map(obj)
+          return (
+            <li key={String(q.index)}>
+              <details>
+                <summary>Why? — {str(q.text)}</summary>
+                <p className="ws-meta">Facts: {facts.length === 0 ? "none" : ""}</p>
+                <ul className="ws-plain">
+                  {facts.map((f) => (
+                    <li key={str(f.evidence_id)}>
+                      <a href={href("evidence", str(f.evidence_id))}>{str(f.title, str(f.evidence_id))}</a> <StatusTag status={str(f.status)} />
+                      {str(f.problem) && <span className="ws-issues"> {str(f.problem)}</span>}
+                    </li>
+                  ))}
+                </ul>
+                <p className="ws-meta">Lines: {lines.length === 0 ? "none" : ""}</p>
+                <ul className="ws-plain">
+                  {lines.map((l) => <li key={`${str(l.resume_id)}-${str(l.section_id)}`}><a href={href("resumes", str(l.resume_id))}>{str(l.heading) || "Line"}</a> ({str(l.via) === "serves" ? "chosen for this requirement" : "shares a fact with it"})</li>)}
+                </ul>
+                {rels.length > 0 && <p className="ws-meta">In {rels.length} approved PDF{rels.length === 1 ? "" : "s"}{apps.length > 0 && `, sent in ${apps.length} application${apps.length === 1 ? "" : "s"}`}.</p>}
+              </details>
+            </li>
+          )
+        })}
+      </ol>
+      {unlinked.length > 0 && (
+        <p className="ws-hint">{unlinked.length} changed line{unlinked.length === 1 ? "" : "s"} serve no listed requirement: {unlinked.map((u) => str(u.heading) || str(u.section_id)).join(", ")}.</p>
+      )}
     </section>
   )
 }

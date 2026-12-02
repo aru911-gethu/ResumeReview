@@ -429,3 +429,130 @@ def test_job_workspace_download_url_serves_the_release(monkeypatch):
     assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
     import hashlib
     assert hashlib.sha256(pdf.content).hexdigest() == rel["data"]["pdf_sha256"]
+
+
+# --- UC-09 S1.8: "Why is this line here?" ----------------------------------------------------------
+
+CHANGED = "Program manager who runs incident reviews across four engineering teams."
+
+
+def _patch_line(client, draft, text, fact_ids):
+    draft = client.get(f"{W}/resumes/{draft['id']}", headers=H()).json()
+    sections = []
+    for s in draft["data"]["sections"]:
+        row = {"id": s["id"], "heading": s["heading"], "original_text": s["original_text"]}
+        if s["id"] == "m-2":
+            row.update(selected_text=text, fact_ids=fact_ids, decision="edit" if text != s["original_text"] else "keep")
+        else:
+            row.update(selected_text=s["original_text"], fact_ids=[], decision="keep")
+        sections.append(row)
+    out = client.patch(f"{W}/resumes/{draft['id']}", headers=H(draft["revision"]), json={"sections": sections})
+    assert out.status_code == 200, out.text
+    return out.json()
+
+
+def _release(client, draft):
+    cand = client.post(f"{W}/resumes/{draft['id']}/candidate", headers=H(draft["revision"]), json={})
+    assert cand.status_code == 201, cand.text
+    draft = client.get(f"{W}/resumes/{draft['id']}", headers=H()).json()
+    rel = client.post(f"{W}/resumes/{draft['id']}/release", headers=H(draft["revision"]), json={"candidate_id": cand.json()["id"]})
+    assert rel.status_code == 201, rel.text
+    return rel.json()
+
+
+def _traced_job(client, line_fact=None, staged=False):
+    fact = _fact(client, "Led incident reviews across four engineering teams for the platform")
+    opp = _role(client, [{"text": "Run incident reviews", "kind": "must"}, {"text": "Write updates", "kind": "nice"}])
+    opp = client.post(f"{W}/opportunities/{opp['id']}/matches", headers=H(opp["revision"]),
+                      json={"matches": [_match(0, "direct", [fact["id"]])]}).json()
+    master = store.create(1, "master_resume", {"name": "PM", "sections": MASTER})
+    draft = client.post(f"{W}/resumes/from-master", headers=H(),
+                        json={"opportunity_id": opp["id"], "master_id": master["id"]}).json()
+    draft = _patch_line(client, draft, CHANGED, [(line_fact or fact)["id"]])
+    rel = _release(client, draft)
+    app_rec = client.post(f"{W}/applications", headers=H(), json={
+        "opportunity_id": opp["id"], "resume_id": draft["id"], "release_id": rel["id"], "stage": "prepared"}).json()
+    return fact, opp, draft, rel, app_rec
+
+
+def test_trace_links_requirement_fact_line_release_application(monkeypatch):
+    client = _job_client(monkeypatch)
+    fact, opp, draft, rel, app_rec = _traced_job(client)
+    out = client.get(f"{W}/opportunities/{opp['id']}/trace", headers=H())
+    assert out.status_code == 200, out.text
+    trace = out.json()
+    r0 = trace["requirements"][0]
+    assert r0["match"] == {"classification": "direct", "gap_type": "none", "current": True}
+    [f] = r0["facts"]
+    assert f["evidence_id"] == fact["id"] and set(f["via"]) == {"match", "line"} and f["problem"] is None
+    assert f["status"] == "approved" and f["title"]
+    [line] = r0["lines"]
+    assert line["section_id"] == "m-2" and line["via"] == "shared_fact" and line["changed"] is True
+    assert [r["release_id"] for r in r0["releases"]] == [rel["id"]]
+    assert [a["id"] for a in r0["applications"]] == [app_rec["id"]]
+    assert trace["requirements"][1]["match"] is None and trace["requirements"][1]["lines"] == []
+
+
+def test_trace_uses_the_released_document_not_the_live_draft(monkeypatch):
+    client = _job_client(monkeypatch)
+    fact, opp, draft, rel, _ = _traced_job(client)
+    _patch_line(client, draft, "Program manager who runs incident reviews for four platform teams.", [fact["id"]])
+    r0 = client.get(f"{W}/opportunities/{opp['id']}/trace", headers=H()).json()["requirements"][0]
+    assert [r["release_id"] for r in r0["releases"]] == [rel["id"]]
+    _patch_line(client, draft, MASTER[1]["original_text"], [])      # the line is back to the original
+    r0 = client.get(f"{W}/opportunities/{opp['id']}/trace", headers=H()).json()["requirements"][0]
+    assert r0["lines"] == []                                       # not changed any more
+    assert r0["releases"] == []                                    # no listed line, so no release is claimed
+
+
+def test_trace_lists_changed_lines_that_serve_nothing(monkeypatch):
+    client = _job_client(monkeypatch)
+    other = _fact(client, "Wrote weekly program notes for four engineering teams")
+    _, opp, _, _, _ = _traced_job(client, line_fact=other)
+    trace = client.get(f"{W}/opportunities/{opp['id']}/trace", headers=H()).json()
+    assert trace["requirements"][0]["lines"] == []
+    assert [(u["section_id"], u["fact_ids"]) for u in trace["unlinked_lines"]] == [("m-2", [other["id"]])]
+    assert len(trace["unlinked_lines"][0]["release_ids"]) == 1 and len(trace["unlinked_lines"][0]["application_ids"]) == 1
+
+
+def test_trace_never_counts_a_line_as_evidence(monkeypatch):
+    client = _job_client(monkeypatch)
+    _, opp, _, _, _ = _traced_job(client)
+    trace = client.get(f"{W}/opportunities/{opp['id']}/trace", headers=H()).json()
+    for requirement in trace["requirements"]:
+        for f in requirement["facts"]:
+            assert set(f["via"]) <= {"match", "line"}
+    text = str(trace)
+    assert "supported_by" not in text and "line_count" not in text
+
+
+def test_evidence_uses_reports_status_at_release(monkeypatch):
+    client = _job_client(monkeypatch)
+    staged = _fact(client, "Ran incident reviews for four engineering teams", decision=None)
+    fact, opp, draft, rel, app_rec = _traced_job(client, line_fact=staged)
+    current = client.get(f"{W}/evidence/{staged['id']}", headers=H()).json()
+    client.post(f"{W}/evidence/{staged['id']}/decision", headers=H(current["revision"]), json={"decision": "approve"})
+    uses = client.get(f"{W}/evidence/{staged['id']}/uses", headers=H())
+    assert uses.status_code == 200, uses.text
+    u = uses.json()
+    assert u["status"] == "approved" and u["ai_excluded"] is False
+    assert [(r["release_id"], r["status_at_release"]) for r in u["releases"]] == [(rel["id"], "staged")]
+    assert [(l["resume_id"], l["section_id"], l["changed"]) for l in u["lines"]] == [(draft["id"], "m-2", True)]
+    assert [a["id"] for a in u["applications"]] == [app_rec["id"]]
+    assert u["matches"] == [] and u["sent_to_ai"] == []
+    matched = client.get(f"{W}/evidence/{fact['id']}/uses", headers=H()).json()
+    assert [(m["opportunity_id"], m["requirement_index"], m["problem"]) for m in matched["matches"]] == [(opp["id"], 0, None)]
+
+
+def test_trace_and_uses_are_read_only_and_owner_scoped(monkeypatch):
+    client = _job_client(monkeypatch)
+    fact, opp, _, _, _ = _traced_job(client)
+    kinds = (career.EVIDENCE, career.OPPORTUNITY, career.RESUME, career.CANDIDATE, career.RELEASE, career.APPLICATION)
+    before = {k: [(r["id"], r["revision"]) for r in store.list_records(1, k)] for k in kinds}
+    for _ in range(2):
+        assert client.get(f"{W}/opportunities/{opp['id']}/trace", headers=H()).status_code == 200
+        assert client.get(f"{W}/evidence/{fact['id']}/uses", headers=H()).status_code == 200
+    assert {k: [(r["id"], r["revision"]) for r in store.list_records(1, k)] for k in kinds} == before
+    other = {"X-Test-User": "2"}
+    assert client.get(f"{W}/opportunities/{opp['id']}/trace", headers=other).status_code == 404
+    assert client.get(f"{W}/evidence/{fact['id']}/uses", headers=other).status_code == 404
