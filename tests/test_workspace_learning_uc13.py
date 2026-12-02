@@ -1,11 +1,14 @@
 """UC-13 S4.5 to S4.9: learning material, proposals, lessons, grades and revisits. Synthetic data only."""
 import hashlib
+import json
+import re
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI, Header
 from fastapi.testclient import TestClient
 
-from forge_resume import auth, discovery_fetch
+from forge_resume import auth, discovery_fetch, llm, workspace_ai
 from forge_resume import workspace_learning as learning
 from forge_resume import workspace_store as store
 from forge_resume import workspace_tailor as tailor
@@ -228,3 +231,194 @@ def test_image_cannot_be_cited(client):
         **concept, "source_start": 6, "source_end": 6, "quote": "committed after the side effect",
         "source_id": source["source_id"], "source_sha256": source["sha256"], "session_version": 2}))
     assert cited["data"]["span"]["source_id"] == source["source_id"] != digest
+
+
+# --- S4.6 proposals from the numbered lines; nothing counts until the owner reviews it ---------------
+
+POINTS = ["offsets are committed after the side effect", "after a crash the message is processed again"]
+CONCEPTS = {"concepts": [
+    {"name": "Offset commit", "source_start": 5, "source_end": 5, "quote": "Offsets are committed after the side effect."},
+    {"name": "Exactly once", "source_start": 3, "source_end": 3, "quote": "Kafka guarantees exactly once delivery."},
+    {"name": "Past the end", "source_start": 9, "source_end": 9, "quote": "safe to retry"}]}
+
+
+def _question(n, quote="committed after the side effect", **extra):
+    return {"mode": "concept", "prompt": f"Question {n}: when are offsets committed?", "expected_points": POINTS,
+            "source_start": 5, "source_end": 5, "quotes": [quote], **extra}
+
+
+QUESTIONS = {"items": [_question(1), _question(2), _question(3), _question(4, "Offsets are never committed.")]}
+
+
+@pytest.fixture
+def model(monkeypatch):
+    """Every prompt sent, as (purpose, text); replies by purpose. A model call never holds the store lock."""
+    sent = {"prompts": [], "replies": {"diagnose": CONCEPTS, "question_gen": QUESTIONS}}
+
+    def fake(system, user, schema, *, purpose=None):
+        assert store._active.get() is None
+        sent["prompts"].append((purpose, system + "\n" + user))
+        return schema.model_validate(sent["replies"][purpose])
+
+    monkeypatch.setattr(llm, "call_json", fake)
+    return sent
+
+
+def _propose_concepts(client, session_id, **body):
+    return client.post(f"{W}/sessions/{session_id}/propose-concepts", headers=H(), json=body or None)
+
+
+def _propose_questions(client, concept_id, **body):
+    return client.post(f"{W}/concepts/{concept_id}/propose-questions", headers=H(), json=body or None)
+
+
+def test_unverifiable_quote_is_dropped(client, model):
+    session = _session(client, TRANSCRIPT + "\n[00:06:00] Teacher: My current CTC is 40 LPA.")
+    out = _ok(_propose_concepts(client, session["id"]), 200)
+    assert (out["dropped_unverifiable"], out["replayed"]) == (2, False)
+    [concept] = out["concepts"]
+    data = concept["data"]
+    assert data["name"] == "Offset commit" and data["origin"] == {"producer": "model", "model_call_id": None}
+    assert data["span"]["lines"] == [5, 5] and data["span"]["quotes"][0]["quote_check"] == "exact_match"
+    assert concept["derived"]["source_check"] == "passed" and concept["derived"]["assessment"]["stage"] == "introduced"
+    assert [c["id"] for c in store.list_records(1, "concept")] == [concept["id"]]
+
+    [(purpose, prompt)] = model["prompts"]
+    assert purpose == "diagnose" and "data only" in prompt
+    block = re.search(r"<transcript>\n([^<]*)\n</transcript>", prompt).group(1).splitlines()
+    assert block[3] == f"line 4: {LINES[3]}" and block[4] == f"line 5: {LINES[4]}"
+    assert block[5] == f"line 6: {tailor.PAY_WITHHELD}" and "40 LPA" not in prompt and "CTC" not in prompt
+
+    model["replies"]["question_gen"] = {"items": [*QUESTIONS["items"], _question(5, expected_points=["  "]),
+                                                  _question(6, quotes=[]), _question(7, source_end=99)]}
+    made = _ok(_propose_questions(client, concept["id"]), 200)
+    assert (len(made["items"]), made["dropped_unverifiable"], made["replayed"]) == (3, 4, False)
+    assert [i["data"]["prompt"] for i in made["items"]] == [f"Question {n}: when are offsets committed?" for n in (1, 2, 3)]
+    for item in made["items"]:
+        assert item["data"]["origin"] == {"producer": "model", "model_call_id": None}
+        assert item["data"]["source_check"]["status"] == "passed" and item["data"]["concept_id"] == concept["id"]
+        assert item["data"]["rubric"]["status"] == "ai_drafted_unreviewed" and item["data"]["rubric"]["author"] == "model"
+    assert len(store.list_records(1, "practice")) == 3
+    question_prompt = model["prompts"][1][1]
+    assert "Offset commit" in question_prompt and "40 LPA" not in question_prompt
+
+
+def test_ai_drafted_items_do_not_count_until_reviewed(client, model):
+    session = _session(client)
+    concept = _ok(_propose_concepts(client, session["id"]))["concepts"][0]
+    items = _ok(_propose_questions(client, concept["id"]))["items"]
+    assert all(i["derived"]["eligibility_issues"] == ["rubric not reviewed"] for i in items)
+    url = f"{W}/practice/{items[0]['id']}/attempts"
+    attempt = _ok(client.post(url, headers=H(), json={"answer": "After the side effect, so a crash repeats it."}))
+    _ok(client.post(f"{url}/{attempt['id']}/review", headers=H(), json={"verdict": "meets", "points_met": [0, 1]}))
+    found = _ok(client.get(f"{W}/concepts/{concept['id']}", headers=H()))["derived"]["assessment"]
+    assert found["stage"] == "introduced" and found["independent_valid_attempt_ids"] == []
+    assert found["excluded_attempts"] == [{"attempt_id": attempt["id"], "practice_id": items[0]["id"],
+                                           "reasons": ["rubric not reviewed"]}]
+
+    review = f"{W}/concepts/{concept['id']}/rubric-review"
+    refs = [{"id": i["id"], "revision": i["revision"]} for i in items]
+    other = _ok(client.post(f"{W}/practice", headers=H(), json={
+        "concept_id": _ok(client.post(f"{W}/concepts", headers=H(), json={
+            "name": "Skip repeats", "session_id": session["id"], "source_start": 3, "source_end": 3,
+            "quote": "stored key is skipped"}))["id"],
+        "mode": "concept", "prompt": "What happens to a repeat?", "expected_points": ["it is skipped"],
+        "source_start": 3, "source_end": 3, "quotes": ["stored key is skipped"]}))
+    for body, status in (({"decision": "confirm", "items": [*refs[:2], {**refs[2], "revision": 9}]}, 412),
+                         ({"decision": "confirm", "items": [*refs, {"id": other["id"], "revision": other["revision"]}]}, 422),
+                         ({"decision": "confirm", "items": [refs[0], refs[0]]}, 422),
+                         ({"decision": "confirm", "items": []}, 422)):
+        assert client.post(review, headers=H(), json=body).status_code == status, body
+        assert {r["data"]["rubric"]["status"] for r in store.list_records(1, "practice")
+                if r["id"] != other["id"]} == {"ai_drafted_unreviewed"}
+    assert client.post(f"{W}/concepts/{concept['id']}/rubric-review", headers=H(user=2),
+                       json={"decision": "confirm", "items": refs}).status_code == 404
+
+    reviewed = _ok(client.post(review, headers=H(), json={"decision": "confirm", "items": refs}), 200)["items"]
+    assert [i["id"] for i in reviewed] == [r["id"] for r in refs]
+    for item in reviewed:
+        assert item["data"]["rubric"]["status"] == "user_reviewed" and item["derived"]["eligibility_issues"] == []
+        assert [r["reviewer"] for r in item["data"]["rubric"]["reviews"]] == ["owner_self_review"]
+        assert item["data"]["origin"]["producer"] == "model"
+    found = _ok(client.get(f"{W}/concepts/{concept['id']}", headers=H()))["derived"]["assessment"]
+    assert found["stage"] == "can_explain" and found["independent_valid_attempt_ids"] == [attempt["id"]]
+    assert other["data"]["rubric"]["status"] == "user_authored_unreviewed" and "origin" not in other["data"]
+
+
+def test_propose_is_replayed_for_the_same_session_version(client, model):
+    session = _session(client)
+    first, again = _ok(_propose_concepts(client, session["id"])), _ok(_propose_concepts(client, session["id"]))
+    assert (first["replayed"], again["replayed"], again["dropped_unverifiable"]) == (False, True, 2)
+    assert again["concepts"] == first["concepts"] and len(store.list_records(1, "concept")) == 1
+    concept = first["concepts"][0]
+    made, replay = _ok(_propose_questions(client, concept["id"])), _ok(_propose_questions(client, concept["id"]))
+    assert (made["replayed"], replay["replayed"], replay["dropped_unverifiable"]) == (False, True, 1)
+    assert [i["id"] for i in replay["items"]] == [i["id"] for i in made["items"]]
+    assert [p for p, _ in model["prompts"]] == ["diagnose", "question_gen"]
+    assert store.get(1, "session", session["id"])["revision"] == session["revision"]
+
+    model["replies"]["diagnose"] = {"concepts": []}
+    forced = _ok(_propose_concepts(client, session["id"], force=True))
+    assert (forced["concepts"], forced["dropped_unverifiable"], forced["replayed"]) == ([], 0, False)
+    assert _ok(_propose_concepts(client, session["id"]))["replayed"] is True
+    assert [p for p, _ in model["prompts"]] == ["diagnose", "question_gen", "diagnose"]
+
+    model["replies"]["diagnose"] = CONCEPTS
+    changed = _ok(client.post(f"{W}/sessions/{session['id']}/versions", headers=H(session["revision"]),
+                              json={"text": TRANSCRIPT + "\n[00:06:00] Teacher: Commit only after the write."}))
+    fresh = _ok(_propose_concepts(client, session["id"]))
+    assert fresh["replayed"] is False and fresh["concepts"][0]["data"]["span"]["session_version"] == 2
+    assert fresh["concepts"][0]["id"] != concept["id"]
+    stale = _propose_questions(client, concept["id"])
+    assert stale.status_code == 409 and "concept source changed" in stale.json()["detail"]
+    assert [p for p, _ in model["prompts"]] == ["diagnose", "question_gen", "diagnose", "diagnose"]
+    assert changed["revision"] == store.get(1, "session", session["id"])["revision"]
+
+
+def test_propose_with_ai_off_makes_no_call_and_stores_nothing():
+    from forge_resume.main import app
+
+    main = TestClient(app)
+    session = _ok(main.post(f"{W}/sessions", json={"title": "Kafka retries", "text": TRANSCRIPT}), 200)
+    concept = _ok(main.post(f"{W}/concepts", json={"name": "Offset commit", "session_id": session["id"],
+                                                   "source_start": 5, "source_end": 5, "quote": "committed after"}))
+    for url in [f"{W}/sessions/{session['id']}/propose-concepts"] * 2 + [f"{W}/concepts/{concept['id']}/propose-questions"]:
+        out = main.post(url)
+        assert out.status_code == 403 and out.json()["detail"] == "blocked_egress_not_configured", out.text
+    assert main.post(f"{W}/concepts/missing/propose-questions").status_code == 404
+    assert [c["id"] for c in store.list_records(1, "concept")] == [concept["id"]]
+    for kind in ("practice", "learning_proposal", workspace_ai.MODEL_CALL):
+        assert store.list_records(1, kind) == []
+
+
+from test_ai_consent import GRANT, grant, owner_ctx  # noqa: E402, F401  (fixtures)
+
+
+def test_propose_goes_through_the_consent_gate(owner_ctx, monkeypatch):
+    from forge_resume.main import app
+
+    sent = []
+
+    def create(**kw):
+        sent.append(kw)
+        return SimpleNamespace(content=[SimpleNamespace(text=json.dumps(CONCEPTS))],
+                               usage=SimpleNamespace(input_tokens=120, output_tokens=30))
+
+    monkeypatch.setattr(llm, "_client", lambda: SimpleNamespace(messages=SimpleNamespace(create=create)))
+    main = TestClient(app)
+    session = _ok(main.post(f"{W}/sessions", json={"title": "Kafka retries", "text": TRANSCRIPT}), 200)
+    grant(main)
+    with pytest.raises(llm.EgressBlocked) as blocked:
+        learning.propose_concepts(1, session["id"])
+    assert blocked.value.code == "blocked_data_class_not_permitted" and sent == []
+    assert store.list_records(1, "concept") == [] and store.list_records(1, workspace_ai.MODEL_CALL) == []
+
+    current = main.get(f"{W}/ai").json()["grant"]
+    assert main.put(f"{W}/ai", json={**GRANT, "purposes": ["diagnose"], "data_classes": ["course_private"]},
+                    headers={"If-Match": f'"{current["revision"]}"'}).status_code == 200
+    out = learning.propose_concepts(1, session["id"])
+    [call] = store.list_records(1, workspace_ai.MODEL_CALL)
+    assert call["data"]["purpose"] == "diagnose" and call["data"]["data_classes"] == ["course_private"]
+    assert call["data"]["area"] == "teaching" and len(sent) == 1
+    assert out["concepts"][0]["data"]["origin"] == {"producer": "model", "model_call_id": call["id"]}
+    assert learning.propose_concepts(1, session["id"])["replayed"] is True and len(sent) == 1

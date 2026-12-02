@@ -182,7 +182,34 @@ To be filled in when S4.4 lands.
   for the owner to save; "Snapshots" on the session page uploads a file and "Type its text as a new version"
   sends `image_sha256` with that version. The app has no route that serves the image back.
 ### S4.6 Assess the current level
-To be filled in when S4.6 lands.
+- Two purposes, both for `course_private` only: `diagnose` (area `teaching`) and `question_gen` (area `practice`).
+  Neither is granted by default, so with AI off or the purpose not granted the routes are 403 from the consent gate
+  and nothing is stored; the owner records concepts and writes questions by hand as before.
+- POST `/sessions/{id}/propose-concepts` (`propose_concepts`) sends the current transcript as numbered lines
+  (`line N: ...`) inside one `<transcript>` block with `unfenced`; a line with pay wording (`has_pay`, `owner_pay`)
+  is sent as `PAY_WITHHELD`. The system text says the block is data only. The reply is `{"concepts": [{name,
+  source_start, source_end, quote}]}`; at most `MAX_PROPOSED_CONCEPTS` = 20 are read.
+- POST `/concepts/{id}/propose-questions` (`propose_questions`) sends the concept name (`model_label`), its lines and
+  the same transcript block. The reply is `{"items": [PracticeIn fields without concept_id]}`; at most
+  `MAX_PROPOSED_ITEMS` = 5 are kept. A concept on an older session version is 409 before any call.
+- Every draft goes through the same checks as an owner's record (`ConceptIn`/`PracticeIn`, `_span_ref` on the stored
+  source). A draft whose quote is not in its cited lines, out of range, blank or without a quote is dropped and
+  counted in `dropped_unverifiable`; nothing about it is stored. Kept records carry `origin` `{producer: "model",
+  model_call_id}`; a proposed concept has no `skill_id`. A proposed practice item's rubric starts
+  `ai_drafted_unreviewed` with author `model`, so it is not eligible until the owner confirms the rubric.
+- The model is asked outside any transaction. Inside the write transaction the session version and transcript hash
+  are read again; if either changed the reply is 409 and nothing is stored.
+- Each run stores one `learning_proposal` record `{purpose, target_id, input_sha256, model_call_id, record_ids,
+  dropped_unverifiable, at}`. The input hash covers the purpose, session version, transcript source ID and hash (and
+  for questions the concept name and span). The same input returns the stored records with `replayed: true` and no
+  model call; `{"force": true}` asks again. The reply is `{concepts|items, dropped_unverifiable, replayed}`.
+- POST `/concepts/{id}/rubric-review` `{decision, note?, items: [{id, revision}]}` applies the single-item rubric
+  review to each listed item of that concept in one transaction: all or nothing, each item's own revision (412 when
+  stale), an item listed twice or belonging to another concept 422. It returns `{items}`.
+- Screen: Learning Studio shows "Propose concepts (AI)" (disabled with AI off, with the hint to record concepts from
+  the selected lines), "AI drafted" on proposed concepts, "Propose questions (AI)" and "Confirm AI-drafted rubrics"
+  (asks first, then sends every active `ai_drafted_unreviewed` item of the concept). Settings names both purposes;
+  Practice labels the rubric "AI-drafted, not reviewed".
 ### S4.7 Teach at that level
 To be filled in when S4.7 lands.
 ### S4.8 Questionnaire and grading
