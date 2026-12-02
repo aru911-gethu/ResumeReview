@@ -160,7 +160,7 @@ class ReleaseIn(_Body):
     candidate_id: str
 
 
-Stage = Literal["prepared", "applied", "interviewing", "rejected", "offer", "withdrawn"]
+Stage = Literal["prepared", "applied", "shortlisted", "interviewing", "rejected", "offer", "withdrawn"]
 
 
 class ApplicationIn(_Body):
@@ -179,7 +179,7 @@ class ApplicationPatch(_Body):
 
 
 def _require_applied_confirmation(stage: str, confirmed: bool, history: list[dict] | None = None) -> None:
-    if stage in {"applied", "interviewing", "rejected", "offer"}:
+    if stage in {"applied", "shortlisted", "interviewing", "rejected", "offer"}:
         prior = bool(history and any(entry.get("applied_confirmed_by_user") is True for entry in history))
         if not confirmed and not prior:
             raise store.DomainError(422, "post-application stage requires confirm_applied: true or a previously confirmed applied entry")
@@ -961,7 +961,7 @@ def _linked_release(owner: int, resume: dict, release_id: str | None) -> dict:
 
 def _history_entry(actor: int, stage: str, notes: str | None, confirmed: bool) -> dict:
     return {"stage": stage, "notes": notes, "actor": actor, "at": store.now(), "source": "explicit_user_action",
-            "applied_confirmed_by_user": True if confirmed and stage in {"applied", "interviewing", "rejected", "offer"} else None}
+            "applied_confirmed_by_user": True if confirmed and stage in {"applied", "shortlisted", "interviewing", "rejected", "offer"} else None}
 
 
 def _create_application(owner: int, actor: int, body: ApplicationIn) -> dict:

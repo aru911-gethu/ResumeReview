@@ -899,3 +899,39 @@ def test_fact_link_follows_the_current_ids_not_a_stale_flag(client):
     assert edited["data"]["sections"][0]["fact_link"] == "owner"  # changed text with sent IDs is the owner's link
     kept = _send(client, edited, "Original bullet", "keep")
     assert "fact_link" not in kept["data"]["sections"][0]
+
+
+# --- UC-12 S3.1: the shortlisted stage -----------------------------------------------------------
+
+
+def _sent(client):
+    fact, opp, draft = ready_resume(client)
+    cand = candidate(client, draft).json()
+    rel = release(client, draft, cand["id"]).json()
+    return opp, draft, rel
+
+
+def test_shortlisted_needs_a_confirmed_application(client, renderer):
+    opp, draft, rel = _sent(client)
+    base = {"opportunity_id": opp["id"], "resume_id": draft["id"], "release_id": rel["id"]}
+    assert client.post("/api/workspace/applications", json={**base, "stage": "shortlisted"}, headers=H()).status_code == 422
+    prepared = client.post("/api/workspace/applications", json={**base, "stage": "prepared"}, headers=H()).json()
+    refused = client.patch(f"/api/workspace/applications/{prepared['id']}", json={"stage": "shortlisted"},
+                           headers=H(prepared["revision"]))
+    assert refused.status_code == 422
+    direct = client.post("/api/workspace/applications", json={**base, "stage": "shortlisted", "confirm_applied": True},
+                         headers=H())
+    assert direct.status_code == 201 and direct.json()["data"]["stage"] == "shortlisted"
+
+
+def test_shortlisted_is_recorded_in_history_with_actor_and_time(client, renderer):
+    opp, draft, rel = _sent(client)
+    app_rec = client.post("/api/workspace/applications", json={
+        "opportunity_id": opp["id"], "resume_id": draft["id"], "release_id": rel["id"], "stage": "applied",
+        "confirm_applied": True}, headers=H()).json()
+    out = client.patch(f"/api/workspace/applications/{app_rec['id']}", json={"stage": "shortlisted"},
+                       headers=H(app_rec["revision"]))
+    assert out.status_code == 200, out.text
+    last = out.json()["data"]["history"][-1]
+    assert last["stage"] == "shortlisted" and last["actor"] == 1 and last["at"]
+    assert last["source"] == "explicit_user_action"

@@ -129,7 +129,7 @@ export function when(iso: string | undefined) {
   return d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
 }
 
-export const APPLICATION_STAGES = ["prepared", "applied", "interviewing", "rejected", "offer", "withdrawn"] as const
+export const APPLICATION_STAGES = ["prepared", "applied", "shortlisted", "interviewing", "rejected", "offer", "withdrawn"] as const
 export type ApplicationStage = (typeof APPLICATION_STAGES)[number]
 
 // Direct post-application stages require a user assertion; later updates may rely on confirmed history.

@@ -42,7 +42,11 @@ Existing tests that could be affected: `test_workspace_ui_contract.py::test_stag
 
 ## Rules
 ### S3.1 The shortlisted stage
-To be filled in when S3.1 lands.
+- `shortlisted` sits between `applied` and `interviewing` in the backend `Stage`, `APPLICATION_STAGES` and the
+  frontend contract file (the contract test compares the ordered list). Like `interviewing`, it needs the owner's
+  confirmation that they applied (`confirm_applied`, now or earlier) and is recorded in the history with actor,
+  time and `explicit_user_action`. Nothing sets it automatically (O7 default).
+- Tests: `test_shortlisted_needs_a_confirmed_application`, `test_shortlisted_is_recorded_in_history_with_actor_and_time`.
 ### S3.2 The interview pack
 To be filled in when S3.2 lands.
 ### S3.3 AI questions and answer feedback
