@@ -114,8 +114,8 @@ Existing tests that could be affected: `test_workspace_ui_contract.py::test_stag
   `<question>` and `<answer>`; an answer that states the owner's pay gives 422 and nothing is sent (gap 21). The
   reply is cleaned by code: point numbers and fact IDs only of what was sent; a model quote only when it is in the
   answer; a suggestion or reason with pay, an instruction, hiring odds or an unsourced number is dropped. The server
-  runs `tailor.ungrounded_numbers(answer, "", cited)` over the question's basis and talking-point facts and the sent
-  facts the model names, and adds a claim with the answer's sentence for each number no kept claim quotes (gap 24).
+  runs `tailor.ungrounded_numbers(answer, "", cited)` over the usable facts of the question's basis and the sent
+  release's `package.fact_refs`, fixed before the call (never the facts the model names), and adds a claim with the answer's sentence for each number no kept claim quotes (gap 24).
   Stored with `model_call_id` and `fact_ids_sent`; the next click returns it (`replayed: true`, no call) unless
   `force`. A blocked call is the gateway's 403 with the code; a failed call or an invalid reply gives 502
   `model_error_<Class>` and stores nothing (gap 20).
@@ -156,8 +156,8 @@ Existing tests that could be affected: `test_workspace_ui_contract.py::test_stag
    save-as-fact are private and may be sent the same way unless excluded.
 9. S3.4: self-review and feedback write onto the attempt record (its answer never changes); a second
    feedback click returns the stored feedback (no second call); a self-review can be replaced (If-Match).
-10. S3.4: "cited facts" for the server number check are the facts in the question's basis plus any fact the
-    model names that was sent.
+10. S3.4: "cited facts" for the server number check are the usable facts in the question's basis plus the facts the
+    sent release cites (`package.fact_refs`), fixed before the call; a fact the model names never clears a number.
 11. Open (owner): O7 (stage name; never automatic); stage transitions back from `shortlisted`; ordering
     when more questions qualify than the caps; whether dates count as numbers.
 12. S3.3: the step names no tests; the names above were chosen and live in a new file.

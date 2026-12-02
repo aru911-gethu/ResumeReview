@@ -578,8 +578,9 @@ def feedback(owner: int, actor: int, attempt_id: str, force: bool = False) -> tu
     answer = attempt["data"]["answer"]
     if tailor.owner_pay(answer):
         raise store.DomainError(422, "salary details are never sent to the model; answer again without them")
-    released = [ref["evidence_id"] for ref in package.get("fact_refs") or []]
-    facts, block = tailor.prompt_facts_by_id(owner, [*question["basis"]["fact_ids"], *released])
+    fact_ids = [*question["basis"]["fact_ids"], *(ref["evidence_id"] for ref in package.get("fact_refs") or [])]
+    cited = _usable_facts(owner, fact_ids)
+    facts, block = tailor.prompt_facts_by_id(owner, fact_ids)
     sent = {e["id"] for e in facts}
     points = [(i, p) for i, p in enumerate(question["talking_points"]) if p["fact_ids"] and set(p["fact_ids"]) <= sent]
     user, sent_text = _feedback_prompt(question, answer, points, facts, block)
@@ -592,8 +593,6 @@ def feedback(owner: int, actor: int, attempt_id: str, force: bool = False) -> tu
     cleaned = _clean_feedback(reply, answer, points, facts, sent_text)
     with store.transaction():
         current = store.get(owner, ATTEMPT, attempt_id)
-        cited = _usable_facts(owner, [*question["basis"]["fact_ids"], *cleaned["fact_ids"],
-                                      *(i for p in question["talking_points"] for i in p["fact_ids"])])
         stored = {**cleaned,
                   "unsupported_claims": cleaned["unsupported_claims"]
                   + _number_claims(answer, list(cited.values()), cleaned["unsupported_claims"]),

@@ -172,6 +172,36 @@ def test_feedback_flags_numbers_not_in_cited_facts(client, ai_on, monkeypatch):
     assert "probability" not in text and "chance" not in text and "readiness" not in text and "score" not in text
 
 
+def test_a_fact_the_model_names_does_not_clear_a_number(client, ai_on, monkeypatch):
+    ai_on(**FEEDBACK_AI)
+    job = _sent(client)
+    thirty = _fact(client, "Hired 30 engineers for the platform incident team")
+    pack = _pack(client, job)
+    _fake(monkeypatch, {"fact_ids": [thirty["id"]]})
+    answer = "I led reviews for 4 teams and hired 30 engineers."
+    attempt = _ok(_attempt(client, pack, answer=answer), 201)
+    feedback = _ok(_feedback(client, attempt))["data"]["ai_feedback"]
+    assert feedback["unsupported_claims"] == [{"quote": answer, "why": "No fact you cited states 30.", "source": "server"}]
+    assert thirty["id"] not in feedback["fact_ids"] and thirty["id"] not in feedback["fact_ids_sent"]
+
+
+def test_behavioural_question_checks_numbers_against_the_release(client, ai_on, monkeypatch):
+    ai_on(**FEEDBACK_AI)
+    job = _sent(client)
+    fact = job["fact"]["id"]
+    pack = _pack(client, job)
+    question = next(q for q in pack["data"]["questions"] if q["group"] == "behavioural")
+    assert question["basis"]["fact_ids"] == [] and question["talking_points"] == []
+    seen = _fake(monkeypatch, {"fact_ids": []}, {"fact_ids": [fact]})
+    answer = "I led reviews for 4 teams. I also coached 9 new leads."
+    flagged = {"quote": "I also coached 9 new leads.", "why": "No fact you cited states 9.", "source": "server"}
+    for _ in range(2):
+        attempt = _ok(_attempt(client, pack, question_id=question["id"], answer=answer), 201)
+        feedback = _ok(_feedback(client, attempt))["data"]["ai_feedback"]
+        assert feedback["unsupported_claims"] == [flagged] and feedback["fact_ids_sent"] == [fact]
+    assert [_sent_ids(call["user"]) for call in seen] == [[fact], [fact]]
+
+
 def test_feedback_prompt_has_no_pay(client, ai_on, monkeypatch):
     monkeypatch.setattr(base, "REQUIREMENTS", [*base.REQUIREMENTS[:3],
                                                {"text": "Plan platform releases. Salary 40 LPA fixed", "kind": "must"}])
