@@ -120,9 +120,10 @@ function Connections({ onChanged }: { onChanged: () => void }) {
   const [keys, setKeys] = useState<Record<string, string>>({})
   const [note, setNote] = useState("")
   const [error, setError] = useState<WsError | null>(null)
+  const [busy, setBusy] = useState(false)
   const run = async (fn: () => Promise<unknown>, done?: string) => {
-    setError(null); setNote("")
-    try { await fn(); await list.reload(); onChanged(); if (done) setNote(done) } catch (err) { setError(err instanceof WsError ? err : new WsError(String(err), 0, null)) }
+    setBusy(true); setError(null); setNote("")
+    try { await fn(); await list.reload(); onChanged(); if (done) setNote(done) } catch (err) { setError(err instanceof WsError ? err : new WsError(String(err), 0, null)) } finally { setBusy(false) }
   }
   const rows = list.data ?? []
   return (
@@ -142,11 +143,11 @@ function Connections({ onChanged }: { onChanged: () => void }) {
                 {str(d.provider) === "anthropic_api" && <>
                   <input className="ws-input ws-input--inline" type="password" autoComplete="off" aria-label={`New key for ${str(d.name)}`} placeholder="Replace key"
                     value={keys[c.id] ?? ""} onChange={(e) => setKeys({ ...keys, [c.id]: e.target.value })} />
-                  <Btn variant="quiet" disabled={!keys[c.id]} onClick={() => void run(async () => { await ws.put(`/ai/connections/${encodeURIComponent(c.id)}/key`, { api_key: keys[c.id] }, c.revision); setKeys({ ...keys, [c.id]: "" }) }, "Key saved.")}>Save key</Btn>
+                  <Btn variant="quiet" disabled={busy || !keys[c.id]} onClick={() => void run(async () => { await ws.put(`/ai/connections/${encodeURIComponent(c.id)}/key`, { api_key: keys[c.id] }, c.revision); setKeys({ ...keys, [c.id]: "" }) }, "Key saved.")}>Save key</Btn>
                 </>}
-                <Btn variant="danger" onClick={() => window.confirm(`Delete ${str(d.name)}?`) && void run(() => ws.del(`/ai/connections/${encodeURIComponent(c.id)}`, c.revision), "Deleted.")}>Delete</Btn>
+                <Btn variant="danger" disabled={busy} onClick={() => window.confirm(`Delete ${str(d.name)}?`) && void run(() => ws.del(`/ai/connections/${encodeURIComponent(c.id)}`, c.revision), "Deleted.")}>Delete</Btn>
               </>}
-              <Btn variant="ghost" onClick={() => void run(async () => {
+              <Btn variant="ghost" disabled={busy} onClick={() => void run(async () => {
                 const out = await ws.post<{ ok: boolean; code: string | null }>(`/ai/connections/${encodeURIComponent(c.id)}/test`, {})
                 setNote(out.ok ? `${str(d.name)}: test call worked.` : `${str(d.name)}: ${String(out.code)}`)
               })}>Test</Btn>
@@ -164,7 +165,7 @@ function Connections({ onChanged }: { onChanged: () => void }) {
             {Object.keys(CLASS_LABEL).map((k) => <label key={k} className="ws-check"><input type="checkbox" checked={form.classes.includes(k)} onChange={(e) => setForm({ ...form, classes: e.target.checked ? [...form.classes, k] : form.classes.filter((x) => x !== k) })} /> {CLASS_LABEL[k]}</label>)}
           </fieldset>
           <div className="ws-row">
-            <Btn onClick={() => void run(async () => {
+            <Btn disabled={busy} onClick={() => void run(async () => {
               const body = { name: form.name.trim(), provider: form.provider, enabled: form.enabled, allowed_data_classes: form.classes, models: form.models.split(",").map((m) => m.trim()).filter(Boolean) }
               if (form.id) await ws.put(`/ai/connections/${encodeURIComponent(form.id)}`, body, form.revision)
               else await ws.post("/ai/connections", body)

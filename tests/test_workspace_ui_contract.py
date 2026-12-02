@@ -230,3 +230,21 @@ def test_employer_link_opens_a_new_tab_and_calls_nothing():
     block = text[text.index("function EmployerLink("):text.index("function Apply(")]
     assert 'target="_blank"' in block and 'rel="noopener noreferrer"' in block
     assert "ws.post" not in block and "ws.put" not in block and "ws.patch" not in block and "fetch(" not in block
+
+
+SETTINGS_TSX = FRONTEND / "pages" / "workspace" / "SettingsOpsPage.tsx"
+
+
+def _connections(text: str) -> str:
+    return text[text.index("function Connections("):text.index("function AiUse(")]
+
+
+def test_connection_buttons_are_disabled_while_a_request_runs():
+    block = _connections(SETTINGS_TSX.read_text(encoding="utf-8"))
+    assert "const [busy, setBusy] = useState(false)" in block
+    run = block[block.index("const run = "):block.index("const rows = ")]
+    assert "setBusy(true)" in run and "finally { setBusy(false) }" in run
+    assert '<Btn variant="quiet" disabled={busy || !keys[c.id]} onClick=' in block
+    assert '<Btn variant="danger" disabled={busy} onClick={() => window.confirm(' in block
+    assert '<Btn variant="ghost" disabled={busy} onClick={() => void run(async () => {' in block
+    assert "<Btn disabled={busy} onClick={() => void run(async () => {" in block
