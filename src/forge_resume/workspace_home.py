@@ -194,7 +194,7 @@ def pilot_metrics(owner: int) -> dict:
             row.update(lines=None, lines_reason="released revision not found")
         else:
             sections = released["data"]["sections"]
-            ai_texts = lambda s: {a.get("text") for a in s.get("alternatives") or [] if a.get("origin") == "ai"}
+            ai_texts = lambda s: {a.get("text") for a in s.get("alternatives") or [] if a.get("origin") in ("ai", "ai_answer")}
             row["lines"] = {
                 "total": len(sections),
                 "kept": sum(1 for s in sections if s.get("decision") == "keep"),

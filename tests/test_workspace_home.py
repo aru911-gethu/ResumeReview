@@ -161,6 +161,13 @@ def test_queue_items_link_to_records_not_lists(monkeypatch):
             assert item["href"] == "#/evidence" and item["count"] >= 1
             continue
         assert item["record_id"] and (item["record_id"] in item["href"] or "#/opportunities/" in item["href"]), item
+        segments = item["href"][2:].split("/")
+        if item["kind"] in ("release_stale", "release_not_applied"):
+            # The record is the draft; the link opens the apply tab of the draft's role.
+            role_id = store.get(1, "resume", item["record_id"])["data"]["opportunity"]["id"]
+            assert segments == ["opportunities", role_id, "apply"], item
+        else:
+            assert item["record_id"] in segments, item
 
 
 def test_summary_keeps_existing_keys(monkeypatch):
@@ -202,6 +209,29 @@ def test_pilot_metrics_count_line_decisions(monkeypatch):
     assert row["unconfirmed_facts_at_release"] == 0
     assert m["totals"]["released_drafts"] == 1 and m["totals"]["applications_recorded"] == 0
     assert m["totals"]["median_minutes_to_first_release"] == row["minutes_to_first_release"]
+
+
+def test_pilot_metrics_count_an_accepted_answer_alternative(monkeypatch):
+    client = _job_client(monkeypatch)
+    _, d = _draft_for(client, "D1")
+    answered = "Program manager who runs incident reviews for the warehouse platform teams."
+    monkeypatch.setattr(llm, "call_json", lambda system, user, schema, *, purpose=None: schema(
+        versions=[answered], fact_ids=[]))
+    out = client.post(f"{W}/resumes/{d['id']}/sections/m-2/suggest", headers=H(),
+                      json={"mode": "answer", "answer": "I run incident reviews for the warehouse platform."})
+    assert out.status_code == 200, out.text
+    draft = client.get(f"{W}/resumes/{d['id']}", headers=H()).json()
+    [alt] = [a for a in draft["data"]["sections"][1]["alternatives"] if a["text"] == answered]
+    assert alt["origin"] == "ai_answer" and alt["fact_ids"]
+    sections = [{"id": x["id"], "heading": x["heading"], "original_text": x["original_text"],
+                 "selected_text": answered if x["id"] == "m-2" else x["original_text"],
+                 "fact_ids": alt["fact_ids"] if x["id"] == "m-2" else [],
+                 "decision": "accept" if x["id"] == "m-2" else "keep"} for x in draft["data"]["sections"]]
+    draft = client.patch(f"{W}/resumes/{d['id']}", headers=H(draft["revision"]), json={"sections": sections}).json()
+    _release(client, draft)
+    [row] = client.get(f"{W}/metrics/pilot", headers=H()).json()["released_drafts"]
+    assert row["lines"] == {"total": 2, "kept": 1, "ai_accepted": 1, "edited": 0, "rejected": 0}
+    assert row["ai_proposed"] == 1 and row["ai_accepted_share"] == 1.0
 
 
 def test_pilot_metrics_are_owner_scoped_and_read_only(monkeypatch):
