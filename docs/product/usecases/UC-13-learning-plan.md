@@ -107,7 +107,29 @@ Existing tests that could be affected:
 
 ## Rules
 ### S4.1 Skill registry
-To be filled in when S4.1 lands.
+- `workspace_skills.py` holds one registry per owner: `skill` `{name, key, aliases, status, origin, created_at, actor}`;
+  `normalise` casefolds and collapses runs of spaces and punctuation (`+` and `#` stay, so C, C++ and C# differ). A key
+  or an alias key names one live skill (409 on a clash). A skill has no level.
+- `find` looks a name up by key or alias; `ensure` returns it or creates a `proposed` one; `POST /skills` by the owner
+  creates a `confirmed` one (201) or returns the existing one (200). Only the owner renames, confirms or merges.
+- `require_ids` takes registry IDs only (422 naming the unknown one); a merged skill's ID becomes its target. It checks
+  requirement `skill_ids` on create (`proposed_requirements`) and confirm.
+- New facts: an ID-shaped value must name the owner's skill; other text goes through `ensure` (origin `owner`) and is
+  stored as the skill's ID, with the typed text in `fact.skill_text` by ID. New concepts: an ID-shaped value is checked
+  the same way; text equal to a skill's name or alias is stored as its ID with `skill_text`; other text is kept as
+  typed and creates no skill.
+- `POST /skills/{id}/merge` (If-Match) records `merged_into`, moves the name and aliases into the target and, in one
+  transaction, rewrites opportunity `requirements[]` and concept `skill_id`. Facts, `confirmation` and
+  `confirmations[]` are not rewritten; usage follows `merged_into` when read.
+- `forge migrate-skills --owner N [--dry-run]` (`migrate`): free text on concepts is rewritten to a skill ID with the
+  original under `skill_text`; free text on facts is mapped on the skill as `sources`; new skills are `proposed`
+  (origin `migration`); an ID-shaped value that names no skill is reported under `skipped`. A rerun writes nothing.
+- Gap 4 narrowed for concepts: `ensure` on concept text would write a `skill` record from the learning routes, and
+  the kept-green `test_workspace_learning.py::test_bridge_is_learning_only_and_never_mutates_career` allows only
+  learning kinds in the event log. Concept text that names no live skill therefore stays as typed. Also decided:
+  `+` and `#` survive `normalise`, a merged ID in a new write is stored as its target, and merge leaves
+  `proposed_requirements` alone (a merged ID there becomes its target on confirm).
+- Tests: `tests/test_workspace_skills.py` (the six S4.1 tests).
 ### S4.2 Demand view across roles
 To be filled in when S4.2 lands.
 ### S4.3 Send each gap to the right action

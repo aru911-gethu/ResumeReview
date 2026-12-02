@@ -63,6 +63,11 @@ def main() -> None:
     migrate_proofcv.add_argument("--exclude-company", action="append", default=[], help="Tracker company to leave out (repeatable).")
     migrate_proofcv.add_argument("--dry-run", action="store_true", help="Report what would happen; write nothing.")
 
+    migrate_skills = sub.add_parser("migrate-skills",
+                                    help="Map free-text skills on facts and concepts to the skill registry (UC-13).")
+    migrate_skills.add_argument("--owner", type=int, required=True, help="Workspace owner id.")
+    migrate_skills.add_argument("--dry-run", action="store_true", help="Report what would happen; write nothing.")
+
     discover = sub.add_parser("discover-run", help="Queue today's check of your registered job sources (UC-11).")
     discover.add_argument("--owner", type=int, required=True, help="Workspace owner id.")
     discover.add_argument("--date", default=None, help="YYYY-MM-DD (default: today, UTC).")
@@ -82,6 +87,11 @@ def main() -> None:
         except store.DomainError as error:
             parser.error(f"the check was not queued: {error.detail}")
         print(json.dumps(task, ensure_ascii=False, indent=2))
+    elif args.command == "migrate-skills":
+        import json
+
+        from . import workspace_skills
+        print(json.dumps(workspace_skills.migrate(args.owner, dry_run=args.dry_run), ensure_ascii=False, indent=2))
     elif args.command == "migrate-proofcv":
         import json
 

@@ -83,6 +83,7 @@ class RequirementIn(_Body):
     text: str = Field(min_length=1, max_length=2000)
     quote: str | None = Field(default=None, max_length=5000)
     kind: Literal["must", "nice", "other"] = "other"
+    skill_ids: list[str] = Field(default_factory=list, max_length=50)
 
 
 class OpportunityIn(_Body):
@@ -272,6 +273,11 @@ def _create_evidence(owner: int, body: EvidenceIn, extra: dict | None = None) ->
             raise ValueError(f"extra key {key!r} would overwrite evidence field")
         data[key] = value
     with store.transaction():
+        if body.skill_ids:
+            from . import workspace_skills
+
+            fact.update(workspace_skills.fact_skills(owner, owner, body.skill_ids))
+            data["fact_sha256"] = _canonical_sha({"fact": fact, "source_sha256": source_sha})
         data["conflicts_at_import"] = _fact_conflicts(owner, None, fact)
         return store.create(owner, EVIDENCE, data)
 
@@ -382,7 +388,9 @@ def _check_lens(lens: str) -> str:
     return lens
 
 
-def _requirements(jd: str, requirements: list[RequirementIn]) -> list[dict]:
+def _requirements(owner: int, jd: str, requirements: list[RequirementIn]) -> list[dict]:
+    from . import workspace_skills
+
     result = []
     for index, requirement in enumerate(requirements):
         if not requirement.text.strip():
@@ -390,7 +398,8 @@ def _requirements(jd: str, requirements: list[RequirementIn]) -> list[dict]:
         if requirement.quote is not None and requirement.quote not in jd:
             raise store.DomainError(422, f"requirement {index} quote is not an exact excerpt of the JD")
         result.append({"index": index, "text": requirement.text, "quote": requirement.quote,
-                       "kind": requirement.kind})
+                       "kind": requirement.kind,
+                       "skill_ids": workspace_skills.require_ids(owner, requirement.skill_ids)})
     return result
 
 
@@ -429,7 +438,7 @@ def _create_opportunity(owner: int, body: OpportunityIn) -> dict:
             "jd":{"text": body.jd, "sha256": store.content_hash(body.jd), "received_at": store.now(),
                    "untrusted": True, "immutable": True},
             "status": "unconfirmed",
-            "proposed_requirements": _requirements(body.jd, body.requirements),
+            "proposed_requirements": _requirements(owner, body.jd, body.requirements),
             "requirements": [],
             "confirmation": None,
             "confirmations": [],
@@ -442,7 +451,7 @@ def _confirm_opportunity(owner: int, actor: int, opportunity_id: str, expected, 
     def transform(data: dict) -> dict:
         if problem := _discovery_origin_problem(owner, data.get("discovery_origin")):
             raise store.DomainError(409, f"discovery listing must be rechecked before JD confirmation: {problem}")
-        requirements = _requirements(data["jd"]["text"], body.requirements)
+        requirements = _requirements(owner, data["jd"]["text"], body.requirements)
         confirmation = {"confirmation_id": uuid.uuid4().hex, "number": len(data["confirmations"]) + 1,
                         "actor": actor, "at": store.now(), "jd_sha256": data["jd"]["sha256"],
                         "lens": data["lens"], "requirements": requirements}

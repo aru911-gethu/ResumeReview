@@ -941,8 +941,11 @@ def build_router(current_user):
             span = _span_ref(user.id, session, body.source, body.source_start, body.source_end, [body.quote])
             if failure := recheck_span(user.id, span):
                 _fail(409, f"concept source integrity failed: {failure}")
+            from . import workspace_skills
+
             concept = store.create(user.id, CONCEPT, {
-                "name": body.name.strip(), "skill_id": body.skill_id, "session_id": body.session_id,
+                "name": body.name.strip(), **workspace_skills.concept_skill(user.id, body.skill_id),
+                "session_id": body.session_id,
                 "alias_status": "none", "span": span,
                 "exposure": [{"at": store.now(), "basis": "source-validated concept record"}]})
             return concept_view(user.id, concept)
