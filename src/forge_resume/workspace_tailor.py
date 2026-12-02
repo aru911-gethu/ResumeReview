@@ -33,6 +33,9 @@ _WORD = re.compile(r"[a-z][a-z0-9+/-]{3,}")
 _STOP = frozenset("""with from that this have were their there which while across into over under about after before
 more most than then them they also been being each such other using used lead leading led built build delivered
 program programs team teams across within year years month months week weeks""".split())
+# A money figure: a currency symbol and a digit, a number with a magnitude, thousands separators, or five or more digits.
+_MONEY_FIGURE = (r"(?:[₹$€£¥]\s?\d|\d(?:[\d,.]*\d)?\s?(?:k|mn|m|cr|l|lakhs?|lacs?|crores?)\b"
+                 r"|\d{1,3}(?:,\d{2})*,\d{3}|\d{1,3}(?:\.\d{3})+|\d{5,})")
 # Never send these to a model (standing rule): salary/compensation lines.
 _PRIVATE = re.compile(r"\b(salary|ctc|lpa|compensation|expected pay|notice period)\b", re.I)
 _OWNER_PAY = re.compile(r"\b(?:(?:my|current|present|last[- ]drawn)\s+(?:pay|package|remuneration|wages?|stipend)"
@@ -43,18 +46,30 @@ _BULLET = re.compile(r"^\s*[-•]\s+")
 # Wider than _PRIVATE on purpose. _PRIVATE screens the owner's own facts, where "saved $2M" is an achievement and
 # must stay; in employer text a money amount is almost always pay, and pay text never goes into a prompt.
 _PAY_CODES = r"(?:inr|usd|eur|gbp|aed|sgd|cad|aud)"
+_PAY_WORDS = r"(?:pay|pays|earn|earns|earning|earnings|comp|tc|total\s+comp|base|ote|package)"
+_MONEY_WORDS = r"(?:dollars?|rupees?|euros?|pounds?)"
 PAY_TEXT = re.compile(
     r"\b(?:salar(?:y|ies)|ctc|lpa|compensation|remuneration|stipend|wages?|lakhs?|lacs?|crores?|ote|"
     r"per\s+annum|base\s+pay|pay\s+(?:range|scale|band|package)|"
     r"(?:expected|take[- ]home|annual|hourly|monthly|gross|net)\s+pay|"
-    r"(?:joining|sign[- ]?on|signing|annual|performance|retention)\s+bonus|notice\s+period)\b"
+    r"(?:joining|sign[- ]?on|signing|annual|performance|retention|target|variable|yearly|quarterly|discretionary)"
+    r"\s+bonus|notice\s+period)\b"
     r"|\bp\.a\.(?!\w)"
     r"|[₹$€£¥]\s?\d"                                                          # ₹35,00,000   $150k
     rf"|\b{_PAY_CODES}\s?(?:\d[\d,.]{{2,}}|\d+\s?(?:k|m|mn|cr|l)\b)"            # USD 150,000  INR 45L
     r"|\brs\.?\s?(?:\d[\d,.]{3,}|\d+\s?(?:k|m|mn|cr|l)\b)"                     # Rs. 30,00,000 (not "RS 232")
     rf"|\d\s?(?:k|m|mn|cr|l)?\s?{_PAY_CODES}(?![\w.])"                         # 3500000 INR  40L INR
-    r"|\b\d[\d,.]*\s?k\s?(?:-|–|—|to)\s?\d[\d,.]*\s?k\b"                       # 150k-180k
-    r"|\b\d[\d,.]*\s?k\s?(?:/\s?|per\s+|a\s+)(?:yr|year|annum|month|mo|hour|hr)\b",   # 90k/yr
+    r"|\b\d[\d,.]*\s?k?\s?(?:-|–|—|to)\s?\d[\d,.]*\s?k\b"                      # 150k-180k  90-110k
+    r"|\b\d[\d,.]*\s?k\s?(?:/\s?|per\s+|a\s+)(?:yr|year|annum|month|mo|hour|hr)\b"    # 90k/yr
+    rf"|\b{_PAY_WORDS}\b[\s:=~-]*(?:(?:up\s*to|of|is)\b[\s:]*)*{_MONEY_FIGURE}"        # Earn up to 150K  TC 400k
+    rf"|\d(?:[\d,.]*\d)?\s?(?:k|mn|m|cr|l|lakhs?|lacs?|crores?)?\s?(?:(?:{_PAY_CODES}|{_MONEY_WORDS})\s?)?"
+    r"(?:/\s?|per\s+|an?\s+)(?:hr|hour|day|week|month|mo|yr|year|annum)\b"         # 50,000 per month  25 USD per hour
+    rf"|\d(?:[\d,.]*\d)?\s?(?:k|mn|m|million|billion|bn)?\s?{_MONEY_WORDS}\b"     # 2.5 million dollars
+    r"|\b(?:hourly|daily|day|monthly|annual)\s+rate\b"
+    r"|\bbonus\s+(?:eligib\w*|plan|scheme|structure|potential)\b"                   # bonus eligible
+    r"|\d\s?%\s*(?:\w+\s+)?bonus\b|\bbonus\W{0,3}\d+(?:\.\d+)?\s?%"                # 20% bonus  bonus 20%
+    r"|\b(?:rsus?|esops?|stock\s+options?|equity\s+(?:grants?|package|stake))\b"
+    r"|\d\s?(?-i:L|Cr)\b",                                                        # 15 L  12 Cr (case-sensitive: "15 l" is litres)
     re.I)
 # A piece of employer text judged on its own: a sentence, or a clause after ";" or " | ". A sentence ends only before
 # an upper-case letter, an opening quote or bracket, or a bullet, so "approx. 150,000" and "Rs. 30,00,000" stay whole.

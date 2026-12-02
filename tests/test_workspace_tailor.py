@@ -626,6 +626,10 @@ PAY_WORDINGS = [
     "Rs. 30,00,000", "€90.000 per year", "sign-on bonus", "The base pay range is $140,000 - $180,000",
     "₹35 lakhs per annum", "pay range", "90k/yr", "150000 USD", "Compensation: CTC 40 LPA (3500000 INR a year).",
     "INR 45L", "notice period of 30 days", "18 lacs", "1.2 crore", "120k per year", "hourly wage", "40L INR",
+    "Pay: 40,000 a month", "Pays 90 per hour", "Hourly rate 50", "Earn up to 150K", "comp: 180k", "TC 400k",
+    "Up to 2.5 million dollars", "100,000 dollars", "50,000 rupees", "50,000 per month", "rate of 50/hr",
+    "25 USD per hour", "90-110k", "15 L", "12-15 L", "12 Cr", "Target bonus 20%", "equity + 20% bonus",
+    "bonus eligible", "RSUs and ESOPs", "stock options", "pays 120K", "150,000 - 180,000 per year",
 ]
 NOT_PAY = [
     "Reduced p99 latency by 40%", "Led 12 engineers across 3 teams", "Serves 10k requests per second",
@@ -633,6 +637,10 @@ NOT_PAY = [
     "Google Pay merchant onboarding", "CAD 2D and 3D design", "Bonus points if you know Rust",
     "npm package publishing", "RS-485 and RS 232 buses", "payroll systems integration", "Manage 100k users",
     "Paid search campaigns", "pay-per-click advertising", "L6 program manager", "Series B, 200 employees",
+    "Travel 2 days a week", "Ship 5 releases a year", "3 incidents per month", "20 hours a week", "Kafka is a bonus",
+    "Experience in private equity", "Diversity, equity and inclusion", "Pay attention to detail",
+    "Own the payments platform", "Build payroll integrations", "Base your decisions on data", "24/7 on-call rotation",
+    "99.9% uptime per month", "Total 12 engineers", "Version 2.5 of the API", "5+ years", "manage a budget of 2 million",
 ]
 
 
