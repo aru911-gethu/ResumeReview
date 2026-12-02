@@ -186,3 +186,26 @@ def test_learning_typed_annotations_send_exact_citation_and_current_revision():
     assert '!noteCitationCurrent && <Notice' in text
     assert 'if (nextError.isConflict || (nextError.status === 409' in text
     assert 'source_sha256: selection.sha256, session_version: selection.session_version' in text
+
+
+REVIEW_TSX = FRONTEND / "pages" / "workspace" / "ResumeReview.tsx"
+
+
+def _inner(text: str, name: str) -> str:
+    """The body of a function declared inside a component (`async function name(` or `const name = (`)."""
+    match = re.search(rf"(?:async function {name}\(|const {name} = )", text)
+    assert match, name
+    rest = text[match.start():]
+    end = re.search(r"\n  (?:async function |const |function |return \()", rest[1:])
+    return rest if end is None else rest[: end.start() + 1]
+
+
+def test_review_save_defers_untouched_lines():
+    save = _inner(REVIEW_TSX.read_text(encoding="utf-8"), "save")
+    assert '?? "defer"' in save
+    assert ': "keep")' not in save
+
+
+def test_ask_more_selects_nothing():
+    ask_more = _inner(REVIEW_TSX.read_text(encoding="utf-8"), "askMore")
+    assert "setChoices(" not in ask_more and "Nothing is selected for you" in ask_more

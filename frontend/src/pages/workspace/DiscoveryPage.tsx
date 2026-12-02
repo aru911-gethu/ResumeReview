@@ -31,7 +31,7 @@ export function DiscoveryPage({ sub }: { sub?: string }) {
       <PageHeader
         eyebrow="Opportunities · discovery"
         title="Find roles from sources you track"
-        lede="Offline discovery: you paste listings from sources you register. Nothing is fetched, crawled, generated or applied to, and counts cover only your registered sources — never the job market."
+        lede="You register sources. Sources with an official API are fetched only when you press Check; others you paste. Nothing is crawled or applied to, and counts cover only your registered sources, never the job market."
         actions={<a className="ws-btn ws-btn--ghost" href={href("opportunities")}>Back to roles</a>}
       />
       <nav aria-label="Discovery">
@@ -157,6 +157,7 @@ function CoverageView() {
       </section>
       <section className="ws-section" aria-labelledby="dc-sched">
         <h2 id="dc-sched" className="ws-h2">Check reminders</h2>
+        {/* True until UC-11 S2.4 adds the unattended daily check; S2.4 owns this sentence. */}
         <p className="ws-hint">Schedules only create in-app reminders to check a source by hand. Nothing runs while the app is closed, and catch-up never fetches.</p>
         {schedule.loading && !schedule.data && <Loading what="check schedule" />}
         {schedule.error && <ErrorNotice error={schedule.error} what="schedule" onRetry={() => void schedule.reload()} />}

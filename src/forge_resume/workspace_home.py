@@ -12,16 +12,22 @@ from . import workspace_ai, workspace_store as store
 KINDS = {"evidence": "evidence", "opportunities": "opportunity", "resumes": "resume", "applications": "application", "sessions": "session", "concepts": "concept", "practice": "practice", "bridge": "bridge"}
 
 
-def capabilities():
+def capabilities(owner: int | None = None):
+    """What this owner's workspace can do right now. Never names a provider or backend (UC-09 S1.6)."""
+    from . import workspace_discovery as discovery
+    from .config import settings
+
     try:
         from . import workspace_render
         renderer = workspace_render.renderer_status()
     except (ImportError, AttributeError):
         renderer = {"available": False, "reason": "renderer_unavailable"}
+    state = workspace_ai.ai_state(owner) if owner is not None else "blocked_egress_not_configured"
+    on = state == "enabled"
     return {
-        "egress_enabled": False,
-        "provider": {"configured": False, "reason": "blocked_egress_not_configured"},
-        "egress_reason": "blocked_egress_not_configured",
+        "egress_enabled": on,
+        "provider": {"configured": on, "reason": None if on else state},
+        "egress_reason": None if on else state,
         "lenses": [
             {"id": "technical-program-manager", "label": "Technical Program Manager", "selectable": True},
             {"id": "technical-product-manager", "label": "Technical Product Manager", "selectable": True},
@@ -30,8 +36,12 @@ def capabilities():
         ],
         "renderer": renderer,
         "features": {"manual_career": True, "manual_learning": True,
-                     "external_models": False, "automatic_apply": False,
-                     "automatic_crawling": False, "fde_rubric": False,
+                     "external_models": on, "automatic_apply": False,
+                     "automatic_crawling": False,              # nothing runs unattended before S2.4
+                     "network_discovery": discovery.network_sources_active(owner) if owner is not None else False,
+                     # Owner decision O2 (UC-09 S1.3): may an unconfirmed fact support a fit match?
+                     "unconfirmed_facts_in_fit": settings.allow_unconfirmed_facts_in_fit,
+                     "fde_rubric": False,
                      "validated_pdf_release": renderer.get("state") == "reachable"},
     }
 
@@ -41,7 +51,7 @@ def build_router(current_user):
 
     @router.get("/capabilities")
     def get_capabilities(user=Depends(current_user)):
-        return capabilities()
+        return capabilities(user.id)
 
     @router.get("/summary")
     def summary(user=Depends(current_user)):
@@ -77,11 +87,14 @@ def build_router(current_user):
         active_sessions = sum(1 for rec in records["sessions"] if not rec["data"].get("revocation"))
         if active_sessions:
             actions.append({"label": "Continue learning", "href": "#/learning"})
+        state = workspace_ai.ai_state(user.id)  # UC-05: "enabled" or the block code
+        on = state == "enabled"
         return {"counts": counts, "pending_evidence_review": approvals, "pending_approvals": approvals, "next_actions": actions,
                 "pending_role_confirmations": unconfirmed, "undecided_sections": undecided,
                 "sections_needing_resolution": resolve,
-                "ai": workspace_ai.ai_state(user.id),  # UC-05: "enabled" or the block code
-                "status": "local_manual_workspace", "provider": "blocked_egress_not_configured",
-                "renderer": capabilities()["renderer"]}
+                "ai": state,
+                "status": "ai_assisted_workspace" if on else "local_manual_workspace",
+                "provider": "configured" if on else state,
+                "renderer": capabilities(user.id)["renderer"]}
 
     return router

@@ -213,6 +213,7 @@ function OpportunityDetail({ id, onChanged }: { id: string; onChanged: () => voi
   const rec = useResource<Opp>(`/opportunities/${encodeURIComponent(id)}`)
   const evidence = useResource<WsRecord<Record<string, unknown>>[]>("/evidence")
   const summary = useResource<Record<string, unknown>>("/summary")
+  const caps = useResource<Record<string, unknown>>("/capabilities")
   const [jdOpen, setJdOpen] = useState(false)
   const [reqDraft, setReqDraft] = useState<Requirement[] | null>(null)
   const [matchDraft, setMatchDraft] = useState<Record<number, MatchDraft> | null>(null)
@@ -232,7 +233,10 @@ function OpportunityDetail({ id, onChanged }: { id: string; onChanged: () => voi
   const confirmed = status === "confirmed" || status === "stale"
   const reqs = arr(confirmed ? d.requirements : d.proposed_requirements).map(obj).map(toReq)
   const matches = arr(d.matches).map(obj)
-  const approved = (evidence.data ?? []).filter((e) => recordStatus(e.data) === "approved")
+  // Owner decision O2 (UC-09 S1.3): unconfirmed facts may support a match only when the setting is on.
+  const allowUnconfirmed = obj(caps.data?.features).unconfirmed_facts_in_fit === true
+  const supportable = (evidence.data ?? []).filter((e) => allowUnconfirmed
+    ? !["rejected", "revoked", "disputed"].includes(recordStatus(e.data)) : recordStatus(e.data) === "approved")
   const staleReasons = arr(d.issues).map(reasonText)
   const discoveryStale = arr(d.issues).some((issue) => str(obj(issue).code) === "discovery_listing_stale")
   const discoveryOrigin = obj(d.discovery_origin)
@@ -358,9 +362,12 @@ function OpportunityDetail({ id, onChanged }: { id: string; onChanged: () => voi
         <section aria-labelledby="op-matrix" className="ws-section">
           <h3 id="op-matrix" className="ws-h3">Requirement and evidence matrix</h3>
           {evidence.error && <ErrorNotice error={evidence.error} what="evidence" />}
-          {evidence.data && approved.length === 0 && (
-            <Notice tone="info" title="No approved evidence">
-              Only evidence you have approved can support a requirement. <a href={href("evidence")}>Review evidence</a>. You can still record gaps below.
+          {evidence.data && supportable.length === 0 && (
+            <Notice tone="info" title={allowUnconfirmed ? "No usable evidence" : "No approved evidence"}>
+              {allowUnconfirmed
+                ? "Any fact you have not rejected, revoked or disputed can support a requirement; unconfirmed ones are labelled. "
+                : "Only evidence you have approved can support a requirement (the setting for unconfirmed facts is off). "}
+              <a href={href("evidence")}>Review evidence</a>. You can still record gaps below.
             </Notice>
           )}
           <ol className="ws-matrix">
@@ -380,13 +387,16 @@ function OpportunityDetail({ id, onChanged }: { id: string; onChanged: () => voi
                           <p className="ws-meta">Suggested: {str(p.classification)} — {str(p.reason)}</p>
                           {candidates.length > 0 && <fieldset className="ws-fieldset">
                             <legend className="ws-label">Facts that may support it</legend>
-                            {candidates.map((fid) => (
-                              <label key={fid} className="ws-check">
-                                <input type="checkbox" checked={m.fact_ids.includes(fid)}
-                                  onChange={(ev) => setDraft(i, { fact_ids: ev.target.checked ? [...m.fact_ids, fid] : m.fact_ids.filter((x) => x !== fid) })} />
-                                {factName(fid)}
-                              </label>
-                            ))}
+                            {candidates.map((fid) => {
+                              const usable = supportable.some((e) => e.id === fid)
+                              return (
+                                <label key={fid} className="ws-check">
+                                  <input type="checkbox" disabled={!usable} checked={m.fact_ids.includes(fid)}
+                                    onChange={(ev) => setDraft(i, { fact_ids: ev.target.checked ? [...m.fact_ids, fid] : m.fact_ids.filter((x) => x !== fid) })} />
+                                  {factName(fid)}{!usable && " — confirm it first to use it here"}
+                                </label>
+                              )
+                            })}
                           </fieldset>}
                         </div>
                       )
@@ -395,8 +405,8 @@ function OpportunityDetail({ id, onChanged }: { id: string; onChanged: () => voi
                   <div className="ws-matrix-ev">
                     <fieldset className="ws-fieldset">
                       <legend className="ws-label">Supporting evidence</legend>
-                      {approved.length === 0 && <p className="ws-unknown">none available</p>}
-                      {approved.map((e) => (
+                      {supportable.length === 0 && <p className="ws-unknown">none available</p>}
+                      {supportable.map((e) => (
                         <label key={e.id} className="ws-check">
                           <input
                             type="checkbox"

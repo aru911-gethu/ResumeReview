@@ -9,12 +9,14 @@ import { ResumeReview } from "@/pages/workspace/ResumeReview"
 
 type Rec = WsRecord<Record<string, unknown>>
 
-// Mirrors the release gate's structural allow-lists; anything else must be exact approved public wording of a cited fact.
+// Mirrors the release gate (decision D-12): a changed heading must be a standard label; a changed line must cite a
+// usable fact and every number in it must come from the original line or a cited fact. The title is never printed.
 const STANDARD_TITLES = ["Resume", "Résumé", "Curriculum Vitae", "CV"]
 const STANDARD_HEADINGS = ["Summary", "Professional Summary", "Experience", "Professional Experience", "Work Experience", "Employment History", "Education", "Skills", "Technical Skills", "Core Competencies", "Certifications", "Projects", "Publications", "Awards", "Languages", "Volunteering", "Contact"]
-const TITLE_HINT = "Release accepts Resume, Résumé, Curriculum Vitae or CV, or the exact official title or approved public wording of a cited public fact."
-const HEADING_HINT = "Use a standard label (e.g. Experience, Skills) or the exact approved public wording of a linked fact; other headings block release."
+const TITLE_HINT = "The title is your private label and is not printed."
+const HEADING_HINT = "A changed heading must be a standard label such as Experience or Skills."
 
+// Approved public wording of linked facts: offered as a ready-made choice, not required by the gate.
 function approvedWordings(factIds: string[], byId: Map<string, Rec>): { id: string; wording: string }[] {
   return factIds.flatMap((fid) => {
     const e = byId.get(fid)
@@ -282,7 +284,7 @@ function NewResume({ opportunityId }: { opportunityId?: string }) {
         <Field label="Document title" required hint={TITLE_HINT}>{(i, d) => <input id={i} aria-describedby={d} className="ws-input" list="ws-titles" value={title} onChange={(e) => setTitle(e.target.value)} required />}</Field>
         <datalist id="ws-titles">{STANDARD_TITLES.map((t) => <option key={t} value={t} />)}</datalist>
         <HeadingOptions id="ws-headings" />
-        <Notice tone="info" title="What release accepts">Released section text must exactly equal the approved public wording of a linked approved fact — including text you keep unchanged. You can still draft anything; the gate explains what blocks release.</Notice>
+        <Notice tone="info" title="What release accepts">A line you change must be linked to at least one of your facts, and every number in it must appear in your original line or in a linked fact. Lines you keep are your own wording. You can still draft anything; the gate explains what blocks release.</Notice>
         <ol className="ws-req-list">
           {sections.map((s, i) => (
             <li key={i} className="ws-req-item">
@@ -663,11 +665,23 @@ function ResumeCompare({ id }: { id: string }) {
   async function overwrite() {
     const latest = await ws.get<Rec>(`/resumes/${encodeURIComponent(id)}`).catch(() => null)
     if (!latest) return
-    if (!window.confirm(`Save your ${changed} changed section(s) over revision ${latest.revision}? Changes made elsewhere to those sections will be replaced.`)) return
     const latestSections = sectionsOf(latest.data)
     const mine = new Map(current.filter((s, i) => !same(s, server[i])).map((s) => [s.id, s]))
+    // UC-09 S1.6: only sections where my text, decision or heading differs from the latest revision are reapplied.
+    const differing = latestSections.filter((s) => {
+      const m = mine.get(s.id)
+      return m && (m.selected_text !== s.selected_text || m.decision !== s.decision || m.heading !== s.heading)
+    })
+    const names = differing.map((s) => `• ${sectionTitle(s)}: ${(mine.get(s.id)!.selected_text.split(/\s+/).slice(0, 8).join(" "))}…`).join("\n")
+    if (!window.confirm(`Keep your version of ${differing.length} section(s) over revision ${latest.revision}?\n${names}\nChanges made elsewhere to those sections will be replaced.`)) return
     rec.replace(latest)
-    setDrafts(Object.fromEntries(latestSections.filter((s) => mine.has(s.id)).map((s) => [s.id, { ...mine.get(s.id)!, original_text: s.original_text }])))
+    // Fact links come from the latest revision, never my stale copy; a changed text is sent unlinked so the server
+    // links it again and flags the link as automatic.
+    setDrafts(Object.fromEntries(differing.map((s) => {
+      const m = mine.get(s.id)!
+      return [s.id, { ...s, selected_text: m.selected_text, decision: m.decision, heading: m.heading,
+        fact_ids: m.selected_text === s.selected_text ? s.fact_ids : [] }]
+    })))
     setSave({ state: "dirty" })
   }
 
@@ -774,7 +788,9 @@ function ResumeCompare({ id }: { id: string }) {
                 <StatusTag status={s.decision ?? "undecided"} label={s.decision ?? "undecided"} />
                 {s.needs_resolution && s.decision === null && <StatusTag status="awaiting_input" label="needs your decision" />}
                 {isDirty && <span className="ws-tag ws-tag--pending">unsaved</span>}
-                {evidence.data && (exact ? <StatusTag status="validated" label="exact approved wording" /> : <StatusTag status="blocked" label={s.fact_ids.length === 0 ? "no linked evidence" : "not approved wording"} />)}
+                {s.fact_ids.length > 0
+                  ? <StatusTag status="validated" label={`linked to ${s.fact_ids.length} fact${s.fact_ids.length === 1 ? "" : "s"}`} />
+                  : <StatusTag status={s.selected_text === s.original_text ? "draft" : "blocked"} label="no linked fact" />}
               </div>
               <div className="ws-decide">
                 <Field label="Heading" hint={HEADING_HINT}>{(fid, dsc) => <input id={fid} aria-describedby={dsc} className="ws-input" list="ws-headings-c" value={s.heading} onChange={(e) => edit(s, { heading: e.target.value })} />}</Field>
@@ -795,7 +811,7 @@ function ResumeCompare({ id }: { id: string }) {
                   />
                   {wordings.length > 0 && !exact && (
                     <div className="ws-proposal">
-                      <p className="ws-label">Approved public wording of linked facts</p>
+                      <p className="ws-label">Approved public wording of linked facts (optional)</p>
                       {wordings.map((w) => (
                         <div key={w.id} className="ws-row">
                           <p className="ws-prose">{w.wording}</p>

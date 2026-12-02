@@ -112,7 +112,19 @@ Records involved (all in `workspace_store`, scoped by owner):
   `test_failed_append_leaves_no_orphan_fact` and three more in `tests/test_workspace_tailor.py`.
 
 ### S1.6 Flags and screen text say what the code does
-To be filled in when S1.6 lands.
+- `/capabilities` and `/summary` derive their AI flags from the owner's AI state (no provider or backend name);
+  `features.network_discovery` follows enabled, acknowledged fetchable sources; discovery capabilities count
+  today's network requests. `automatic_crawling` stays false until UC-11 S2.4.
+- Screen text now states the D-12 gate (title is a private label; changed headings must be standard; changed
+  lines need a linked fact and grounded numbers), what a staged fact can already do, how discovery fetches, and
+  the O2 matching rule (unconfirmed candidate facts are disabled while O2 is off).
+- The review never decides for the owner: untouched undecided lines are saved as `defer`, with a "Keep my
+  original for the N undecided lines" button; "ask AI for another version" selects nothing.
+- "Review latest and keep my edits" lists the sections it will reapply, takes fact links from the latest
+  revision, and sends a changed text unlinked so the server links it again as automatic.
+- The approved-wording panel on the compare screen stays (still used) and is labelled optional.
+- Tests: `tests/test_workspace_home.py`, `tests/test_workspace_discovery.py`, `tests/test_workspace_ui_contract.py`
+  (S1.6 tests).
 
 ### S1.7 One screen per job
 To be filled in when S1.7 lands.

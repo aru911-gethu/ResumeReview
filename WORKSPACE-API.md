@@ -34,8 +34,8 @@ All endpoints are authenticated under `/api/workspace`, JSON. Existing-record wr
 - POST, PUT, PATCH and DELETE under `/api/` reject HTTP bodies over 32 MiB before parsing (including session/version intake, whose errors name learning intake). This bounds transport memory, not authorization or parsed field sizes. Parsed learning text remains limited by UTF-8 bytes, line count, versions and per-session aggregate; GET `/learning/limits` returns those domain ceilings. Discovery run import is exempt from the pre-parser global bound so it can apply its separate 16 MiB cap *after authentication*; it also has a 2 MiB aggregate raw cap. A disconnected/incomplete request is rejected with 400.
 
 ## Integration and operations
-- GET `/summary`: counts, approvals, feature status and next-action links, no invented examples.
-- GET `/capabilities`: safe feature and rubric status. Egress disabled; FDE selectable false.
+- GET `/summary`: counts, approvals, feature status and next-action links, no invented examples. `ai` is the owner's AI state; `status` is `ai_assisted_workspace` when it is `enabled`, else `local_manual_workspace`; `provider` is `configured` or the block code (UC-09 S1.6).
+- GET `/capabilities`: feature and rubric status for this owner, derived, never a provider or backend name. `egress_enabled`, `provider.configured` and `features.external_models` follow the owner's AI state; `egress_reason`/`provider.reason` carry the block code when off. `features.network_discovery` is true when an enabled, terms-acknowledged fetchable source exists; `features.unconfirmed_facts_in_fit` mirrors owner decision O2; `automatic_apply` and `automatic_crawling` stay false. FDE selectable false. Discovery `/capabilities` adds `network_sources_active` and counts `network_requests` from today's (UTC) runs; ranking adds `cost_note`.
 - GET `/tasks`; GET `/tasks/{id}`; POST `/tasks` `{kind,input_ids,idempotency_key}`. No arbitrary function/code execution; registered handlers only.
 - GET `/operations`: storage/schema/backup/renderer state, no secret values.
 

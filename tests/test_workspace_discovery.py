@@ -499,3 +499,29 @@ def test_explicitly_closed_copy_is_not_an_evaluable_match(client):
     ranked = results(client, intent(client, include_unknowns=True)["id"])["ranked"]
     assert len(ranked) == 1 and closed["raw_listing_id"] not in ranked[0]["matching_variant_ids"]
     assert ranked[0]["evaluable_variant_id"] == ranked[0]["best_variant_id"]
+
+
+def test_network_discovery_flag_follows_enabled_acknowledged_sources(client):
+    from forge_resume import workspace_home
+
+    home = FastAPI()
+    home.include_router(workspace_home.build_router(_user))
+    home_client = TestClient(home)
+    assert home_client.get("/api/workspace/capabilities").json()["features"]["network_discovery"] is False
+    caps = client.get("/api/workspace/discovery/capabilities").json()
+    assert caps["network_sources_active"] is False and caps["network_requests"] == 0
+    board = client.post("/api/workspace/discovery/sources",
+                        json={"name": "GH board", "capability": "greenhouse", "board_id": "fixture-board"}).json()
+    assert home_client.get("/api/workspace/capabilities").json()["features"]["network_discovery"] is False
+    patched = client.patch(f"/api/workspace/discovery/sources/{board['id']}",
+                           json={"enabled": True, "acknowledge_terms": True}, headers={"If-Match": '"1"'})
+    assert patched.status_code == 200, patched.text
+    assert home_client.get("/api/workspace/capabilities").json()["features"]["network_discovery"] is True
+    assert client.get("/api/workspace/discovery/capabilities").json()["network_sources_active"] is True
+
+
+def test_discovery_network_request_count_is_todays_runs(client, clock):
+    store.create(1, wd.RUN, {"recorded_at": clock.moment.isoformat(), "network_requests": 1, "source_id": "s"})
+    store.create(1, wd.RUN, {"recorded_at": (clock.moment - timedelta(days=2)).isoformat(), "network_requests": 1,
+                             "source_id": "s"})
+    assert client.get("/api/workspace/discovery/capabilities").json()["network_requests"] == 1

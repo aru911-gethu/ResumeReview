@@ -105,6 +105,8 @@ export function ResumeReview({ id }: { id: string }) {
   const lines = sections.map((s, i) => ({ s, raw: raw[i] ?? {}, kind: kindOf(raw[i] ?? {}, s, i) }))
   const reviewable = lines.filter((l) => l.kind === "line")
   const changed = reviewable.filter((l) => current(l.s).text !== l.s.original_text).length
+  // Lines nobody has decided yet (hand-pasted or migrated drafts); drafts from a master start as "keep".
+  const undecidedIds = sections.filter((s) => current(s).decision === null).map((s) => s.id)
   const pick = (s: Section, text: string, fact_ids: string[] = []) =>
     setChoices((p) => ({ ...p, [s.id]: { text, fact_ids, decision: text === s.original_text ? "keep" : s.alternatives.some((a) => a.text === text) ? "accept" : "edit" } }))
 
@@ -113,8 +115,7 @@ export function ResumeReview({ id }: { id: string }) {
     try {
       const body = { sections: sections.map((s) => {
         const c = current(s)
-        // Untouched undecided lines keep your original; ones that need a fresh pick stay deferred.
-        const decision = c.decision ?? (s.needs_resolution ? "defer" : "keep")
+        const decision = c.decision ?? "defer"          // an untouched, undecided line stays undecided
         const unchanged = decision === "keep" || decision === "reject" || decision === "defer"
         const confirm_fact_link = confirmLinks[s.id] === true
         return { id: s.id, heading: s.heading, original_text: s.original_text, selected_text: unchanged ? s.original_text : c.text, fact_ids: c.fact_ids, decision, confirm_fact_link }
@@ -154,10 +155,7 @@ export function ResumeReview({ id }: { id: string }) {
       s.id, (out) => {
         const v = arr(out.versions).map(String)
         if (!v.length) return setNote("No new version came back.")
-        const rawSection = arr(obj(obj(out.resume).data).sections).map(obj).find((x) => str(x.id) === s.id)
-        const alt = altsOf(rawSection?.alternatives).find((a) => a.text === v[0])
-        // Like the Vercel app: the first new version is selected so the page updates; nothing is saved until you Save.
-        if (alt) setChoices((p) => ({ ...p, [s.id]: { text: alt.text, decision: "accept", fact_ids: alt.fact_ids } }))
+        setNote(`${v.length} new version${v.length === 1 ? "" : "s"} added below. Nothing is selected for you.`)
         if (mode === "answer") setAnswers((p) => ({ ...p, [s.id]: "" }))
       })
 
@@ -171,6 +169,12 @@ export function ResumeReview({ id }: { id: string }) {
         </div>
         <div className="rv-bar-actions">
           <Btn variant="quiet" disabled={!!busy} onClick={() => void tailorAll()}>{busy === "tailor" ? "AI is reading the job…" : "✦ Tailor with AI"}</Btn>
+          {undecidedIds.length > 0 && (
+            <Btn variant="ghost" disabled={!!busy} onClick={() => setChoices((p) => ({ ...p, ...Object.fromEntries(sections.filter((s) => undecidedIds.includes(s.id))
+              .map((s) => [s.id, { text: s.original_text, decision: "keep", fact_ids: [] }])) }))}>
+              Keep my original for the {undecidedIds.length} undecided line{undecidedIds.length === 1 ? "" : "s"}
+            </Btn>
+          )}
           <Btn disabled={!dirty || !!busy} onClick={() => void save()}>{busy === "save" ? "Saving…" : dirty ? `Save ${dirtyIds.length}` : "Saved"}</Btn>
           <a className="ws-btn ws-btn--ghost" href={href("resumes", r.id, "preview")}>Release PDF →</a>
         </div>

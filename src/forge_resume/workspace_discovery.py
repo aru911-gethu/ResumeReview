@@ -69,7 +69,24 @@ def _parse_moment(value: str) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def capabilities() -> dict:
+def network_sources_active(owner: int) -> bool:
+    """True when the owner has an enabled, terms-acknowledged source with an official read API (UC-09 S1.6)."""
+    return any(s["data"]["capability"] in FETCHABLE and s["data"]["enabled"]
+               and s["data"].get("terms_review") == "acknowledged"
+               for s in store.list_records(owner, SOURCE))
+
+
+def _network_requests_today(owner: int) -> int:
+    day = now().date()
+    total = 0
+    for run in store.list_records(owner, RUN):
+        recorded = run["data"].get("recorded_at")
+        if recorded and _parse_moment(recorded).astimezone(timezone.utc).date() == day:
+            total += int(run["data"].get("network_requests") or 0)
+    return total
+
+
+def capabilities(owner: int | None = None) -> dict:
     return {
         "manual_import": True,
         "paste_fallback_offered": True,
@@ -81,7 +98,8 @@ def capabilities() -> dict:
         "automatic_apply": False,
         "model_ranking": False,
         "model_reason": "blocked_egress_not_configured",
-        "network_requests": 0,
+        "network_requests": _network_requests_today(owner) if owner is not None else 0,   # today, UTC
+        "network_sources_active": network_sources_active(owner) if owner is not None else False,
         "coverage_scope": "registered_sources_only",
         "global_completeness_claimed": False,
         # UC-07: available, each off until the owner enables it and acknowledges the provider's terms.
@@ -761,6 +779,7 @@ def rank(owner: int, intent_id: str) -> dict:
             "model_rank": {"state": "disabled", "reason": "blocked_egress_not_configured"},
             "model_calls": 0, "model_eligible_ids": [r["group_id"] for r in ranked[:MODEL_SHORTLIST_LIMIT]],
             "cost": {"source_requests": 0, "model_calls": 0, "shortlist_limit": MODEL_SHORTLIST_LIMIT},
+            "cost_note": "ranking reads stored listings; it makes no source request",
             "ranked": ranked, "excluded": sorted(excluded, key=lambda e: e["group_id"]),
             "coverage": coverage(owner)}
 
@@ -863,7 +882,7 @@ def build_router(current_user) -> APIRouter:
 
     @router.get("/capabilities")
     def get_capabilities(user=Depends(current_user)) -> dict:
-        return capabilities()
+        return capabilities(user.id)
 
     @router.get("/sources")
     @_domain_errors

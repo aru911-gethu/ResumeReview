@@ -263,7 +263,7 @@ function EvidenceDetail({ id, onChanged }: { id: string; onChanged: () => void }
       </p>
       <h2 id="ev-title" className="ws-h2">{evidenceTitle(r)}</h2>
       <RecordMeta record={r} />
-      {status === "staged" && <Notice tone="info" title="Staged">Not used for matching or résumé wording until you approve it.</Notice>}
+      {status === "staged" && <Notice tone="info" title="Staged">Not confirmed yet. It can already support a line you change, and is listed on the release screen as unconfirmed. It can be sent to AI unless you exclude it below.</Notice>}
       {status === "approved" && <Notice tone="good" title="Approved by you">This is your assertion. It has not been independently verified.</Notice>}
       {(status === "revoked" || status === "disputed") && <Notice tone="warn" title={`Evidence ${status}`}>Outputs that relied on it should be treated as stale.</Notice>}
       <div className="ws-row">
