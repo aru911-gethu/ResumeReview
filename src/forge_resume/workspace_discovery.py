@@ -494,6 +494,8 @@ def fetch_source(owner: int, source_id: str) -> dict:
             body = RunIn(run_key=run_key, outcome="failed", error_code="listings_over_limit")
     except discovery_fetch.FetchError as error:
         body = RunIn(run_key=run_key, outcome="failed", error_code=error.code[:120])
+    except Exception as error:                       # the class name only: a message may carry listing text
+        body = RunIn(run_key=run_key, outcome="failed", error_code=f"fetch_error_{type(error).__name__}"[:120])
     return _record_run(owner, source_id, body, method="network_fetch", network_requests=1)
 
 

@@ -126,6 +126,26 @@ def test_one_failing_source_does_not_stop_the_others(client, net):
     assert {r["reason"] for r in again["data"]["results"]} == {"checked_recently"} and len(seen) == 2
 
 
+def test_unexpected_fetch_error_is_recorded_on_the_source(client, monkeypatch):
+    from forge_resume import workspace_home
+
+    def broken(*args, **kwargs):
+        raise AttributeError("'list' object has no attribute 'get'")
+
+    monkeypatch.setattr(da, "fetch_listings", broken)
+    gh = _gh(client)
+    [entry] = _check(client)["data"]["results"]
+    source = store.get(1, wd.SOURCE, gh["id"])["data"]
+    assert entry["outcome"] == "failed" and source["last_status"] == "failed" and source["last_attempt_at"]
+    assert source["last_error"].startswith("fetch_error_AttributeError") and "attribute" not in source["last_error"]
+    [again] = _check(client)["data"]["results"]
+    assert again["source_id"] == gh["id"] and again["reason"] == "checked_recently"
+    app = FastAPI()
+    app.include_router(workspace_home.build_router(_user))
+    queue = TestClient(app).get("/api/workspace/summary").json()["queue"]
+    assert [q["record_id"] for q in queue if q["kind"] == "source_check_failed"] == [gh["id"]]
+
+
 # --- S2.2 triage and the inbox -------------------------------------------------------------------
 
 from forge_resume import workspace_career as career
