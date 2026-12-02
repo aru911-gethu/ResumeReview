@@ -377,3 +377,15 @@ def test_suggest_fit_note_is_cleared_by_a_later_saved_change_on_the_role():
     assert 'setFitNote("")' in saved                       # only after the write succeeded
     assert 'setFitNote("")' not in send[:send.index("const next = await ws.post<Opp>(path, body, r.revision)")]
     assert "void send(\n                  `/opportunities/${encodeURIComponent(id)}/matches`," in detail
+
+
+def test_interview_tab_retries_ai_with_force_after_a_fallback():
+    text = JOB_TSX.read_text(encoding="utf-8")
+    block = text[text.index("function Interview("):]
+    build = block[block.index("const build = "):block.index("const saveNotes = ")]
+    assert 'const build = (producer: "template" | "model", force = false) => run(producer, async () => {' in build
+    assert "pack.replace(await ws.post<PackView>(path, force ? { producer, force: true } : { producer }))" in build
+    assert "const retryAi = aiOn && !!p?.data.fallback_reason\n" in block
+    assert ('{aiOn && <Btn variant="quiet" disabled={!!busy} onClick={() => void build("model", retryAi)}>'
+            '{busy === "model" ? "AI is writing…" : retryAi ? "Try AI again" : "Build with AI"}</Btn>}') in block
+    assert ': aiOn && p.data.producer !== "model" && buildButton}' in block

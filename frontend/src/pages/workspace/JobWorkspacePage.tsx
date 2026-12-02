@@ -423,8 +423,8 @@ function Interview({ app, onChanged }: { app: AppRow; onChanged: () => void }) {
     setBusy(label); setError(null)
     try { await fn() } catch (err) { setError(err instanceof WsError ? err : new WsError(String(err), 0, null)) } finally { setBusy("") }
   }
-  const build = (producer: "template" | "model") => run(producer, async () => {
-    pack.replace(await ws.post<PackView>(path, { producer }))
+  const build = (producer: "template" | "model", force = false) => run(producer, async () => {
+    pack.replace(await ws.post<PackView>(path, force ? { producer, force: true } : { producer }))
     onChanged()
   })
   const saveNotes = (current: PackView) => run("notes", async () => {
@@ -433,9 +433,10 @@ function Interview({ app, onChanged }: { app: AppRow; onChanged: () => void }) {
   })
   const p = pack.data
   if (!p && pack.loading) return <Loading what="the interview pack" />
+  const retryAi = aiOn && !!p?.data.fallback_reason
   const buildButton = <>
     <Btn disabled={!!busy} onClick={() => void build("template")}>{busy === "template" ? "Building…" : p ? "Build a new pack" : "Build interview pack"}</Btn>
-    {aiOn && <Btn variant="quiet" disabled={!!busy} onClick={() => void build("model")}>{busy === "model" ? "AI is writing…" : "Build with AI"}</Btn>}
+    {aiOn && <Btn variant="quiet" disabled={!!busy} onClick={() => void build("model", retryAi)}>{busy === "model" ? "AI is writing…" : retryAi ? "Try AI again" : "Build with AI"}</Btn>}
   </>
   const stale = p ? arr(p.stale_reasons).map(reasonText) : []
   return (

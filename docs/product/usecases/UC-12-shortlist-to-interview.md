@@ -94,7 +94,7 @@ Existing tests that could be affected: `test_workspace_ui_contract.py::test_stag
 - `company_notes` stays `null` until the owner saves notes: PUT `/interview-packs/{id}/notes` `{text}` with
   `If-Match`, `{text, source:"owner", updated_at, actor}`, current pack only, blank clears; a new pack keeps them;
   never sent to a model. The legacy `research` purpose is not used for a pack (gap 17).
-- Job page: "Build with AI" only when AI is on; the producer and any fallback reason are shown; notes are edited in
+- Job page: "Build with AI" only when AI is on, "Try AI again" (`force: true`) after a fallback; the producer and any fallback reason are shown; notes are edited in
   a text box and shown as text.
 - Tests (`tests/test_workspace_interview_model.py`): `test_model_pack_prompt_has_no_pay_preferences_or_jd_body`,
   `test_model_reply_is_cleaned_by_code`, `test_model_pack_is_one_call_then_replayed`,
