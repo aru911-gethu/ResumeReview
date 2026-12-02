@@ -1,0 +1,106 @@
+// UC-11: the daily job inbox. One list per search, in the deterministic rank order; the owner triages rows and
+// sends selected ones into the job flow. Listing text is shown as text only (React escapes it); nothing is applied.
+import { useState } from "react"
+import { useResource } from "@/hooks/useResource"
+import { href } from "@/hooks/useHashRoute"
+import { arr, obj, str, when, ws, WsError, type WsRecord } from "@/lib/workspace"
+import { Btn, Empty, ErrorNotice, Loading, Notice, PageHeader, StatusTag } from "@/components/workspace/ui"
+import { RankedItem } from "@/pages/workspace/DiscoveryPage"
+
+type Obj = Record<string, unknown>
+type Rec = WsRecord<Obj>
+
+const TABS = [
+  { sub: "", state: "new", label: "New" },
+  { sub: "saved", state: "saved", label: "Saved" },
+  { sub: "selected", state: "selected", label: "Selected" },
+  { sub: "dismissed", state: "dismissed", label: "Dismissed" },
+] as const
+const SALARY: Record<string, string> = { meets: "meets your target", below: "below your target", unknown: "pay unknown", not_comparable: "pay not comparable" }
+
+export function JobInboxPage({ sub }: { sub?: string }) {
+  const tab = TABS.find((t) => t.sub === (sub ?? "")) ?? TABS[0]
+  const intents = useResource<Rec[]>("/discovery/intents")
+  const [picked, setPicked] = useState("")
+  const intentId = picked || intents.data?.[0]?.id || ""
+  const inbox = useResource<Obj>(intentId ? `/discovery/inbox?intent_id=${encodeURIComponent(intentId)}&include_dismissed=true` : null)
+  const [busy, setBusy] = useState("")
+  const [error, setError] = useState<WsError | null>(null)
+  const [note, setNote] = useState("")
+  const run = async (key: string, fn: () => Promise<void>) => {
+    setBusy(key); setError(null); setNote("")
+    try { await fn(); await inbox.reload() } catch (err) { setError(err instanceof WsError ? err : new WsError(String(err), 0, null)) } finally { setBusy("") }
+  }
+  const data = obj(inbox.data)
+  const items = arr(data.items).map(obj)
+  const shown = items.filter((i) => str(i.triage, "new") === tab.state)
+  const counts = obj(data.counts)
+  const last = obj(obj(data.last_check).data)
+  const cov = obj(data.coverage)
+
+  const check = () => run("check", async () => {
+    const out = await ws.post<Rec>("/discovery/check", { force: false })
+    const d = obj(out.data)
+    setNote(`Checked: ${String(d.network_requests)} source request${d.network_requests === 1 ? "" : "s"}, ${String(d.new)} new listing${d.new === 1 ? "" : "s"}.`)
+  })
+  const triage = (groupId: string, state: string) => run(groupId, async () => {
+    const group = await ws.get<{ revision: number }>(`/discovery/groups/${encodeURIComponent(groupId)}`)
+    await ws.post(`/discovery/groups/${encodeURIComponent(groupId)}/triage`, { state }, group.revision)
+  })
+
+  return (
+    <>
+      <PageHeader eyebrow="Opportunities · inbox" title="Today's roles"
+        lede="Roles from the sources you registered, in a fixed order. Nothing is applied to; you choose what goes forward."
+        actions={<a className="ws-btn ws-btn--ghost" href={href("opportunities")}>All roles</a>} />
+      {intents.error && <ErrorNotice error={intents.error} what="searches" />}
+      {intents.data?.length === 0 && <Empty title="No search yet">Create a search in <a href={href("opportunities", "discovery", "searches")}>Discovery</a> first.</Empty>}
+      {intentId && (
+        <div className="ws-row">
+          <label className="ws-label">Search{" "}
+            <select className="ws-input ws-input--inline" value={intentId} onChange={(e) => setPicked(e.target.value)}>
+              {(intents.data ?? []).map((i) => <option key={i.id} value={i.id}>{str(i.data.name)}</option>)}
+            </select>
+          </label>
+          <Btn variant="quiet" disabled={!!busy} onClick={() => void check()}>{busy === "check" ? "Checking…" : "Check sources now"}</Btn>
+          <span className="ws-meta">{last.started_at ? `Last check ${when(str(last.started_at))}: ${String(last.new ?? 0)} new` : "No check yet"}</span>
+        </div>
+      )}
+      {cov.coverage_scope !== undefined && <p className="ws-hint">Counts cover only your registered sources, never the whole job market.</p>}
+      {note && <Notice tone="good" title="Done">{note}</Notice>}
+      {error && <Notice tone="error" title="That didn't work">{error.message}</Notice>}
+      <nav aria-label="Inbox">
+        <ul className="ws-subnav">
+          {TABS.map((t) => (
+            <li key={t.sub}><a href={href("opportunities", "inbox", t.sub || undefined)} aria-current={t === tab ? "page" : undefined}>{t.label} ({String(counts[t.state] ?? 0)})</a></li>
+          ))}
+        </ul>
+      </nav>
+      {inbox.loading && !inbox.data && <Loading what="the inbox" />}
+      {inbox.error && <ErrorNotice error={inbox.error} what="the inbox" onRetry={() => void inbox.reload()} />}
+      {inbox.data && shown.length === 0 && <p className="ws-hint">Nothing here.</p>}
+      <ol className="ws-cands">
+        {shown.map((item) => {
+          const gid = str(item.group_id)
+          const pay = obj(item.salary_fit)
+          return (
+            <li key={gid} className="ws-inbox-row">
+              <ul className="ws-plain"><RankedItem item={item} /></ul>
+              <p className="ws-meta">
+                {item.is_new === true && <StatusTag status="enabled" label="new since last check" />}{" "}
+                Pay: {SALARY[str(pay.state)] ?? str(pay.state)}{pay.reason ? ` (${str(pay.reason)})` : ""}
+              </p>
+              <div className="ws-row">
+                {tab.state !== "saved" && <Btn variant="quiet" disabled={!!busy} onClick={() => void triage(gid, "saved")}>Save</Btn>}
+                {tab.state !== "selected" && <Btn variant="quiet" disabled={!!busy} onClick={() => void triage(gid, "selected")}>Select</Btn>}
+                {tab.state !== "dismissed" && <Btn variant="ghost" disabled={!!busy} onClick={() => void triage(gid, "dismissed")}>Dismiss</Btn>}
+                {tab.state !== "new" && <Btn variant="ghost" disabled={!!busy} onClick={() => void triage(gid, "new")}>Back to new</Btn>}
+                {str(item.opportunity_id) && <a href={href("opportunities", str(item.opportunity_id))}>Open the job</a>}
+              </div>
+            </li>
+          )
+        })}
+      </ol>
+    </>
+  )
+}

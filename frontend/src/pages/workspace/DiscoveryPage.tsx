@@ -745,7 +745,7 @@ function IntentDetail({ intent, onSaved }: { intent: Rec; onSaved: () => void })
   )
 }
 
-function RankedItem({ item }: { item: Obj }) {
+export function RankedItem({ item }: { item: Obj }) {
   const reasons = arr(item.reasons).map(obj)
   const unknown = arr(item.unknown_fields).map(String)
   const links = arr(item.apply_links).map(String)

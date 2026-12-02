@@ -422,7 +422,7 @@ def _assign_group(owner: int, raw: dict, timestamp: str) -> dict:
                             lambda d: {**d, "members": d["members"] + [member]})
     return store.create(owner, GROUP, {
         "members": [{"raw_listing_id": raw["id"], "basis": "seed", "joined_at": timestamp}],
-        "possible_duplicate_of": sorted(candidates), "manually_closed": None})
+        "possible_duplicate_of": sorted(candidates), "manually_closed": None, "triage": None})
 
 
 def record_run(owner: int, source_id: str, body: RunIn) -> dict:
@@ -658,7 +658,8 @@ def unmerge(owner: int, group_id: str, expected, body: UnmergeIn) -> dict:
                          lambda d, o=others: {**d, "do_not_merge": sorted(set(d["do_not_merge"]) | set(o))})
         created = [store.create(owner, GROUP, {
             "members": [{"raw_listing_id": raw_id, "basis": "seed", "joined_at": timestamp}],
-            "possible_duplicate_of": [], "manually_closed": None, "unmerged_from": group_id}) for raw_id in split]
+            "possible_duplicate_of": [], "manually_closed": None, "unmerged_from": group_id, "triage": None})
+            for raw_id in split]
         return {"group": group_view(owner, group_id), "split_groups": [group_view(owner, g["id"]) for g in created]}
 
 
@@ -666,6 +667,73 @@ def close_group(owner: int, group_id: str, expected, body: CloseIn) -> dict:
     record = store.mutate(owner, GROUP, group_id, expected, lambda d: {
         **d, "manually_closed": {"basis": "user_marked_closed", "at": _iso(now()), "note": body.note}})
     return group_view(owner, record["id"])
+
+
+# --- UC-11 S2.2: triage and the inbox --------------------------------------------------------------
+
+TRIAGE_STATES = ("new", "saved", "dismissed", "selected")
+
+
+class TriageIn(_Body):
+    state: Literal["new", "saved", "dismissed", "selected"]
+    note: str | None = Field(default=None, max_length=500)
+
+
+def triage_state(group_data: dict) -> str:
+    return (group_data.get("triage") or {}).get("state", "new")
+
+
+def set_triage(owner: int, actor: int, group_id: str, expected, state: str, note: str | None = None) -> dict:
+    record = store.mutate(owner, GROUP, group_id, expected, lambda d: {
+        **d, "triage": {"state": state, "at": _iso(now()), "actor": actor, "note": note}})
+    return group_view(owner, record["id"])
+
+
+def _listing_salary_fit(salary: dict | None, preferences: dict | None) -> dict:
+    """Salary against the owner's target. A listing's own pay is employer_listed; nothing is converted."""
+    from . import workspace_fit as fit
+    compensation = {**salary, "basis": "employer_listed"} if salary else None
+    return fit.salary_fit(compensation, preferences)
+
+
+def inbox(owner: int, intent_id: str, include_dismissed: bool = False) -> dict:
+    """The day's list for one search: rank order, plus triage, newness, salary fit, freshness and a link to an
+    existing role. No second score."""
+    from . import workspace_career as career
+    from . import workspace_fit as fit
+
+    ranked = rank(owner, intent_id)
+    groups = {g["id"]: g for g in store.list_records(owner, GROUP)}
+    raws = {r["id"]: r for r in store.list_records(owner, RAW)}
+    checks = store.list_records(owner, CHECK)                    # newest first
+    since = checks[1]["data"]["started_at"] if len(checks) >= 2 else None
+    preferences = fit.get_preferences(owner)
+    preferences = preferences["data"] if preferences else None
+    roles_by_raw = {}
+    for role in store.list_records(owner, career.OPPORTUNITY):
+        origin = role["data"].get("discovery_origin") or {}
+        if origin.get("raw_listing_id"):
+            roles_by_raw.setdefault(origin["raw_listing_id"], role["id"])
+    items, counts = [], dict.fromkeys(TRIAGE_STATES, 0)
+    for item in ranked["ranked"]:
+        group = groups.get(item["group_id"])
+        state = triage_state(group["data"]) if group else "new"
+        counts[state] += 1
+        if state == "dismissed" and not include_dismissed:
+            continue
+        best = raws.get(item["best_variant_id"])
+        salary = (best["data"]["fields"].get("salary") if best else None) or None
+        members = [m["raw_listing_id"] for m in (group["data"]["members"] if group else [])]
+        items.append({**item, "triage": state,
+                      "is_new": bool(since and item["first_seen_at"] > since),
+                      "salary_fit": _listing_salary_fit(salary, preferences),
+                      "freshness": {"posted_at": item["posted_at"], "posted_at_basis": item["posted_at_basis"],
+                                    "last_checked_at": item["last_checked_at"],
+                                    "recheck_required": item["recheck_required"]},
+                      "opportunity_id": next((roles_by_raw[m] for m in members if m in roles_by_raw), None)})
+    return {"intent_id": intent_id, "items": items, "counts": counts, "last_check": checks[0] if checks else None,
+            "coverage": ranked["coverage"], "ranking_version": ranked["ranking_version"],
+            "excluded_count": len(ranked["excluded"])}
 
 
 def evaluation_block(owner: int, raw_listing_id: str, data: dict) -> str | None:
@@ -704,7 +772,8 @@ def group_view(owner: int, group_id: str, raws: dict | None = None, group: dict 
             "apply_links": sorted({v["apply_url"] for v in variants if v["apply_url"]}),
             "first_seen_at": min(v["first_seen_at"] for v in variants),
             "last_checked_at": last_checked, "recheck_required": stale,
-            "possible_duplicate_of": group["data"].get("possible_duplicate_of", [])}
+            "possible_duplicate_of": group["data"].get("possible_duplicate_of", []),
+            "triage": group["data"].get("triage") or {"state": "new", "at": None, "actor": None, "note": None}}
 
 
 def list_groups(owner: int) -> list[dict]:
@@ -1044,6 +1113,17 @@ def build_router(current_user) -> APIRouter:
     def post_unmerge(group_id: str, body: UnmergeIn, if_match: str | None = if_match_header,
                      user=Depends(current_user)) -> dict:
         return unmerge(user.id, group_id, if_match, body)
+
+    @router.post("/groups/{group_id}/triage")
+    @_domain_errors
+    def post_triage(group_id: str, body: TriageIn, response: Response, if_match: str | None = if_match_header,
+                    user=Depends(current_user)) -> dict:
+        return _etag(response, set_triage(user.id, user.id, group_id, if_match, body.state, body.note))
+
+    @router.get("/inbox")
+    @_domain_errors
+    def get_inbox(intent_id: str, include_dismissed: bool = False, user=Depends(current_user)) -> dict:
+        return inbox(user.id, intent_id, include_dismissed)
 
     @router.post("/groups/{group_id}/close")
     @_domain_errors

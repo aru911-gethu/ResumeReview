@@ -63,7 +63,16 @@ queue order tests.
 - Routes: POST `/discovery/check` `{force}` → 201; GET `/discovery/checks?limit=10`, newest first.
 - Tests: `tests/test_discovery_inbox.py` (S2.1).
 ### S2.2 Triage and the inbox
-To be filled in when S2.2 lands.
+- Groups carry `triage` `{state, at, actor, note}`; new groups (also from unmerge) start with `None`, which
+  reads as `new`. POST `/discovery/groups/{id}/triage` needs If-Match (428 without, 404 for another owner) and
+  returns the group view with an ETag. Triage never creates a role, an application or a stage change.
+- `inbox(owner, intent_id, include_dismissed)` keeps the `rank` order (no second score) and adds `triage`,
+  `is_new` (first seen after the check before the latest one; false with fewer than two checks), `salary_fit`
+  (listing pay as `employer_listed`, no conversion), `freshness` and `opportunity_id` (a role made from any
+  member listing). Dismissed rows are hidden unless asked for; `counts` always include them.
+- Screen: `#/opportunities/inbox` with a search picker, "Check sources now", tabs New, Saved, Selected,
+  Dismissed, and per-row Save, Select, Dismiss, Back to new, and "Open the job" when a role exists.
+- Tests: `tests/test_discovery_inbox.py` (S2.2).
 ### S2.3 Evidence overlap; optional AI ranking of the short list
 To be filled in when S2.3 lands.
 ### S2.4 The daily check, unattended

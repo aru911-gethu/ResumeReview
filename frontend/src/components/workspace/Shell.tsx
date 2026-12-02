@@ -4,7 +4,7 @@ import type { User } from "@/lib/types"
 
 const NAV: { section: Section; label: string; hint: string }[] = [
   { section: "today", label: "Today", hint: "Next actions and health" },
-  { section: "opportunities", label: "Opportunities", hint: "Roles, JDs, offline discovery" },
+  { section: "opportunities", label: "Opportunities", hint: "Daily inbox, roles, discovery" },
   { section: "resumes", label: "Resume Studio", hint: "Compare, preview, release" },
   { section: "evidence", label: "Career Evidence", hint: "Work facts and approvals" },
   { section: "learning", label: "Learning Studio", hint: "Sessions, sources, concepts" },

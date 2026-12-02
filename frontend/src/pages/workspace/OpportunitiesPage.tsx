@@ -22,7 +22,7 @@ export function OpportunitiesPage({ id, sub }: { id?: string; sub?: string }) {
         eyebrow="Opportunities"
         title="Roles worth evaluating"
         lede="Paste a job link (or the job text), let AI pull out the requirements, confirm them, then start a tailored résumé."
-        actions={!creating && !evaluating && (<><a className="ws-btn ws-btn--quiet" href={href("opportunities", "discovery")}>Discovery</a><Btn onClick={() => setCreating(true)}>Add a role</Btn></>)}
+        actions={!creating && !evaluating && (<><a className="ws-btn ws-btn--quiet" href={href("opportunities", "inbox")}>Job inbox</a><a className="ws-btn ws-btn--quiet" href={href("opportunities", "discovery")}>Discovery</a><Btn onClick={() => setCreating(true)}>Add a role</Btn></>)}
       />
       {creating && !evaluating && (
         <OpportunityForm
