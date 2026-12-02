@@ -76,7 +76,7 @@ export function LearningStudioPage({ id }: { id?: string }) {
             ))}
           </ul>
         </section>
-        <div className="ws-split-detail">{id ? <SessionDetail key={id} id={id} /> : <ConceptIndex />}</div>
+        <div className="ws-split-detail">{id ? <SessionDetail key={id} id={id} /> : <><ConceptIndex /><DemandView /></>}</div>
       </div>
     </>
   )
@@ -580,6 +580,70 @@ function ConceptIndex() {
           </li>
         ))}
       </ul>
+    </section>
+  )
+}
+
+// UC-13 S4.2: counts of the owner's own roles only. No percentage and no claim about jobs outside them.
+type DemandScope = "applied" | "saved" | "all"
+interface DemandRow {
+  skill_id: string
+  name: string
+  roles: number
+  roles_total: number
+  as_must: number
+  requirements: number
+  classifications: Record<string, number>
+  gap_types: Record<string, number>
+  role_ids: string[]
+  window: { from: string; to: string }
+}
+interface Demand {
+  scope: DemandScope
+  roles_total: number
+  unconfirmed_roles: number
+  skills: DemandRow[]
+  unassigned_requirements: number
+}
+
+const CLASSES = ["direct", "partial", "adjacent", "none", "unknown"]
+const SCOPE_WORD: Record<DemandScope, string> = { applied: "applied ", saved: "saved ", all: "" }
+
+function askedBy(roles: number, total: number, scope: DemandScope) {
+  return `Asked by ${roles} of your ${total} ${SCOPE_WORD[scope]}role${total === 1 ? "" : "s"}`
+}
+
+function DemandView() {
+  const [scope, setScope] = useState<DemandScope>("saved")
+  const demand = useResource<Demand>(`/learning/demand?scope=${scope}`)
+  const d = demand.data
+  return (
+    <section aria-labelledby="ld" className="ws-detail">
+      <h2 id="ld" className="ws-h2">Skills your roles ask for</h2>
+      <p className="ws-hint">Counted from the requirements you confirmed on each role and the matches you set for them.</p>
+      <Segmented label="Roles" value={scope} onChange={setScope} options={[{ value: "applied", label: "Applied" }, { value: "saved", label: "Saved" }, { value: "all", label: "All roles" }]} />
+      {demand.loading && !d && <Loading what="skill counts" />}
+      {demand.error && <ErrorNotice error={demand.error} what="skill counts" onRetry={() => void demand.reload()} />}
+      {d && d.skills.length === 0 && <Empty title="No skills counted">Add skills to the requirements of a confirmed role.</Empty>}
+      {d && d.skills.length > 0 && (
+        <div className="ws-table-wrap"><table className="ws-table">
+          <caption className="ws-label">Requirements by classification, per skill</caption>
+          <thead><tr><th scope="col">Skill</th><th scope="col">Roles</th><th scope="col">Must have</th>{CLASSES.map((c) => <th key={c} scope="col">{c}</th>)}<th scope="col">Confirmed</th></tr></thead>
+          <tbody>
+            {d.skills.map((s) => (
+              <tr key={s.skill_id}>
+                <th scope="row">{s.name}</th>
+                <td>{askedBy(s.roles, s.roles_total, d.scope)}</td>
+                <td>{s.as_must}</td>
+                {CLASSES.map((c) => <td key={c}>{s.classifications[c] ?? 0}</td>)}
+                <td>{s.window.from === s.window.to ? when(s.window.from) : `${when(s.window.from)} to ${when(s.window.to)}`}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table></div>
+      )}
+      {d && d.unassigned_requirements > 0 && <p className="ws-meta">{d.unassigned_requirements} requirement{d.unassigned_requirements === 1 ? " has" : "s have"} no skill.</p>}
+      {d && d.unconfirmed_roles > 0 && <p className="ws-meta">{d.unconfirmed_roles} role{d.unconfirmed_roles === 1 ? " is" : "s are"} not confirmed yet; {d.unconfirmed_roles === 1 ? "its" : "their"} requirements are not counted.</p>}
     </section>
   )
 }

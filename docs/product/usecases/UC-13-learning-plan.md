@@ -145,6 +145,9 @@ Existing tests that could be affected:
   `gap_types` count requirements with every class and gap type present (zero when none). `all` includes roles with
   no confirmation in `roles_total`, reported as `unconfirmed_roles`; they add no requirements. An application that
   was confirmed sent and later withdrawn still counts for `applied`.
+- UI: `DemandView` in `LearningStudioPage.tsx`, on the learning landing under the concept map, has an Applied, Saved
+  and All roles choice and shows each skill as "Asked by 3 of your 7 saved roles", its must-have roles, requirements
+  by classification and confirmation dates, and lines for requirements with no skill and unconfirmed roles.
 - Tests: `tests/test_workspace_skills.py` (`test_demand_counts_only_current_confirmations`,
   `test_demand_scope_filters_roles`, `test_demand_reports_unassigned_requirements`).
 ### S4.3 Send each gap to the right action
