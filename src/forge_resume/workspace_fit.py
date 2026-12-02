@@ -181,13 +181,14 @@ def keyword_overlap(listing_text: str, facts: list[dict]) -> dict:
 
     terms = {w.lower() for w in WORD.findall(listing_text or "")} - STOPWORDS
     if not terms:
-        return {"basis": "keyword_overlap", "score": 0.0, "matched_terms": []}
+        return {"basis": "keyword_overlap", "score": 0.0, "matched_terms": [], "matched_count": 0}
     fact_words: set[str] = set()
     for evidence in facts:
         if career.evidence_use(evidence)["usable"]:
             fact_words |= {w.lower() for w in WORD.findall(tailor.fact_text(evidence))}
     matched = sorted(terms & fact_words)
-    return {"basis": "keyword_overlap", "score": round(len(matched) / len(terms), 2), "matched_terms": matched[:12]}
+    return {"basis": "keyword_overlap", "score": round(len(matched) / len(terms), 2), "matched_terms": matched[:12],
+            "matched_count": len(matched)}
 
 
 # --- summary (pure) ----------------------------------------------------------------------------------

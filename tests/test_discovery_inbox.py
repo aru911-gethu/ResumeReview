@@ -315,6 +315,10 @@ def test_keyword_overlap_is_labelled_and_bounded():
     assert out["basis"] == "keyword_overlap" and 0.0 <= out["score"] <= 1.0
     assert set(out["matched_terms"]) >= {"incident", "reviews", "engineering", "teams"} and len(out["matched_terms"]) <= 12
     assert fit.keyword_overlap("", facts)["score"] == 0.0
+    shared = " ".join(f"shared{i}term" for i in range(15))
+    wide = fit.keyword_overlap(shared, [{"data": {"status": "approved", "source": {"text": shared}, "fact": {"title": "Wide"}}}])
+    assert wide["matched_count"] == 15 and len(wide["matched_terms"]) == 12
+    assert fit.keyword_overlap("", facts)["matched_count"] == 0
 
 
 def test_model_rank_sends_no_salary_or_preferences(client, pay_net, monkeypatch):

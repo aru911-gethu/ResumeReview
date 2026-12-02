@@ -75,7 +75,7 @@ queue order tests.
 - Tests: `tests/test_discovery_inbox.py` (S2.2).
 ### S2.3 Evidence overlap; optional AI ranking of the short list
 - `workspace_fit.keyword_overlap` counts the listing's words of four letters or more shared with the owner's
-  usable facts (`basis: keyword_overlap`, score 0 to 1, at most 12 terms). The inbox fills `evidenced_fit` with it;
+  usable facts (`basis: keyword_overlap`, score 0 to 1, at most 12 terms, `matched_count` the full number). The inbox fills `evidenced_fit` with it;
   `rank` is unchanged. The screen says "Shares N terms with your facts. Not an assessment."
 - New purpose `rank` (area `job_search`). `model_rank` sends the first 20 ranked groups (title, employer, listing
   text cut to 1,500 characters after dropping every sentence about pay and every line that tries to instruct a
