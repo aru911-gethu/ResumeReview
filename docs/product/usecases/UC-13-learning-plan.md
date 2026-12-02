@@ -1,0 +1,205 @@
+# UC-13 One learning plan fed by the job search
+
+PRD refs: BUILD-SPEC-2026-12-01 section 8 (Slice 4). Builds on UC-09 (confirmed requirements, matches with
+`gap_type`, facts), UC-10 (routing) and the learning workspace (sessions, concepts, practice, bridge notes).
+Oracle: `tests/test_uc13_learning_plan.py`, marked `xfail(strict=True)` until S4.11.
+
+## Goal
+The app shows which skills the owner's target roles ask for and the owner cannot yet show, sends each gap to
+the action that can close it (reword, answer a question, study, or nothing), teaches and tests from the owner's
+own material at the assessed level, and schedules revisits. Learning never strengthens an employment claim: the
+only facts this use case creates are the owner's own answers to evidence questions, staged and private.
+
+## Context
+`skill` (new registry), `opportunity` (confirmed requirements gain `skill_ids`; current matches carry
+`gap_type`), `evidence` (facts; `skill_ids` checked on new writes), new `evidence_question`, `learning_plan` and
+`lesson` records, `session` (gains `images`), `concept` (gains `origin`, `revisit`), `practice` (rubric status
+`ai_drafted_unreviewed`), `practice_attempt` (gains `ai_grade`), `practice_review` (gains `basis`),
+`session_note` (tutor answers), `bridge` (unchanged), `ai_fact_policy` (exclusions), `model_call`.
+
+## Flow
+1. One skill per normalised name, with aliases; requirements, facts and concepts carry registry IDs. Merging is an
+   owner action. A skill has no level.
+2. Demand: "Asked by n of your N saved roles", from current confirmations only. Requirements with no skill are
+   counted, not hidden. No market statement, no percentage, no model.
+3. Gap actions per role from each current match's `gap_type`: reword, answer an evidence question (template, at
+   most three open, never asked again once answered or dismissed), a plan item, or no action for an experience
+   or constraint gap. An answer becomes a staged, private fact; nothing else does.
+4. Plan: the app proposes (a stable sort with reasons; experience gaps never), the owner orders, pauses and sets
+   weekly time; an owner override survives later proposals.
+5. Material: a public link gives a preview that stores nothing; a snapshot is a stored reference that nothing can
+   cite. Fetched and pasted text stays untrusted data.
+6. AI on: concepts and practice items proposed from the numbered source lines; code checks every quote and drops
+   (and counts) the ones that do not verify. AI-drafted rubrics count only after the owner reviews them.
+7. AI on: a lesson at the assessed level; a step without a verified quote is "added guidance". The tutor's answer
+   is saved as a session note with the same marking. Repeats replay with no second call.
+8. AI on: a proposed grade on an attempt (quotes must come from the answer). It is not a review. An
+   owner-accepted AI grade records its basis and is excluded until O12 says otherwise.
+9. Revisits, no model: a ladder step per valid review, a bounded due queue; time alone never lowers a stage.
+10. Progress per skill keeps work facts and learning stage apart. "Ask" (AI on) cites only records it was sent and
+    writes nothing but the `model_call`.
+11. The bridge rule stays: a learning note starts "Studied ", "Self-study:" or "Assessed in practice:".
+
+## What this use case adds
+| Kind | Item | Step |
+|---|---|---|
+| Module | `workspace_skills.py` (`normalise`, `find`, `ensure`, `require_ids`, `demand`, `gap_actions`, `propose_plan`, `progress`), mounted in `main.py` | S4.1 to S4.4, S4.10 |
+| Record | `skill` `{name, key, aliases, status, origin, created_at, actor}`; a merged one keeps `merged_into` | S4.1 |
+| Record | `evidence_question` (S4.3 shape), `learning_plan` (S4.4 shape), `lesson` (S4.7 shape) | S4.3, S4.4, S4.7 |
+| Field | `opportunity` requirement `skill_ids` (proposed and confirmed); `skill_text` beside a resolved or migrated value on facts and concepts | S4.1 |
+| Field | `session.images`; `concept.origin` and `concept.revisit`; `practice.origin`, rubric status `ai_drafted_unreviewed`; attempt `ai_grade`; review `basis` | S4.5 to S4.9 |
+| Route | GET/POST `/skills`; PATCH `/skills/{id}`; POST `/skills/{id}/merge` | S4.1 |
+| Route | GET `/learning/demand?scope=applied\|saved\|all` | S4.2 |
+| Route | GET `/learning/gap-actions?opportunity_id=`; POST `/evidence-questions/{id}/answer`, `/evidence-questions/{id}/dismiss` | S4.3 |
+| Route | GET/PUT `/learning/plan` | S4.4 |
+| Route | POST `/sessions/from-link`; POST `/sessions/{id}/images` (raw PNG or JPEG body) | S4.5 |
+| Route | POST `/sessions/{id}/propose-concepts`, `/concepts/{id}/propose-questions`, `/concepts/{id}/rubric-review` (bulk confirm) | S4.6 |
+| Route | POST/GET `/concepts/{id}/lessons`; POST `/concepts/{id}/ask` | S4.7 |
+| Route | POST `/practice/{id}/attempts/{attempt_id}/propose-grade`; the review route gains `accepted_ai_grade` | S4.8 |
+| Route | GET `/learning/due?limit=`; POST `/concepts/{id}/revisit` | S4.9 |
+| Route | GET `/learning/progress`; POST `/ask` | S4.10 |
+| Purpose | `diagnose` (S4.6), `teach`, `tutor` (S4.7) in area `teaching`, `course_private` | S4.6, S4.7 |
+| Purpose | `question_gen` (S4.6, `course_private`), `grade` (S4.8, `course_private`, `answers`) in area `practice` | S4.6, S4.8 |
+| Purpose | `query` (`jd_public`, `career_private`, `course_private`) in area `ask` | S4.10 |
+| Constant | `REVISIT_DAYS = (1, 3, 7, 14, 30)` in `workspace_learning.py` | S4.9 |
+| CLI | `forge migrate-skills --owner N [--dry-run]` | S4.1 |
+| Setting | none. O8 (image text by a model) and O12 (count accepted AI grades) stay off in code, not behind a setting | S4.5, S4.8 |
+| Frontend | skill picker on fact, requirement and concept forms; gap actions on the job page "Requirements and fit" tab; Plan tab, lessons, due queue and progress table in `LearningStudioPage.tsx`; `PURPOSE_LABEL` in `SettingsOpsPage.tsx` | S4.1 to S4.10 |
+
+New tests. `tests/test_workspace_skills.py` (S4.1 to S4.4, S4.10), `tests/test_workspace_learning_uc13.py` (S4.5 to
+S4.9), and S4.11's test in the oracle file:
+- S4.1 `test_one_skill_per_normalised_name`, `test_alias_cannot_collide`, `test_merge_rewrites_references_and_is_owner_only`,
+  `test_unknown_skill_id_is_422_on_new_writes`, `test_old_free_text_still_reads`,
+  `test_migrate_skills_dry_run_writes_nothing_and_rerun_is_a_no_op`.
+- S4.2 `test_demand_counts_only_current_confirmations`, `test_demand_scope_filters_roles`,
+  `test_demand_reports_unassigned_requirements`.
+- S4.3 `test_real_experience_gap_offers_no_study_action`, `test_answered_question_is_never_asked_again`,
+  `test_at_most_three_open_questions`, `test_answer_creates_a_staged_private_fact`.
+- S4.4 `test_plan_priority_is_a_stable_sort_with_reasons`, `test_owner_override_survives_a_new_proposal`,
+  `test_real_experience_gaps_never_enter_the_plan`.
+- S4.5 `test_from_link_stores_nothing_until_the_owner_posts`, `test_from_link_blocks_private_addresses`,
+  `test_image_must_be_png_or_jpeg_and_small`, `test_image_cannot_be_cited`.
+- S4.6 `test_unverifiable_quote_is_dropped`, `test_ai_drafted_items_do_not_count_until_reviewed`,
+  `test_propose_is_replayed_for_the_same_session_version`.
+- S4.7 `test_step_without_verified_quote_is_marked_added_guidance`, `test_default_mode_follows_assessed_stage`,
+  `test_lesson_is_replayed_for_the_same_inputs`.
+- S4.8 `test_ai_grade_is_not_a_review`, `test_quote_must_come_from_the_answer`,
+  `test_accepted_ai_grade_records_its_basis`, `test_exclusions_still_apply_to_ai_graded_attempts`.
+- S4.9 `test_ladder_moves_up_on_meets_and_down_on_miss`, `test_due_queue_is_bounded`, `test_time_alone_never_lowers_a_stage`.
+- S4.10 `test_progress_never_merges_work_and_learning_strength`, `test_ask_cites_only_sent_records`, `test_ask_changes_no_record`.
+- S4.11 `test_no_uc13_route_creates_or_approves_career_evidence_from_learning`; the two oracle tests lose `xfail`.
+
+Existing tests that could be affected:
+- Kept green: `test_workspace_learning.py` `_concept` posts the free-text `"skill_id": "skill-idempotency"`, used
+  directly and through `_ready_item` across that file; `test_workspace_concept_identity.py`,
+  `test_workspace_learning_notes.py` and `test_workspace_note_concurrency.py` import from it (gap 4).
+- Kept green: `test_legacy_review_migration.py:213` compares `proposed_requirements` to exact
+  `{"index", "text", "quote"}` dictionaries built by `legacy_reviews.py`; only `_requirements` gains `skill_ids`.
+- Kept green: `test_workspace_learning.py:110` (`generated_walkthrough.status == "not_configured"` on a session) and
+  `test_workspace_ui_contract.py:102` (`'not a generated lesson'`, `'External model processing stays off'` in
+  `LearningStudioPage.tsx`) while S4.7 enables the walkthrough button (gap 13).
+- Kept green: `test_workspace_body_limit.py` (the image route sits under the 32 MiB API write bound) and
+  `test_workspace_tailor.py` job-link tests (S4.5 reuses the fetch, not the route).
+- Kept green: `test_ai_routing.py::test_every_purpose_has_exactly_one_area` (each new purpose goes in exactly one
+  of `AREAS["teaching"]`, `["practice"]`, `["ask"]` in the same commit as its `PURPOSES` entry).
+- Changed on purpose: `test_ai_consent.py::test_catalogue` (`:215`) gains each new purpose in the commit that adds it
+  (S4.6, S4.7, S4.8, S4.10).
+
+## Rules
+### S4.1 Skill registry
+To be filled in when S4.1 lands.
+### S4.2 Demand view across roles
+To be filled in when S4.2 lands.
+### S4.3 Send each gap to the right action
+To be filled in when S4.3 lands.
+### S4.4 Learning plan
+To be filled in when S4.4 lands.
+### S4.5 Material from links and snapshots
+To be filled in when S4.5 lands.
+### S4.6 Assess the current level
+To be filled in when S4.6 lands.
+### S4.7 Teach at that level
+To be filled in when S4.7 lands.
+### S4.8 Questionnaire and grading
+To be filled in when S4.8 lands.
+### S4.9 Revisit schedule
+To be filled in when S4.9 lands.
+### S4.10 Progress view and "Ask"
+To be filled in when S4.10 lands.
+### S4.11 The bridge rule stays
+To be filled in when S4.11 lands.
+
+## Spec gaps (from the two planning views)
+1. Line numbers are stale; functions are found by name. `_confirm_opportunity` is at `workspace_career.py:441`
+   (spec :395), `EvidenceIn.skill_ids` at :74 (spec :71), `MatchIn.gap_type` at :109 (spec :105), `read_job_link` at
+   `workspace_tailor.py:436` (spec :326); the `workspace_learning.py` references hold.
+2. Response shapes the spec leaves open, fixed here and used by the oracle: demand `{"scope", "skills": [...],
+   "unassigned_requirements"}`; gap actions a list of `{"opportunity_id", "requirement_index", "skill_id",
+   "gap_type", "action", ...}`; plan `{"plan": record | null, "proposals": [...]}`; answer `{"question",
+   "evidence"}`; propose-concepts `{"concepts", "dropped_unverifiable", "replayed"}`; propose-questions `{"items",
+   "dropped_unverifiable", "replayed"}`; a lesson is the record plus `replayed`; due `{"items", "message"}`;
+   progress `{"skills": [...]}`; skills list rows carry `usage {"requirements", "facts", "concepts"}`; the image
+   and revisit routes return the session and concept views.
+3. S4.1: `_requirements` is shared by create and confirm, so proposed requirements gain `skill_ids` too and are
+   checked the same way. `POST /skills` by the owner creates a `confirmed` skill (origin `owner`); `ensure` creates
+   `proposed` ones. A merged skill is listed with `merged_into`, its key no longer blocks a new skill, and the
+   name moves into the target's aliases.
+4. S4.1 "validated for new writes" would 422 the free-text concept skill in 16 kept-green tests in
+   `test_workspace_learning.py` and the existing comma-separated skill field on the fact form. Decided: a value
+   shaped like a record ID (32 hex) must name the owner's live skill, else 422 naming it; any other text is
+   resolved through `ensure` (origin `concept` or `owner`) and stored as that skill's ID with the typed text under
+   `skill_text`. New requirement `skill_ids` accept registry IDs only.
+5. S4.1 merge and migration: rewriting `fact.skill_ids` changes an approved fact's revision and `fact_sha256`, and
+   `_ref_problem` then makes every match, draft and release that cites it stale. Decided: facts are never
+   rewritten; their old IDs resolve through `merged_into` at read time, and the migration stores the fact mapping
+   on the skill record (`sources`). Requirements (`requirements[]` only, not `confirmations[]` history) and
+   concepts are rewritten in place; staleness keys on `confirmation_id`, which does not change.
+6. S4.2: `applied` scope means an application whose stage is not `prepared` and whose history records
+   `applied_confirmed_by_user`. `roles` and `as_must` count roles, not requirements. A skill requirement with no
+   current match counts as classification and gap type `unknown`. `window` is the earliest and latest confirmation
+   time of the counted roles.
+7. S4.3: the table has no row for `gap_type` `none` (no item) or `unknown` (item with `action: "none"` and a note to
+   set the gap type). A `constraint` note is the match's `reason`. `GET /learning/gap-actions` creates questions
+   (it writes); it is idempotent by `dedupe_key`, which uses the requirement's first skill ID, else its normalised
+   text, so one answer covers that skill in every role. "At most three open" is the owner's total, not only per call.
+   A second answer to an answered question is 409 and creates nothing.
+8. S4.4: the first `PUT /learning/plan` creates the plan with no `If-Match`; later ones need it (428, 412).
+   Body `{"weekly_minutes", "items": [{"skill_id", "status"}]}`; list order is the owner's priority. Proposals
+   never include a skill whose only gaps are `real-experience`; an explicit owner add is allowed and keeps the
+   note "Experience gap. Study does not close it." (open, gap 17). Learning stage per skill is the highest stage over
+   its concepts; a skill with none reads `unknown`.
+9. S4.5: there is no multipart parser (`python-multipart` is not a dependency), so the image body is the raw file
+   with `Content-Type: image/png` or `image/jpeg`. `_write_once` writes `.pdf` only; images need their own
+   write-once file by hash. The link preview reuses `discovery_fetch.safe_get` and `_page_text` but not the
+   Firecrawl fallback of `read_job_link` (that sends the URL to a third party); a fetch error is 502 naming the
+   code, as the job link does. Adding an image's text as a new version makes concepts on the old version stale
+   (today's rule); `VersionIn` gains `image_sha256` to record the source ID on that image entry. The same image
+   twice is one entry (stored by hash).
+10. S4.6: concepts have no rubric; a proposed concept carries `origin` only. A proposed practice item whose quote
+    fails is dropped and counted like a concept. The bulk review route is not in 09-REFERENCE: body
+    `{"decision": "confirm", "items": [{"id", "revision"}]}`, all or nothing. `_span_ref` raises 422 rather than
+    returning false, so the proposer catches `DomainError` per proposal. Eligibility is read at query time, so an
+    attempt the owner reviewed before confirming the rubric counts once the rubric is confirmed (two owner actions;
+    `item_eligibility` stays unchanged).
+11. S4.6 to S4.8: model reply shapes, fixed for the oracle: `diagnose` `{"concepts": [{name, source_start,
+    source_end, quote}]}`; `question_gen` `{"items": [PracticeIn fields without concept_id]}`; `teach` and `tutor`
+    `{"steps": [{text, kind, source_refs}]}`; `grade` `{"points": [{index, met, quote_from_answer}], "verdict"}`;
+    `query` `{"answer", "cited_ids"}`.
+12. S4.8: `accepted_ai_grade: true` needs the review's verdict and points to equal the checked proposal (422
+    otherwise; a change is an `owner` review). When a point fails the quote check, a `meets` proposal becomes
+    `partial`. A second propose-grade returns the stored grade. `POLICY_VERSION` is bumped only when O12 turns
+    counting on; until then the exclusion reason is "AI-proposed grade (policy pending)" whatever the verdict.
+13. S4.7: enabling "Generate walkthrough" must keep the contract strings `'not a generated lesson'` and
+    `'External model processing stays off'` (show the second only while `teach` is not granted). Lessons are a
+    separate kind, so `generated_walkthrough` in the session analysis stays `not_configured`.
+14. S4.9: the review route writes `concept.revisit` in its transaction (the concept revision moves; no route
+    checks it). "Valid" for the ladder means no exclusion other than the verdict; `unsure` does not move.
+    `due_at` is the review time plus `REVISIT_DAYS[new step]`, so a miss is due in 1 day and a first success in 3.
+    A dispute resolved later does not rewind the ladder (scheduling, not assessment).
+15. S4.7 tutor `POST /concepts/{id}/ask` and S4.10 `POST /ask` are different routes with different purposes
+    (`tutor` sends `course_private` only; `query` never sends fact text, pay or excluded fact IDs). `/ask` reads gap
+    actions without creating evidence questions, so it writes nothing but the `model_call`.
+16. Model calls in tests are mocked at `llm.call_json`, so no `model_call` record is written there; "Ask changes
+    no record" is checked over every kind the walk touches.
+17. Open (owner): O8 (image text by a model), O12 (count accepted AI grades), whether an owner may plan a skill
+    whose only gap is real experience, and the S4.1 resolve-by-name rule in gap 4.
