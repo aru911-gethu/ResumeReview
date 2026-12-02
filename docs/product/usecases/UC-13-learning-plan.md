@@ -133,7 +133,20 @@ Existing tests that could be affected:
   "Add skill" sends the typed name to `POST /skills` on the owner's click. Stored values that are not IDs show as typed.
 - Tests: `tests/test_workspace_skills.py` (the six S4.1 tests).
 ### S4.2 Demand view across roles
-To be filled in when S4.2 lands.
+- `workspace_skills.demand(owner, scope)` and GET `/learning/demand?scope=applied|saved|all` (default `saved`, other
+  values 422) are read-only and make no model call. Response `{scope, roles_total, unconfirmed_roles, skills,
+  unassigned_requirements}`; each skill row is `{skill_id, name, roles, roles_total, as_must, requirements,
+  classifications, gap_types, role_ids, window}`.
+- Counts come from each counted role's current `requirements[]` and only the matches of its current confirmation
+  (gap 6). A merged skill's ID counts for its target, so a merged-away skill has no row. Only skills with a counted
+  role are listed, ordered by roles, then `as_must`, then name. Requirements with no skill count in
+  `unassigned_requirements`.
+- Also decided: `requirements` (requirements, not roles) is added next to `roles`, and `classifications` and
+  `gap_types` count requirements with every class and gap type present (zero when none). `all` includes roles with
+  no confirmation in `roles_total`, reported as `unconfirmed_roles`; they add no requirements. An application that
+  was confirmed sent and later withdrawn still counts for `applied`.
+- Tests: `tests/test_workspace_skills.py` (`test_demand_counts_only_current_confirmations`,
+  `test_demand_scope_filters_roles`, `test_demand_reports_unassigned_requirements`).
 ### S4.3 Send each gap to the right action
 To be filled in when S4.3 lands.
 ### S4.4 Learning plan

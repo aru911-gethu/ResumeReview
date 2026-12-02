@@ -8,17 +8,20 @@
   resolves through `merged_into` when read.
 * New writes are checked: a value shaped like a record ID must name the owner's skill (422 naming it). Stored
   free text stays readable; `forge migrate-skills` maps it.
+* `demand` (S4.2) counts the owner's own roles and requirements per skill, from each role's current confirmation and
+  its matches only. It is never a market statement and never a percentage.
 * No model call here.
 """
 from __future__ import annotations
 
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from fastapi import APIRouter, Depends, Header, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import workspace_career as career
+from . import workspace_fit as fit
 from . import workspace_learning as learning
 from . import workspace_store as store
 
@@ -30,6 +33,9 @@ _SEPARATORS = re.compile(r"[^\w+#]+|_+")
 MAX_NAME = 200
 
 Name = Annotated[str, Field(min_length=1, max_length=MAX_NAME)]
+Scope = Literal["applied", "saved", "all"]
+SCOPES = get_args(Scope)
+GAP_TYPES = get_args(career.MatchIn.model_fields["gap_type"].annotation)
 
 
 class _Body(BaseModel):
@@ -189,6 +195,61 @@ def list_skills(owner: int) -> list[dict]:
     usage = _usage(owner, records)
     rows = [{**record, "usage": usage[record["id"]]} for record in records.values()]
     return sorted(rows, key=lambda r: (bool(r["data"].get("merged_into")), r["data"]["key"], r["id"]))
+
+
+def _applied(owner: int) -> set[str]:
+    """Roles with an application the owner confirmed sending; `prepared` alone is not applied."""
+    return {a["data"]["package"]["opportunity_id"] for a in store.list_records(owner, career.APPLICATION)
+            if a["data"]["stage"] != "prepared"
+            and any(h.get("applied_confirmed_by_user") is True for h in a["data"].get("history") or [])}
+
+
+def demand(owner: int, scope: str = "saved") -> dict:
+    """Per skill, how many of the owner's roles in `scope` ask for it, from each role's current confirmation and its
+    current matches. Read-only and deterministic."""
+    if scope not in SCOPES:
+        raise store.DomainError(422, f"unknown scope {_shown(scope)!r}")
+    records, roles = _by_id(owner), store.list_records(owner, career.OPPORTUNITY)
+    if scope == "applied":
+        sent = _applied(owner)
+        roles = [r for r in roles if r["id"] in sent]
+    if scope != "all":
+        roles = [r for r in roles if r["data"].get("confirmation")]
+    counted: dict[str, dict] = {}
+    unassigned = 0
+    for role in roles:
+        data = role["data"]
+        if not data.get("confirmation"):
+            continue
+        matches = fit._current_matches(data)
+        for requirement in data.get("requirements") or []:
+            values = [v for v in requirement.get("skill_ids") or [] if isinstance(v, str)]
+            ids = [s for s in dict.fromkeys(_resolve(records, v) for v in values) if s is not None]
+            if not ids:
+                unassigned += 1
+                continue
+            match = matches.get(requirement["index"]) or {}
+            for skill_id in ids:
+                row = counted.setdefault(skill_id, {"roles": {}, "must": set(), "requirements": 0,
+                                                    "classifications": dict.fromkeys(fit.CLASSES, 0),
+                                                    "gap_types": dict.fromkeys(GAP_TYPES, 0)})
+                row["roles"][role["id"]] = data["confirmation"]["at"]
+                if requirement.get("kind") == "must":
+                    row["must"].add(role["id"])
+                row["requirements"] += 1
+                row["classifications"][match.get("classification", "unknown")] += 1
+                row["gap_types"][match.get("gap_type", "unknown")] += 1
+    total = len(roles)
+    skills = [{"skill_id": skill_id, "name": records[skill_id]["data"]["name"], "roles": len(row["roles"]),
+               "roles_total": total, "as_must": len(row["must"]), "requirements": row["requirements"],
+               "classifications": row["classifications"], "gap_types": row["gap_types"],
+               "role_ids": sorted(row["roles"]),
+               "window": {"from": min(row["roles"].values()), "to": max(row["roles"].values())}}
+              for skill_id, row in counted.items()]
+    skills.sort(key=lambda s: (-s["roles"], -s["as_must"], records[s["skill_id"]]["data"]["key"], s["skill_id"]))
+    return {"scope": scope, "roles_total": total,
+            "unconfirmed_roles": sum(1 for r in roles if not r["data"].get("confirmation")),
+            "skills": skills, "unassigned_requirements": unassigned}
 
 
 def create_skill(owner: int, actor: int, name: str) -> tuple[dict, bool]:
@@ -374,5 +435,10 @@ def build_router(current_user) -> APIRouter:
     def merge_skill_route(skill_id: str, body: MergeIn, response: Response,
                           if_match: str | None = if_match_header, user=Depends(current_user)) -> dict:
         return career._etag(response, merge_skill(user.id, user.id, skill_id, if_match, body.into_id))
+
+    @router.get("/learning/demand")
+    @errors
+    def read_demand(scope: Scope = "saved", user=Depends(current_user)) -> dict:
+        return demand(user.id, scope)
 
     return router

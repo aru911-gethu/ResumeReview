@@ -7,8 +7,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from forge_resume import cli, workspace_career as career, workspace_learning as learning
-from forge_resume import workspace_skills as skills, workspace_store as store
-from test_workspace_fit import H, W, _user
+from forge_resume import workspace_skills as skills, workspace_store as store, workspace_tailor as tailor
+from test_workspace_fit import H, MASTER, W, _fact as _approved_fact, _match, _user
 
 TRANSCRIPT = "\n".join([
     "[00:01:00] Teacher: Kafka consumers commit offsets after the side effect.",
@@ -281,3 +281,164 @@ def test_migrate_skills_dry_run_writes_nothing_and_rerun_is_a_no_op(client, monk
     again = skills.migrate(1)
     assert (again["create"], again["rewrite"], again["map"]) == ([], [], [])
     assert (_snapshot(), len(store.events(1))) == (settled, events)
+
+
+# --- S4.2 demand across roles -------------------------------------------------------------------------
+
+CLASSIFICATIONS = dict.fromkeys(("direct", "partial", "adjacent", "none", "unknown"), 0)
+GAP_TYPES = dict.fromkeys(("none", "missing-evidence", "wording", "conceptual-knowledge", "real-experience",
+                           "constraint", "unknown"), 0)
+
+
+@pytest.fixture
+def job_client(monkeypatch):
+    from test_workspace_career import FakeRenderer
+
+    fake = FakeRenderer()
+    monkeypatch.setattr(career, "_renderer", lambda: fake)
+    app = FastAPI()
+    for module in (career, tailor, skills):
+        app.include_router(module.build_router(_user))
+    return TestClient(app)
+
+
+def _demand(client, scope="saved", user=1):
+    out = client.get(f"{W}/learning/demand", headers=_as(user), params={"scope": scope})
+    assert out.status_code == 200, out.text
+    return out.json()
+
+
+def _rows(demand):
+    return {row["skill_id"]: row for row in demand["skills"]}
+
+
+def _matched(client, opp, *matches):
+    made = client.post(f"{W}/opportunities/{opp['id']}/matches", headers=H(opp["revision"]),
+                       json={"matches": list(matches)})
+    assert made.status_code == 200, made.text
+    return made.json()
+
+
+def _application(client, opp, stage, **extra):
+    master = store.create(1, "master_resume", {"name": "PM", "sections": MASTER})
+    draft = client.post(f"{W}/resumes/from-master", headers=H(),
+                        json={"opportunity_id": opp["id"], "master_id": master["id"]}).json()
+    candidate = client.post(f"{W}/resumes/{draft['id']}/candidate", headers=H(draft["revision"]), json={})
+    assert candidate.status_code == 201, candidate.text
+    draft = client.get(f"{W}/resumes/{draft['id']}", headers=H()).json()
+    release = client.post(f"{W}/resumes/{draft['id']}/release", headers=H(draft["revision"]),
+                          json={"candidate_id": candidate.json()["id"]})
+    assert release.status_code == 201, release.text
+    made = client.post(f"{W}/applications", headers=H(), json={
+        "opportunity_id": opp["id"], "resume_id": draft["id"], "release_id": release.json()["id"], "stage": stage,
+        **extra})
+    assert made.status_code == 201, made.text
+    return made.json()
+
+
+def _move(client, application, stage, **extra):
+    moved = client.patch(f"{W}/applications/{application['id']}", headers=H(application["revision"]),
+                         json={"stage": stage, **extra})
+    assert moved.status_code == 200, moved.text
+    return moved.json()
+
+
+def test_demand_counts_only_current_confirmations(client):
+    kafka, graph, event = (_skill(client, name) for name in ("Kafka streaming", "Graph databases", "Event streaming"))
+    fact = _approved_fact(client, "Built Kafka pipelines for the payments platform")
+    role_a = _confirm(client, _opportunity(client), _req("Design Kafka pipelines", kafka["id"]),
+                      _req("Graph databases", graph["id"]))
+    role_a = _matched(client, role_a, _match(0, "direct", [fact["id"]]), _match(1, "none", [], "conceptual-knowledge"))
+    role_a = _confirm(client, role_a, {**_req("Design Kafka pipelines", kafka["id"]), "kind": "nice"},
+                      {"text": "Mentor new managers"})
+    at_a = role_a["data"]["confirmation"]["at"]
+    draft = _opportunity(client, _req("Kafka at scale", kafka["id"]))
+
+    before = _snapshot()
+    first = _demand(client)
+    assert _demand(client) == first and _snapshot() == before
+    assert (first["scope"], first["roles_total"]) == ("saved", 1)
+    assert first["skills"] == [{
+        "skill_id": kafka["id"], "name": "Kafka streaming", "roles": 1, "roles_total": 1, "as_must": 0,
+        "requirements": 1, "classifications": {**CLASSIFICATIONS, "unknown": 1},
+        "gap_types": {**GAP_TYPES, "unknown": 1},
+        "role_ids": [role_a["id"]], "window": {"from": at_a, "to": at_a}}]
+
+    _matched(client, role_a, _match(0, "partial", [fact["id"]], "wording"))
+    role_b = _confirm(client, _opportunity(client), _req("Event streaming at scale", event["id"]))
+    role_b = _matched(client, role_b, _match(0, "none", [], "conceptual-knowledge"))
+    merged = client.post(f"{W}/skills/{event['id']}/merge", headers=H(event["revision"]), json={"into_id": kafka["id"]})
+    assert merged.status_code == 200, merged.text
+    rows = _rows(_demand(client))
+    assert set(rows) == {kafka["id"]}
+    row = rows[kafka["id"]]
+    assert (row["roles"], row["roles_total"], row["as_must"], row["requirements"]) == (2, 2, 1, 2)
+    assert row["classifications"] == {**CLASSIFICATIONS, "partial": 1, "none": 1}
+    assert row["gap_types"] == {**GAP_TYPES, "wording": 1, "conceptual-knowledge": 1}
+    assert sorted(row["role_ids"]) == sorted([role_a["id"], role_b["id"]]) and draft["id"] not in row["role_ids"]
+    assert row["window"] == {"from": at_a, "to": role_b["data"]["confirmation"]["at"]}
+
+
+def test_demand_scope_filters_roles(job_client):
+    client = job_client
+    kafka, hiring = _skill(client, "Kafka streaming"), _skill(client, "Hiring")
+
+    def role(*extra):
+        return _confirm(client, _opportunity(client), _req("Design Kafka pipelines", kafka["id"]), *extra)
+
+    sent, left, prepared, pulled, saved = role(_req("Hire engineers", hiring["id"])), role(), role(), role(), role()
+    _move(client, _application(client, sent, "applied", confirm_applied=True), "interviewing")
+    _move(client, _application(client, left, "applied", confirm_applied=True), "withdrawn")
+    _application(client, prepared, "prepared")
+    _move(client, _application(client, pulled, "prepared"), "withdrawn")
+    unconfirmed = _opportunity(client, _req("Kafka at scale", kafka["id"]))
+    theirs = _skill(client, "Robotics", user=2)
+    opp = client.post(f"{W}/opportunities", headers=_as(2), json={
+        "title": "TPM", "company": "Contoso", "jd": "Run the platform program.",
+        "lens": "technical-program-manager"}).json()
+    assert client.post(f"{W}/opportunities/{opp['id']}/confirm", headers=_as(2, opp["revision"]),
+                       json={"requirements": [_req("Robotics", theirs["id"])]}).status_code == 200
+
+    applied = _demand(client, "applied")
+    assert (applied["scope"], applied["roles_total"]) == ("applied", 2)
+    rows = _rows(applied)
+    assert sorted(rows[kafka["id"]]["role_ids"]) == sorted([sent["id"], left["id"]])
+    assert (rows[kafka["id"]]["roles"], rows[hiring["id"]]["roles"], rows[hiring["id"]]["roles_total"]) == (2, 1, 2)
+
+    saved_view = _demand(client, "saved")
+    rows = _rows(saved_view)
+    assert (saved_view["roles_total"], rows[kafka["id"]]["roles"], rows[hiring["id"]]["roles"]) == (5, 5, 1)
+    assert saved["id"] in rows[kafka["id"]]["role_ids"] and unconfirmed["id"] not in rows[kafka["id"]]["role_ids"]
+
+    everything = _demand(client, "all")
+    rows = _rows(everything)
+    assert (everything["roles_total"], everything["unconfirmed_roles"]) == (6, 1)
+    assert (rows[kafka["id"]]["roles"], rows[kafka["id"]]["roles_total"]) == (5, 6)
+    assert saved_view["unconfirmed_roles"] == applied["unconfirmed_roles"] == 0
+
+    assert set(_rows(_demand(client, "all", user=2))) == {theirs["id"]} and theirs["id"] not in rows
+    assert client.get(f"{W}/learning/demand", headers=H(), params={"scope": "market"}).status_code == 422
+
+
+def test_demand_reports_unassigned_requirements(client):
+    assert _demand(client) == {"scope": "saved", "roles_total": 0, "unconfirmed_roles": 0, "skills": [],
+                               "unassigned_requirements": 0}
+    kafka = _skill(client, "Kafka streaming")
+    role = _confirm(client, _opportunity(client), _req("Design Kafka pipelines", kafka["id"]), {"text": "Old duty"})
+    role = _confirm(client, role, _req("Design Kafka pipelines", kafka["id"]), _req("Mentor new managers"),
+                    {"text": "Relocate to Berlin", "kind": "nice"}, _req("Lead programs"))
+    legacy = store.get(1, "opportunity", role["id"])
+    requirements = legacy["data"]["requirements"]
+    requirements[3] = {"index": 3, "text": "Lead programs", "quote": None}
+    store.update(1, "opportunity", role["id"], legacy["revision"], {**legacy["data"], "requirements": requirements})
+    _opportunity(client, _req("Unconfirmed duty"))
+
+    demand = _demand(client)
+    assert demand["unassigned_requirements"] == 3
+    assert [(r["skill_id"], r["roles"], r["requirements"]) for r in demand["skills"]] == [(kafka["id"], 1, 1)]
+    words = json.dumps(demand).lower()
+    assert all(banned not in words for banned in ("%", "percent", "score", "in demand", "industry", "market"))
+
+    alone = _confirm(client, _opportunity(client), _req("Write director updates"))
+    assert _demand(client)["unassigned_requirements"] == 4
+    assert alone["id"] not in json.dumps(_demand(client)["skills"])
