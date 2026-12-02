@@ -35,6 +35,9 @@ more most than then them they also been being each such other using used lead le
 program programs team teams across within year years month months week weeks""".split())
 # Never send these to a model (standing rule): salary/compensation lines.
 _PRIVATE = re.compile(r"\b(salary|ctc|lpa|compensation|expected pay|notice period)\b", re.I)
+_OWNER_PAY = re.compile(r"\b(?:(?:my|current|present|last[- ]drawn)\s+(?:pay|package|remuneration|wages?|stipend)"
+                        r"|take[- ]home|in[- ]hand|base\s+pay|(?:fixed|variable)\s+pay|pay\s+(?:range|band|scale|package))\b",
+                        re.I)
 _BULLET = re.compile(r"^\s*[-•]\s+")
 # Pay wording in text an employer wrote: a listing, a job description, a confirmed requirement, a job title.
 # Wider than _PRIVATE on purpose. _PRIVATE screens the owner's own facts, where "saved $2M" is an achievement and
@@ -72,7 +75,7 @@ AI_GUARD = (
 
 
 def has_pay(text: str | None) -> bool:
-    """True when employer-written text carries pay wording. Not for the owner's facts: those use _PRIVATE."""
+    """True when employer-written text carries pay wording. Not for the owner's facts: those use owner_pay."""
     return bool(_PRIVATE.search(text or "") or PAY_TEXT.search(text or ""))
 
 
@@ -104,6 +107,12 @@ def unfenced(text: str | None, tag: str) -> str:
 
 
 # --- fact helpers (also used by the release gate) ----------------------------------------------
+
+
+def owner_pay(text: str | None) -> bool:
+    """True when the owner's own fact or answer states their pay. Not has_pay: a money figure in a fact is an
+    achievement."""
+    return bool(_PRIVATE.search(text or "") or _OWNER_PAY.search(text or ""))
 
 
 def numbers(text: str) -> set[str]:
@@ -275,7 +284,7 @@ def _prompt_facts(owner: int, focus: str) -> tuple[list[dict], str]:
 
     excluded = workspace_ai.excluded_fact_ids(owner)
     facts = [e for e in store.list_records(owner, career.EVIDENCE)
-             if usable(e) and e["id"] not in excluded and not _PRIVATE.search(fact_text(e))]
+             if usable(e) and e["id"] not in excluded and not owner_pay(fact_text(e))]
     want = _words(focus)
     facts.sort(key=lambda e: (-len(want & _words(fact_text(e))), e["id"]))
     facts = facts[:MAX_FACTS_IN_PROMPT]
@@ -443,7 +452,7 @@ def suggest(owner: int, resume_id: str, section_id: str, mode: str, answer: str,
              f"<job_description>\n{jd[:3000]}\n</job_description>",
              f"FACTS:\n{block}", f"Original line: {section['original_text']}", f"Current line: {line}"]
     if mode == "answer":
-        if _PRIVATE.search(answer):
+        if owner_pay(answer):
             raise store.DomainError(422, "salary details are never sent to the model; remove them from the answer")
         parts += [f"Question asked: {question}" if question else "",
                   f"Arun's answer (a true fact to weave in): {answer}",

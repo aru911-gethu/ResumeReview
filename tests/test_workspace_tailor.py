@@ -238,6 +238,23 @@ def test_salary_fact_never_reaches_a_prompt(ai_client, monkeypatch):
     assert "40 LPA" not in seen[0]["user"] and "CTC" not in seen[0]["user"]
 
 
+def test_owner_pay_in_other_words_never_reaches_a_prompt(ai_client, monkeypatch):
+    _, draft = _draft(ai_client)
+    for text in ("My package is 41 fixed plus 6 variable pay", "Take-home is 2.9 a month",
+                 "Saved ₹40 lakh a year by retiring three vendor contracts", "Cut cost by $2M"):
+        ai_client.post("/api/workspace/evidence", headers=H(), json={"title": "Note", "text": text})
+    seen = _capture(monkeypatch)
+    ai_client.post(f"/api/workspace/resumes/{draft['id']}/tailor", headers=H())
+    user = seen[0]["user"]
+    assert "My package is 41" not in user and "Take-home is 2.9" not in user
+    assert "Saved ₹40 lakh a year by retiring three vendor contracts" in user and "Cut cost by $2M" in user
+    url = f"/api/workspace/resumes/{draft['id']}/sections/m-5/suggest"
+    ctc = ai_client.post(url, headers=H(), json={"mode": "answer", "answer": "My CTC is 40 LPA"})
+    package = ai_client.post(url, headers=H(), json={"mode": "answer", "answer": "my current package is 41"})
+    assert ctc.status_code == 422 and (package.status_code, package.json()) == (422, ctc.json())
+    assert [s["purpose"] for s in seen] == ["tailor"]
+
+
 def test_prompt_prefers_public_wording_and_labels_status(ai_client, monkeypatch):
     _, draft = _draft(ai_client)
     made = ai_client.post("/api/workspace/evidence", headers=H(), json={
