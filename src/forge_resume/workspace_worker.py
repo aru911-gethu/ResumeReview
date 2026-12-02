@@ -70,6 +70,8 @@ def run_forever(worker: str, stop: threading.Event) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
+    from . import workspace_handlers
+    workspace_handlers.register_all()   # UC-10 R4: the same set as the web process
     parser = argparse.ArgumentParser(prog="forge_resume.workspace_worker")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("run")

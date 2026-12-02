@@ -339,7 +339,7 @@ export function SettingsOpsPage({ id }: { id?: string }) {
   const provider = obj(obj(caps.data).provider)
   const handlers: Handler[] = arr(obj(ops.data).handlers).map((h) => {
     const o = obj(h)
-    return { kind: str(o.kind), usesModel: o.uses_model === true, enabled: o.enabled === true, maxAttempts: typeof o.max_attempts === "number" ? o.max_attempts : null }
+    return { kind: str(o.kind), usesModel: o.uses_model === true, enabled: o.enabled === true, purpose: str(o.purpose) || null, maxAttempts: typeof o.max_attempts === "number" ? o.max_attempts : null }
   }).filter((h) => h.kind)
 
   return (
@@ -406,7 +406,7 @@ export function SettingsOpsPage({ id }: { id?: string }) {
             </tbody>
           </table>
         )}
-        <TaskLauncher handlers={handlers} loaded={!!ops.data} onCreated={() => void tasks.reload()} />
+        <TaskLauncher handlers={handlers} loaded={!!ops.data} modelReason={str(obj(obj(ops.data).model_jobs).reason)} onCreated={() => void tasks.reload()} />
       </section>
 
       <PilotNumbers />
@@ -468,7 +468,7 @@ function PilotNumbers() {
   )
 }
 
-type Handler = { kind: string; usesModel: boolean; enabled: boolean; maxAttempts: number | null }
+type Handler = { kind: string; usesModel: boolean; enabled: boolean; purpose: string | null; maxAttempts: number | null }
 
 const CANCELLABLE = new Set(["queued", "running", "awaiting_input"])
 
@@ -503,7 +503,7 @@ function TaskCancel({ task, onChanged }: { task: Rec; onChanged: () => void }) {
   )
 }
 
-function TaskLauncher({ handlers, loaded, onCreated }: { handlers: Handler[]; loaded: boolean; onCreated: () => void }) {
+function TaskLauncher({ handlers, loaded, modelReason, onCreated }: { handlers: Handler[]; loaded: boolean; modelReason: string; onCreated: () => void }) {
   const [kind, setKind] = useState("")
   const [inputs, setInputs] = useState("")
   const [error, setError] = useState<WsError | null>(null)
@@ -512,8 +512,9 @@ function TaskLauncher({ handlers, loaded, onCreated }: { handlers: Handler[]; lo
   const [idemKey, setIdemKey] = useState(() => crypto.randomUUID())
   if (!loaded) return <p className="ws-hint">Task handlers are listed once operations load.</p>
   if (handlers.length === 0) return <p className="ws-hint">No task handlers are registered for manual start.</p>
-  const startable = handlers.filter((h) => h.enabled && !h.usesModel)
-  const blocked = handlers.filter((h) => !h.enabled || h.usesModel)
+  // UC-10 R4: a model task is offered when the server says it may run now (granted purpose, AI on).
+  const startable = handlers.filter((h) => h.enabled)
+  const blocked = handlers.filter((h) => !h.enabled)
   async function start() {
     setBusy(true)
     setError(null)
@@ -544,7 +545,7 @@ function TaskLauncher({ handlers, loaded, onCreated }: { handlers: Handler[]; lo
     {blocked.length > 0 && (
       <ul className="ws-health">
         {blocked.map((h) => (
-          <li key={h.kind}><StatusTag status="disabled" label={h.usesModel ? "needs model — blocked" : "disabled"} /> <span className="ws-mono">{h.kind}</span></li>
+          <li key={h.kind}><StatusTag status="disabled" label={h.usesModel ? "needs AI — blocked" : "disabled"} /> <span className="ws-mono">{h.kind}</span>{h.usesModel && <span className="ws-min"> {h.purpose ? (modelReason || "this task is not granted").replace(/_/g, " ") : "no AI purpose registered"}</span>}</li>
         ))}
       </ul>
     )}

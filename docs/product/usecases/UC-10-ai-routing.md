@@ -59,7 +59,17 @@ or another provider on its own.
 - Tests: `tests/test_ai_routing.py` (R2), including the test-gap additions.
 
 ### R4 AI work in the background queue
-To be filled in when R4 lands.
+- A handler registered with `uses_model=True` and a `purpose` may run when the owner's AI is on and the grant
+  allows that purpose and its data classes (`workspace_ops._model_block`); without a purpose it stays refused.
+  The check runs at enqueue (409 with the code) and again at execute (the grant may have changed).
+- The worker binds the task's own owner (`workspace_ai.bind`) around the handler and clears it after; a
+  gateway block (`blocked_budget` and others) fails the task with its code and is not retried. A model task
+  whose lease was lost still goes to `awaiting_input` (`paid_call_outcome_unknown`), never retried blindly.
+- `workspace_handlers.register_all()` is the one place real handlers are registered; the web process and the
+  worker both call it. R4 registers none (S2.3 and S2.4 do).
+- Operations report `model_jobs` from the owner's AI state; the task launcher offers a model task when the
+  server says it may run, and otherwise shows the reason.
+- Tests: `tests/test_workspace_ops.py` (R4 block).
 
 ### R3 Providers other than Anthropic
 Not built: needs owner decision O6.

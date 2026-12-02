@@ -25,7 +25,7 @@ from typing import Callable
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import usersettings, workspace_render
+from . import llm, usersettings, workspace_render
 from . import workspace_store as store
 from .config import settings
 from .workspace_store import DomainError
@@ -62,27 +62,47 @@ class Handler:
     fn: Callable[[int, list[str], dict], dict]
     uses_model: bool
     max_attempts: int
+    purpose: str | None = None          # UC-10 R4: a model handler runs only for a granted purpose
 
 
 _HANDLERS: dict[str, Handler] = {}
 
 
 def register_handler(kind: str, fn: Callable[[int, list[str], dict], dict], *,
-                     uses_model: bool = False, max_attempts: int = 3) -> None:
+                     uses_model: bool = False, max_attempts: int = 3, purpose: str | None = None) -> None:
     if not _KIND.fullmatch(kind):
         raise ValueError("invalid task kind")
     if not 1 <= max_attempts <= MAX_ATTEMPTS_CAP:
         raise ValueError(f"max_attempts must be 1..{MAX_ATTEMPTS_CAP}")
-    _HANDLERS[kind] = Handler(fn, uses_model, max_attempts)
+    _HANDLERS[kind] = Handler(fn, uses_model, max_attempts, purpose)
 
 
 def unregister_handler(kind: str) -> None:
     _HANDLERS.pop(kind, None)
 
 
-def registered_kinds() -> list[dict]:
-    return [{"kind": k, "uses_model": h.uses_model, "enabled": not h.uses_model, "max_attempts": h.max_attempts}
+def registered_kinds(owner: int | None = None) -> list[dict]:
+    return [{"kind": k, "uses_model": h.uses_model, "purpose": h.purpose, "max_attempts": h.max_attempts,
+             "enabled": _model_block(owner, h) is None if owner is not None else not h.uses_model}
             for k, h in sorted(_HANDLERS.items())]
+
+
+def _model_block(owner: int, handler: Handler) -> str | None:
+    """UC-10 R4: None when this owner may run this model handler now, else the block code."""
+    if not handler.uses_model:
+        return None
+    if handler.purpose is None:
+        return "blocked_egress_not_configured"
+    from . import workspace_ai
+    state = workspace_ai.ai_state(owner)
+    if state != "enabled":
+        return state
+    grant = workspace_ai.get_grant(owner)["data"]
+    required = workspace_ai.PURPOSES.get(handler.purpose)
+    if (required is None or handler.purpose not in grant.get("purposes", [])
+            or not required <= set(grant.get("data_classes", []))):
+        return "blocked_data_class_not_permitted"
+    return None
 
 
 # --- storage ---------------------------------------------------------------------------
@@ -183,8 +203,8 @@ def enqueue(owner: int, kind: str, input_ids: list[str], idempotency_key: str,
     if not isinstance(kind, str) or kind not in _HANDLERS:
         raise DomainError(400, "unknown task kind")
     handler = _HANDLERS[kind]
-    if handler.uses_model:
-        raise DomainError(409, "blocked_egress_not_configured")
+    if (code := _model_block(owner, handler)) is not None:
+        raise DomainError(409, code)
     if (not isinstance(input_ids, list) or len(input_ids) > 50
             or not all(isinstance(i, str) and _INPUT_ID.fullmatch(i) for i in input_ids)):
         raise DomainError(400, "input_ids must be up to 50 record ids")
@@ -344,8 +364,8 @@ def execute(task: dict, worker: str, now: Callable[[], datetime] = lambda: _utc(
     handler = _HANDLERS.get(data["operation"])
     if handler is None:
         return settle("failed", "handler_not_registered")
-    if handler.uses_model:
-        return settle("failed", "blocked_egress_not_configured")
+    if (code := _model_block(owner, handler)) is not None:      # the grant may have changed since enqueue
+        return settle("failed", code)
     conn = _connect()
     try:
         leased = conn.execute(_LEASED, (task["id"], worker, attempt)).fetchone()
@@ -359,7 +379,17 @@ def execute(task: dict, worker: str, now: Callable[[], datetime] = lambda: _utc(
     if not owned:
         return settle("failed", "input_not_found")
     try:
-        result = handler.fn(owner, list(data["input_ids"]), {"id": task["id"], "attempt": attempt})
+        if handler.uses_model:
+            from . import auth, workspace_ai
+            user = auth.get_user(owner)
+            if user is None:
+                return settle("failed", "owner_not_found")
+            workspace_ai.bind(owner, user.role)          # the task's own owner, never another user's grant
+        try:
+            result = handler.fn(owner, list(data["input_ids"]), {"id": task["id"], "attempt": attempt})
+        finally:
+            if handler.uses_model:
+                llm.clear_context()
         ids = result.get("result_ids", []) if isinstance(result, dict) else None
         if not isinstance(ids, list) or not all(isinstance(i, str) and _INPUT_ID.fullmatch(i) for i in ids):
             raise ValueError("handler returned invalid result_ids")
@@ -368,6 +398,8 @@ def execute(task: dict, worker: str, now: Callable[[], datetime] = lambda: _utc(
         if attempt < data["max_attempts"]:
             return settle("queued", code, run_after=now() + _backoff(attempt))
         return settle("failed", "retries_exhausted")
+    except llm.EgressBlocked as err:                    # final: a paid call is never retried blindly
+        return settle("failed", err.code)
     except DomainError as err:
         return settle("failed", f"domain_error_{err.status}")
     except Exception as err:  # the class name only: messages may contain user content
@@ -719,10 +751,12 @@ def operations(owner: int) -> dict:
         journal = conn.execute("PRAGMA journal_mode").fetchone()[0]
     backup = last_backup()
     custody = key_custody()
+    from . import workspace_ai
+    state = workspace_ai.ai_state(owner)
     return {
         "storage": {"workspace_schema": store.SCHEMA_VERSION, "ops_schema": OPS_SCHEMA, "journal_mode": journal},
-        "tasks": counts, "handlers": registered_kinds(), "worker": worker_state(),
-        "model_jobs": {"enabled": False, "reason": "blocked_egress_not_configured"},
+        "tasks": counts, "handlers": registered_kinds(owner), "worker": worker_state(),
+        "model_jobs": {"enabled": state == "enabled", "reason": None if state == "enabled" else state},
         "backup": {"last": backup, "state": _backup_state(backup, custody),
                    "blockers": custody["blockers"], "restore_drill_recorded": False, "http_restore": False},
         "key_custody": custody,

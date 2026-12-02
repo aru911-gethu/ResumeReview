@@ -318,3 +318,130 @@ def test_manifest_cannot_hide_encrypted_keys(tmp_path):
 
     report = ops.validate_backup(_rewrite(archive, tmp_path / "lie.zip", lie))
     assert not report["valid"] and "manifest_completeness_mismatch" in report["issues"]
+
+
+# --- UC-10 R4: AI work in the background queue ----------------------------------------------------
+
+from types import SimpleNamespace
+
+from pydantic import BaseModel
+
+from forge_resume import llm, usersettings, workspace_ai, workspace_handlers
+
+
+class _Out(BaseModel):
+    a: int
+
+
+def _grant(monkeypatch, purposes=("fit",), enabled=True, revoked=False, request_cap=5):
+    monkeypatch.setattr(usersettings, "get_api_key", lambda uid: "owner-key")
+    monkeypatch.setattr(auth, "get_user", lambda uid: auth.User(id=uid, username=f"u{uid}", role="user"))
+    existing = workspace_ai.get_grant(1)
+    data = {"enabled": enabled, "purposes": list(purposes), "data_classes": ["jd_public", "career_private"],
+            "daily_request_cap": request_cap, "daily_token_cap": 100_000, "actor": 1,
+            "granted_at": store.now(), "revoked_at": store.now() if revoked else None}
+    if existing:
+        return store.update(1, workspace_ai.GRANT, existing["id"], existing["revision"], data)
+    return store.create(1, workspace_ai.GRANT, data)
+
+
+def _fake_sdk(monkeypatch):
+    calls = []
+
+    def create(**kw):
+        calls.append(kw)
+        return SimpleNamespace(content=[SimpleNamespace(text='{"a": 1}')], usage=SimpleNamespace(input_tokens=1, output_tokens=1))
+
+    monkeypatch.setattr(llm, "_client", lambda: SimpleNamespace(messages=SimpleNamespace(create=create)))
+    return calls
+
+
+def test_model_task_with_purpose_enqueues_when_granted(monkeypatch):
+    _grant(monkeypatch)
+    ops.register_handler("test.ai", lambda *a: {"result_ids": []}, uses_model=True, purpose="fit", max_attempts=1)
+    task, created = ops.enqueue(1, "test.ai", [], "key-000001")
+    assert created and task["data"]["state"] == "queued"
+
+
+def test_model_task_blocked_codes(monkeypatch):
+    ops.register_handler("test.ai", lambda *a: {"result_ids": []}, uses_model=True, purpose="fit", max_attempts=1)
+    monkeypatch.setattr(usersettings, "get_api_key", lambda uid: "owner-key")
+    with pytest.raises(DomainError) as err:
+        ops.enqueue(1, "test.ai", [], "key-000001")
+    assert (err.value.status, err.value.detail) == (409, "blocked_egress_not_configured")
+    _grant(monkeypatch, enabled=False, revoked=True)
+    with pytest.raises(DomainError) as err:
+        ops.enqueue(1, "test.ai", [], "key-000002")
+    assert err.value.detail == "blocked_egress_revoked"
+    _grant(monkeypatch, purposes=("research",))
+    with pytest.raises(DomainError) as err:
+        ops.enqueue(1, "test.ai", [], "key-000003")
+    assert err.value.detail == "blocked_data_class_not_permitted"
+
+
+def test_model_task_rechecks_grant_at_execute(monkeypatch):
+    ran = []
+    _grant(monkeypatch)
+    ops.register_handler("test.ai", lambda *a: ran.append(a) or {"result_ids": []}, uses_model=True, purpose="fit",
+                         max_attempts=1)
+    task, _ = ops.enqueue(1, "test.ai", [], "key-000001")
+    _grant(monkeypatch, enabled=False, revoked=True)
+    assert ops.execute(ops.claim("w"), "w") == "failed"
+    data = ops.get_task(1, task["id"])["data"]
+    assert data["error_code"] == "blocked_egress_revoked" and ran == []
+
+
+def test_model_task_runs_with_owner_context_and_clears_it(monkeypatch):
+    _grant(monkeypatch)
+    sdk = _fake_sdk(monkeypatch)
+    seen = []
+
+    def handler(owner, ids, task):
+        seen.append(llm._owner())
+        llm.call_json("s", "u", _Out, purpose="fit")
+        return {"result_ids": []}
+
+    ops.register_handler("test.ai", handler, uses_model=True, purpose="fit", max_attempts=1)
+    task, _ = ops.enqueue(1, "test.ai", [], "key-000001")
+    assert ops.execute(ops.claim("w"), "w") == "succeeded"
+    assert seen == [1] and llm._owner() is None and len(sdk) == 1
+    assert len(store.list_records(1, workspace_ai.MODEL_CALL)) == 1
+
+
+def test_model_task_budget_block_is_final(monkeypatch):
+    _grant(monkeypatch, request_cap=1)
+    _fake_sdk(monkeypatch)
+
+    def handler(owner, ids, task):
+        llm.call_json("s", "u", _Out, purpose="fit")
+        llm.call_json("s", "u", _Out, purpose="fit")
+        return {"result_ids": []}
+
+    ops.register_handler("test.ai", handler, uses_model=True, purpose="fit", max_attempts=3)
+    task, _ = ops.enqueue(1, "test.ai", [], "key-000001")
+    assert ops.execute(ops.claim("w"), "w") == "failed"
+    data = ops.get_task(1, task["id"])["data"]
+    assert data["state"] == "failed" and data["error_code"] == "blocked_budget"
+    assert ops.claim("w2") is None
+
+
+def test_operations_model_jobs_follow_the_grant(monkeypatch):
+    monkeypatch.setattr(usersettings, "get_api_key", lambda uid: "owner-key")
+    assert ops.operations(1)["model_jobs"] == {"enabled": False, "reason": "blocked_egress_not_configured"}
+    _grant(monkeypatch)
+    ops.register_handler("test.ai", lambda *a: {"result_ids": []}, uses_model=True, purpose="fit", max_attempts=1)
+    out = ops.operations(1)
+    assert out["model_jobs"] == {"enabled": True, "reason": None}
+    row = next(h for h in out["handlers"] if h["kind"] == "test.ai")
+    assert row["enabled"] is True and row["purpose"] == "fit"
+
+
+REGISTERED_KINDS: list[str] = []          # update in the step that adds a real handler (S2.3, S2.4)
+
+
+def test_register_all_is_repeatable():
+    for kind in [k["kind"] for k in ops.registered_kinds()]:
+        ops.unregister_handler(kind)
+    workspace_handlers.register_all()
+    workspace_handlers.register_all()
+    assert [k["kind"] for k in ops.registered_kinds()] == REGISTERED_KINDS
