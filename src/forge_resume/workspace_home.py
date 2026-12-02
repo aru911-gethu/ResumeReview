@@ -57,9 +57,9 @@ def capabilities(owner: int | None = None):
     }
 
 
-QUEUE_KINDS = ("release_stale", "fact_blocks_release", "draft_needs_decisions", "role_needs_confirmation",
-               "fit_not_assessed", "pdf_needs_approval", "release_not_applied", "facts_to_review",
-               "inbox_new", "source_check_failed")                 # UC-11 S2.6: after the UC-09 kinds
+QUEUE_KINDS = ("release_stale", "interview_prep", "fact_blocks_release", "draft_needs_decisions",
+               "role_needs_confirmation", "fit_not_assessed", "pdf_needs_approval", "release_not_applied",
+               "facts_to_review", "inbox_new", "source_check_failed")   # UC-11 S2.6: after the UC-09 kinds
 QUEUE_LIMIT = 30
 CLOSED_STAGES = {"rejected", "withdrawn"}
 REVIEW_STATUSES = ("staged", "proposed", "needs_clarification")
@@ -88,6 +88,25 @@ def _discovery_items(owner: int, item) -> list[dict]:
             out.append(item("source_check_failed", f"Source check failed: {source['data'].get('name')}",
                             str(source["data"].get("last_error") or "the latest run failed"),
                             "#/opportunities/discovery/sources", source["id"], source["data"].get("last_attempt_at") or ""))
+    return out
+
+
+def _interview_items(owner: int, applications: list[dict], role_title, item) -> list[dict]:
+    """UC-12 S3.4: an application at shortlisted or interviewing with no current pack, or with one and no attempt."""
+    from . import workspace_interview as interview
+
+    practised = {a["data"]["pack_id"] for a in store.list_records(owner, interview.ATTEMPT)}
+    out = []
+    for application in applications:
+        if application["data"]["stage"] not in interview.PACK_STAGES:
+            continue
+        pack = interview.current_pack(owner, application["id"])
+        if pack is not None and pack["id"] in practised:
+            continue
+        rid = application["data"]["package"]["opportunity"]["id"]
+        out.append(item("interview_prep", f"Prepare for your interview: {role_title(rid)}",
+                        "Build your interview pack." if pack is None else "Start your mock interview.",
+                        f"#/opportunities/{rid}/interview", application["id"], application["updated_at"]))
     return out
 
 
@@ -161,6 +180,7 @@ def queue(owner: int, records: dict) -> tuple[list[dict], bool]:
         items.append(item("facts_to_review", "Review your facts",
                           f"{len(waiting)} fact{'' if len(waiting) == 1 else 's'} waiting for your review.",
                           "#/evidence", None, min(e["updated_at"] for e in waiting), len(waiting)))
+    items.extend(_interview_items(owner, apps, role_title, item))
     items.extend(_discovery_items(owner, item))
     items.sort(key=lambda i: (QUEUE_KINDS.index(i["kind"]), i["_at"]))
     for i in items:

@@ -3,7 +3,6 @@
 One walk, run twice: with AI off, and with the model mocked. Every repeatable action is clicked twice.
 Steps refer to docs/product/usecases/UC-12-shortlist-to-interview.md.
 """
-import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -109,7 +108,6 @@ def walk(client, prompts):
     assert "interview_prep" not in kinds
 
 
-@pytest.mark.xfail(strict=True, reason="UC-12 in progress")
 def test_shortlist_to_mock_interview_ai_off(monkeypatch):
     def refuse(*args, **kwargs):
         raise AssertionError("no model call with AI off")
@@ -118,7 +116,6 @@ def test_shortlist_to_mock_interview_ai_off(monkeypatch):
     walk(_client(monkeypatch), None)
 
 
-@pytest.mark.xfail(strict=True, reason="UC-12 in progress")
 def test_shortlist_to_mock_interview_ai_mocked(monkeypatch):
     prompts: list[str] = []
 

@@ -141,4 +141,14 @@ triage and the inbox in rank order, offline evidence overlap and an optional cac
 reorders, the daily check through the queue (`forge discover-run`; the owner creates the scheduler entry), and
 prepare up to 5 selected rows (O11) into unconfirmed roles. Both end-to-end tests pass; reviews pending.
 
-Last updated: 2026-12-02 (UC-09 to UC-11 built; awaiting owner review).
+## 11. UC-12 shortlist to mock interview (2026-12-02)
+
+UC-12 built on `build/uc12b` (S3.1 to S3.4): the owner records `shortlisted` (never automatic, O7 default); an
+interview pack from the PDF that was sent and its JD confirmation (template with no model, or the model behind the
+grant), talking points only from usable facts; the owner's company notes; a mock interview with append-only
+attempts, the owner's own verdict (works with AI off) and AI feedback with a server check of numbers no cited fact
+states; save an answer as a staged, private fact; Today asks for interview prep until practice starts. No score,
+no hiring prediction, no stage change. Both end-to-end tests pass; the mock interview screen was written but not
+built or linted (no Node on the build machine); reviews pending. Still open: O7 and the rest of UC-12 gap 11.
+
+Last updated: 2026-12-02 (UC-09 to UC-12 built; awaiting owner review).

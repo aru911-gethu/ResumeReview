@@ -28,6 +28,16 @@ Full suite **619 passed, 5 skipped**. Spec and evidence: `usecases/UC-08-resume-
 | Release rule | **Changed (D-12)**: picking approves; numbers must be grounded in the line or a cited fact |
 | Next | Career Evidence as an AI interview plus a read-only graph (the AI walks through the 120 facts); scraper adapters (Apify, Firecrawl) plus a daily `forge discover-run` via Task Scheduler; Learning and Practice fed from the graphs |
 
+## Update 2026-12-02 (UC-12 shortlist to mock interview)
+Spec: `usecases/UC-12-shortlist-to-interview.md`. Its end-to-end test passes with AI off and with the model mocked;
+the full suite was not run in this step, and the mock interview screen was not built or linted (no Node here).
+| Item | PRD | State |
+|---|---|---|
+| `shortlisted` stage with history, recorded only by the owner | AP-02 | **Done** (S3.1) |
+| Interview pack from the PDF that was sent and its JD confirmation; talking points only from usable facts, none on a gap | PQ-01 | **Partial** (S3.2 template, S3.3 model behind the grant): a work interview mode only |
+| Mock interview: append-only attempts, reveal recorded, the owner's own verdict with AI off, AI feedback that cites facts and a server check of unsupported numbers; no score | PQ-05, PQ-06, PQ-07 | **Partial** (S3.4): no grading; attempts never feed the learning assessment; no browser or live AI walk |
+| An answer becomes a fact only on request, staged and private, naming its attempt | PQ-09, CE-07 | **Done** (S3.4 save-as-fact) |
+
 ## The main gap: the existing app was not folded in
 
 The PRD says to extend the existing app (PRD §1, §3). TECHNICAL-DESIGN §3.1 gives each old component a new
@@ -42,7 +52,7 @@ home, and §13 migrates the old data, after which the legacy UI retires. None of
 | `ingest.py` requirement extraction | JD intake (JD-01/03) | Requirements are typed in by hand |
 | `profile.py` | Source artifact + staged CE claims | **Done (UC-02, 2026-11-30)**: 19 staged private facts; Amazon end date missing (flagged); contact details stay in the account |
 | Today screen (S01) | Next actions for pending work | **Done (UC-03)**: shows staged facts, unconfirmed roles and undecided draft sections |
-| `interview.py` | Practice (PQ) | Not moved |
+| `interview.py` | Practice (PQ) | Not moved; the workspace has its own interview pack and mock interview (UC-12, `workspace_interview.py`) |
 | `upskill.py`, `graph.py` | Learning graph / Bridge | Not moved |
 | `research.py` | Owner-scoped task (OD) | Not moved |
 | `finalize.py` DOCX | RS-13 from the shared model | Not moved |

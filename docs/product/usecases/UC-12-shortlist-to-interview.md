@@ -1,7 +1,7 @@
 # UC-12 From shortlist to mock interview
 
 PRD refs: BUILD-SPEC-2026-12-01 section 7 (Slice 3). Builds on UC-09 (release, application, job page, Today) and
-UC-10 (routing). Oracle: `tests/test_uc12_interview.py`, marked `xfail(strict=True)` until S3.4.
+UC-10 (routing). Oracle: `tests/test_uc12_interview.py`; passes since S3.4.
 
 ## Goal
 When the owner records that an employer shortlisted them, the app builds an interview pack from the exact PDF
@@ -102,7 +102,35 @@ Existing tests that could be affected: `test_workspace_ui_contract.py::test_stag
   `test_owner_notes_need_if_match_and_stay_the_owners`, `test_interview_feedback_purpose_is_in_the_interview_area`;
   `test_ai_consent.py::test_catalogue` gains `interview_feedback`.
 ### S3.4 The mock interview
-To be filled in when S3.4 lands.
+- An attempt (`interview_attempt`) is `{pack_id, question_id, sequence, pack_sequence, answer, duration_seconds,
+  revealed, created_at, actor, self_review, ai_feedback}`. POST `/interview-packs/{id}/attempts` gives 201; 409 on a
+  superseded pack; 422 for a blank answer or a question not in the pack. Append-only: a retry is a new attempt with
+  the next `sequence`, and the answer never changes. GET lists the pack's attempts oldest first (gap 18).
+- Self-review (`strong`, `ok` or `weak`, optional note) with If-Match writes the owner's own judgement onto the
+  attempt; a later one replaces it and the record history keeps both. It works with AI off and is the AI-off path
+  of this step (gap 19).
+- Feedback (purpose `interview_feedback`, no transaction open) sends the question (pay wording withheld), the talking
+  points whose facts are sent (`[P<i>]`), the fact block of `tailor._prompt_facts` and the answer, inside
+  `<question>` and `<answer>`; an answer that states the owner's pay gives 422 and nothing is sent (gap 21). The
+  reply is cleaned by code: point numbers and fact IDs only of what was sent; a model quote only when it is in the
+  answer; a suggestion or reason with pay, an instruction, hiring odds or an unsourced number is dropped. The server
+  runs `tailor.ungrounded_numbers(answer, "", cited)` over the question's basis and talking-point facts and the sent
+  facts the model names, and adds a claim with the answer's sentence for each number no kept claim quotes (gap 24).
+  Stored with `model_call_id` and `fact_ids_sent`; the next click returns it (`replayed: true`, no call) unless
+  `force`. A blocked call is the gateway's 403 with the code; a failed call or an invalid reply gives 502
+  `model_error_<Class>` and stores nothing (gap 20).
+- Save-as-fact `{title, text}` creates a staged, private fact through `career._create_evidence` with
+  `origin: {kind: "interview_attempt", attempt_id, pack_id, question_id}` (gap 22); the attempt is not changed.
+- No score, no hiring prediction, no readiness percentage. Attempts are not `practice_attempt` records and never
+  reach `workspace_learning.assessment`; nothing changes an application stage.
+- Today: `interview_prep` right after `release_stale`, one per application at `shortlisted` or `interviewing` with
+  no current pack ("Build your interview pack.") or with a current pack and no attempt on it ("Start your mock
+  interview."), href `#/opportunities/<id>/interview` (gap 23).
+- Tests (`tests/test_workspace_interview_attempts.py`): `test_attempts_are_append_only_and_owner_scoped`,
+  `test_self_review_works_with_ai_off`, `test_feedback_flags_numbers_not_in_cited_facts`,
+  `test_feedback_prompt_has_no_pay`, `test_feedback_is_one_call_then_replayed`,
+  `test_save_as_fact_creates_a_staged_private_fact`, `test_interview_attempts_do_not_change_learning_assessment`,
+  `test_today_asks_for_interview_prep_until_practice_starts`. The oracle passes with AI off and with the model mocked.
 
 ## Spec gaps (from the two planning views)
 1. Line numbers are stale (UC-09 to UC-11 landed first); functions are found by name.
@@ -139,3 +167,19 @@ To be filled in when S3.4 lands.
     if still blocked, the same template pack is returned. `force` always rebuilds.
 17. S3.3: notes go on the current pack only (409 on a superseded one) and are carried to the next pack. The model
     may write `company` questions; it is sent nothing about the company, and the guard forbids company facts.
+18. S3.4: attempts also store `actor` and `pack_sequence` (all attempts on the pack, in order). The store clock can
+    give two attempts the same timestamp, so the list is ordered by `pack_sequence`, not by time.
+19. S3.4: feedback has no deterministic stand-in. Per the rule "never catch `EgressBlocked` in a route", a blocked
+    call is the gateway's 403 with the code, and the owner's self-review is the AI-off path; the job page offers "Get
+    AI feedback" only when AI is on. The route does not pre-check `ai_state`: the gateway decides (the oracle mocks
+    `call_json` with no grant).
+20. S3.4: the step gives feedback no body; it takes an optional `{force}` (section 9: a model route replays unless
+    `force: true`). A failed call or an invalid reply stores nothing, so the next click tries again (one call each).
+21. S3.4: an answer that states the owner's pay is refused before the call (422), as `tailor.suggest` does; the
+    answer cannot be edited, so the owner answers again. The question is withheld when `has_pay` or `owner_pay` holds
+    (it can carry employer text or a résumé line).
+22. S3.4: "source noting the attempt ID": `_create_evidence` builds the immutable `source` itself, so the attempt is
+    named in a sibling `origin` key (through `extra`) and `workspace_career` is not changed.
+23. S3.4: only attempts on the current pack count for Today; after a new pack, `interview_prep` asks again.
+24. S3.4: a server claim quotes the sentence of the answer that holds the number, one claim per number; a kept model
+    claim whose quote holds the number stands instead.
