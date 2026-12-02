@@ -3,10 +3,12 @@
 One walk, run twice: with AI off, and with the model mocked. Every repeatable action is clicked twice.
 Steps refer to docs/product/usecases/UC-12-shortlist-to-interview.md.
 """
+import re
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from forge_resume import llm, workspace_ai, workspace_career as career, workspace_fit as fit
+from forge_resume import llm, usersettings, workspace_ai, workspace_career as career, workspace_fit as fit
 from forge_resume import workspace_home as home, workspace_store as store, workspace_tailor as tailor
 from test_workspace_career import FakeRenderer
 from test_workspace_fit import MASTER, H, W, _fact, _match, _patch_line, _release, _role, _user
@@ -82,6 +84,22 @@ def walk(client, prompts):
         assert q["basis"]["fact_ids"] == [fact["id"]] and q["talking_points"]
         assert all(p["fact_ids"] == [fact["id"]] for p in q["talking_points"])
     assert "7 vendor" not in str(pack)
+    if prompts is not None:                         # AI only: one call for a model pack; the practice uses it
+        model = client.post(url, headers=H(), json={"producer": "model"})
+        model_again = client.post(url, headers=H(), json={"producer": "model"})
+        assert (model.status_code, model_again.status_code) == (201, 200) and len(prompts) == 1
+        pack = model.json()
+        assert model_again.json()["id"] == pack["id"] and model_again.json()["created"] is False
+        data = _ok(client.get(url, headers=H()))["data"]
+        assert data["producer"] == "model" and data["release_id"] == rel["id"] and data["model_call_id"] is None
+        assert data["fact_ids_sent"] == re.findall(r"^\[(\S+)\] \((?:confirmed|unconfirmed)\)", prompts[0], re.M)
+        assert fact["id"] in data["fact_ids_sent"]
+        sent_lines = prompts[0].split("<resume_lines>\n", 1)[1].split("\n</resume_lines>", 1)[0]
+        assert "4 engineering teams" in sent_lines and "7 vendor" not in sent_lines and "9 platform" not in sent_lines
+        for q in (q for q in data["questions"] if q["group"] == "resume_line"):
+            assert q["basis"]["fact_ids"] == [fact["id"]] and q["talking_points"]
+            assert all(p["fact_ids"] == [fact["id"]] for p in q["talking_points"])
+        assert "resume_line" in {q["group"] for q in data["questions"]} and "7 vendor" not in str(data)
 
     # 4. the mock interview: attempts are append-only; the owner's own review works with AI off
     first_q = data["questions"][0]["id"]
@@ -103,6 +121,11 @@ def walk(client, prompts):
         claims = out["data"]["ai_feedback"]["unsupported_claims"]
         assert any("30" in c["quote"] for c in claims)
         assert "40 LPA" not in "\n".join(prompts) and "CTC" not in "\n".join(prompts)
+        again = _ok(client.post(f"{W}/interview-attempts/{one['id']}/feedback", headers=H()))
+        assert out["replayed"] is False and again["replayed"] is True and len(prompts) == 2
+        stored = _ok(client.get(f"{W}/interview-packs/{pack['id']}/attempts", headers=H()))[0]["data"]["ai_feedback"]
+        assert again["data"]["ai_feedback"] == stored == out["data"]["ai_feedback"]
+        assert stored["model_call_id"] is None and stored["fact_ids_sent"] == [fact["id"]]
 
     # 6. an answer becomes a fact only on request, staged and private
     saved = _ok(client.post(f"{W}/interview-attempts/{one['id']}/save-as-fact", headers=H(),
@@ -129,12 +152,28 @@ def test_shortlist_to_mock_interview_ai_off(monkeypatch):
 
 def test_shortlist_to_mock_interview_ai_mocked(monkeypatch):
     prompts: list[str] = []
+    calls: dict[str, int] = {}
 
     def fake(system, user, schema, *, purpose=None):
-        assert store._active.get() is None and purpose == "interview_feedback"
+        assert store._active.get() is None and purpose in ("interview", "interview_feedback")
         prompts.append(system + "\n" + user)
+        calls[purpose] = calls.get(purpose, 0) + 1
+        if purpose == "interview":
+            led = re.search(r"^\[(\S+)\] \(confirmed\) Led incident reviews", user, re.M).group(1)
+            point = {"text": "Led incident reviews across 4 engineering teams", "fact_ids": [led]}
+            return schema.model_validate({"questions": [
+                {"group": "role", "text": "How did you run incident reviews across 4 engineering teams?",
+                 "requirement_index": 0, "fact_ids": [led], "talking_points": [point]},
+                {"group": "resume_line", "text": "Walk me through the 4 engineering teams on your résumé.",
+                 "section_id": "m-2", "fact_ids": [led], "talking_points": [point]}]})
         return schema.model_validate({"covered_points": [], "missing_points": [], "unsupported_claims": [],
                                       "suggestions": ["Say what you measured."], "fact_ids": []})
 
     monkeypatch.setattr(llm, "call_json", fake)
-    walk(_client(monkeypatch), prompts)
+    monkeypatch.setattr(usersettings, "get_api_key", lambda uid: "owner-key")
+    client = _client(monkeypatch)
+    _ok(client.put(f"{W}/ai", headers=H(), json={
+        "enabled": True, "purposes": ["interview", "interview_feedback"],
+        "data_classes": ["jd_public", "career_private", "answers"], "daily_request_cap": 5, "daily_token_cap": 100_000}))
+    walk(client, prompts)
+    assert calls == {"interview": 1, "interview_feedback": 1}

@@ -10,6 +10,7 @@ from forge_resume import llm, workspace_ai, workspace_career as career, workspac
 from forge_resume import workspace_home as home, workspace_interview as interview
 from forge_resume import workspace_store as store, workspace_tailor as tailor
 from forge_resume.config import settings
+from test_ai_consent import owner_ctx, sdk  # noqa: F401
 from test_workspace_career import FakeRenderer
 from test_workspace_fit import MASTER, H, W, _fact, _match, _patch_line, _release, _role, _user
 
@@ -176,6 +177,28 @@ def test_template_pack_makes_no_model_call(client, monkeypatch):
     assert store.list_records(1, "model_call") == []
     text = str(made).lower()
     assert "probability" not in text and "score" not in text and "%" not in text
+
+
+def test_no_grant_means_template_pack_and_blocked_feedback(client, owner_ctx, sdk):  # noqa: F811
+    from forge_resume.main import _egress_blocked
+
+    client.app.add_exception_handler(llm.EgressBlocked, _egress_blocked)
+    job = _sent(client)
+    made = _ok(client.post(_url(job), headers=H(), json={"producer": "model"}), 201)
+    data = made["data"]
+    assert data["producer"] == "template" and data["fallback_reason"] == "blocked_egress_not_configured"
+    assert data["model_call_id"] is None and data["fact_ids_sent"] == []
+    assert {q["group"] for q in data["questions"]} == set(interview.GROUPS) - {"company"}
+    attempt = _ok(client.post(f"{W}/interview-packs/{made['id']}/attempts", headers=H(), json={
+        "question_id": data["questions"][0]["id"], "answer": "I ran reviews for 4 teams.", "duration_seconds": 60,
+        "revealed": False}), 201)
+    blocked = client.post(f"{W}/interview-attempts/{attempt['id']}/feedback", headers=H())
+    assert blocked.status_code == 403, blocked.text
+    assert blocked.json()["detail"] == "blocked_egress_not_configured" and blocked.json()["message"]
+    stored = store.get(1, interview.ATTEMPT, attempt["id"])
+    assert (stored["revision"], stored["data"]) == (attempt["revision"], attempt["data"])
+    assert stored["data"]["ai_feedback"] is None
+    assert store.list_records(1, "model_call") == [] and sdk == []
 
 
 def test_gap_question_has_no_invented_talking_point(client):
