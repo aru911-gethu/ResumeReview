@@ -296,3 +296,11 @@ def test_shares_n_terms_counts_every_match_not_only_the_example_terms():
     assert line.strip().startswith("? `Shares ${Number(obj(item.evidenced_fit).matched_count ?? arr(obj(item.evidenced_fit).matched_terms).length)} terms with your facts")
     assert '` (${arr(obj(item.evidenced_fit).matched_terms).map(String).join(", ")})`' in line
     assert line.endswith(". Not an assessment.`")
+
+
+INBOX_TSX = FRONTEND / "pages" / "workspace" / "JobInboxPage.tsx"
+
+
+def test_prepare_names_the_search_the_rows_came_from():
+    text = INBOX_TSX.read_text(encoding="utf-8")
+    assert 'ws.post<{ results: Obj[] }>("/discovery/prepare", { group_ids: ids, lens: lens || lenses[0]?.id, master_id: master || null, intent_id: intentId || null })' in text

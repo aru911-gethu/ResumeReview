@@ -54,7 +54,7 @@ export function JobInboxPage({ sub }: { sub?: string }) {
   const [master, setMaster] = useState("")
   const [prepared, setPrepared] = useState<Obj[]>([])
   const prepare = (ids: string[]) => run("prepare", async () => {
-    const out = await ws.post<{ results: Obj[] }>("/discovery/prepare", { group_ids: ids, lens: lens || lenses[0]?.id, master_id: master || null })
+    const out = await ws.post<{ results: Obj[] }>("/discovery/prepare", { group_ids: ids, lens: lens || lenses[0]?.id, master_id: master || null, intent_id: intentId || null })
     setPrepared(out.results)
   })
   const aiOn = str(obj(summary.data).ai) === "enabled"
