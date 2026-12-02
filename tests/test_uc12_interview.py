@@ -1,0 +1,132 @@
+"""UC-12 shortlist to mock interview end to end (oracle). Synthetic data only.
+
+One walk, run twice: with AI off, and with the model mocked. Every repeatable action is clicked twice.
+Steps refer to docs/product/usecases/UC-12-shortlist-to-interview.md.
+"""
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from forge_resume import llm, workspace_ai, workspace_career as career, workspace_fit as fit
+from forge_resume import workspace_home as home, workspace_store as store, workspace_tailor as tailor
+from test_workspace_career import FakeRenderer
+from test_workspace_fit import MASTER, H, W, _fact, _match, _patch_line, _release, _role, _user
+
+LINE = "Program manager who runs incident reviews across 4 engineering teams."
+
+
+def _client(monkeypatch):
+    from forge_resume import workspace_interview  # lands in S3.2
+
+    fake = FakeRenderer()
+    monkeypatch.setattr(career, "_renderer", lambda: fake)
+    app = FastAPI()
+    for module in (career, tailor, fit, home, workspace_ai, workspace_interview):
+        app.include_router(module.build_router(_user))
+    return TestClient(app)
+
+
+def _ok(response, *codes):
+    assert response.status_code in (codes or (200, 201)), response.text
+    return response.json()
+
+
+def walk(client, prompts):
+    # 1. a released PDF sent with an application the owner confirmed
+    fact = _fact(client, "Led incident reviews across 4 engineering teams for the platform")
+    _fact(client, "My current CTC is 40 LPA", decision=None)
+    opp = _role(client, [{"text": "Run incident reviews", "kind": "must"},
+                         {"text": "Ten years of robotics", "kind": "must"}])
+    opp = _ok(client.post(f"{W}/opportunities/{opp['id']}/matches", headers=H(opp["revision"]), json={"matches": [
+        _match(0, "direct", [fact["id"]]), _match(1, "none", [], "real-experience")]}))
+    master = store.create(1, "master_resume", {"name": "PM", "sections": MASTER})
+    draft = _ok(client.post(f"{W}/resumes/from-master", headers=H(), json={"opportunity_id": opp["id"], "master_id": master["id"]}))
+    draft = _patch_line(client, draft, LINE, [fact["id"]])
+    rel = _release(client, draft)
+    app_rec = _ok(client.post(f"{W}/applications", headers=H(), json={
+        "opportunity_id": opp["id"], "resume_id": draft["id"], "release_id": rel["id"], "stage": "applied",
+        "confirm_applied": True}))
+    assert client.post(f"{W}/applications/{app_rec['id']}/interview-pack", headers=H(), json={}).status_code == 409
+
+    # 2. the owner records the shortlist; nothing changes a stage on its own
+    app_rec = _ok(client.patch(f"{W}/applications/{app_rec['id']}", headers=H(app_rec["revision"]),
+                               json={"stage": "shortlisted"}))
+    assert app_rec["data"]["stage"] == "shortlisted"
+    space = _ok(client.get(f"{W}/opportunities/{opp['id']}/workspace", headers=H()))
+    assert space["next_step"]["code"] == "prepare_interview"
+
+    # 3. the pack, from the PDF that was sent, twice; an edit to the draft afterwards does not change it
+    _patch_line(client, draft, "Program manager who leads 9 platform teams.", [fact["id"]])
+    url = f"{W}/applications/{app_rec['id']}/interview-pack"
+    made = client.post(url, headers=H(), json={"producer": "template"})
+    again = client.post(url, headers=H(), json={"producer": "template"})
+    assert (made.status_code, again.status_code) == (201, 200)
+    pack = made.json()
+    assert pack["created"] is True and again.json()["created"] is False and again.json()["id"] == pack["id"]
+    data = pack["data"]
+    assert data["release_id"] == rel["id"] and data["producer"] == "template" and data["model_call_id"] is None
+    groups = {q["group"] for q in data["questions"]}
+    assert {"role", "resume_line", "gap", "behavioural"} <= groups
+    lines = [q for q in data["questions"] if q["group"] == "resume_line"]
+    assert lines and "4 engineering teams" in lines[0]["text"] and "9 platform" not in str(data)
+    gap = next(q for q in data["questions"] if q["group"] == "gap")
+    assert gap["talking_points"] == []
+    for q in data["questions"]:
+        for point in q["talking_points"]:
+            assert point["fact_ids"]
+    assert "40 LPA" not in str(data)
+
+    # 4. the mock interview: attempts are append-only; the owner's own review works with AI off
+    first_q = data["questions"][0]["id"]
+    one = _ok(client.post(f"{W}/interview-packs/{pack['id']}/attempts", headers=H(), json={
+        "question_id": first_q, "answer": "I ran reviews for 4 teams and cut repeat incidents by 30 percent.",
+        "duration_seconds": 90, "revealed": False}), 201)
+    two = _ok(client.post(f"{W}/interview-packs/{pack['id']}/attempts", headers=H(), json={
+        "question_id": first_q, "answer": "Second try.", "duration_seconds": 30, "revealed": True}), 201)
+    assert (one["data"]["sequence"], two["data"]["sequence"]) == (1, 2)
+    reviewed = _ok(client.post(f"{W}/interview-attempts/{one['id']}/self-review", headers=H(one["revision"]),
+                               json={"verdict": "ok", "note": "mention the timeline"}))
+    assert reviewed["data"]["self_review"]["verdict"] == "ok"
+    listed = _ok(client.get(f"{W}/interview-packs/{pack['id']}/attempts", headers=H()))
+    assert [a["id"] for a in listed] == [one["id"], two["id"]]
+
+    # 5. AI only: feedback once per click, the server flags a number no fact supports, no pay in the prompt
+    if prompts is not None:
+        out = _ok(client.post(f"{W}/interview-attempts/{one['id']}/feedback", headers=H()))
+        claims = out["data"]["ai_feedback"]["unsupported_claims"]
+        assert any("30" in c["quote"] for c in claims)
+        assert "40 LPA" not in "\n".join(prompts) and "CTC" not in "\n".join(prompts)
+
+    # 6. an answer becomes a fact only on request, staged and private
+    saved = _ok(client.post(f"{W}/interview-attempts/{one['id']}/save-as-fact", headers=H(),
+                            json={"title": "Repeat incidents", "text": "Cut repeat incidents for 4 teams."}))
+    assert saved["data"]["status"] == "staged" and saved["data"]["publication"] == "private"
+
+    # 7. the stage is still the owner's; Today no longer asks for interview prep once practice started
+    final = _ok(client.get(f"{W}/applications/{app_rec['id']}", headers=H()))
+    assert final["data"]["stage"] == "shortlisted" and len(final["data"]["history"]) == len(app_rec["data"]["history"])
+    kinds = [q["kind"] for q in _ok(client.get(f"{W}/summary", headers=H()))["queue"]]
+    assert "interview_prep" not in kinds
+
+
+@pytest.mark.xfail(strict=True, reason="UC-12 in progress")
+def test_shortlist_to_mock_interview_ai_off(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("no model call with AI off")
+
+    monkeypatch.setattr(llm, "call_json", refuse)
+    walk(_client(monkeypatch), None)
+
+
+@pytest.mark.xfail(strict=True, reason="UC-12 in progress")
+def test_shortlist_to_mock_interview_ai_mocked(monkeypatch):
+    prompts: list[str] = []
+
+    def fake(system, user, schema, *, purpose=None):
+        assert store._active.get() is None and purpose == "interview_feedback"
+        prompts.append(system + "\n" + user)
+        return schema.model_validate({"covered_points": [], "missing_points": [], "unsupported_claims": [],
+                                      "suggestions": ["Say what you measured."], "fact_ids": []})
+
+    monkeypatch.setattr(llm, "call_json", fake)
+    walk(_client(monkeypatch), prompts)
