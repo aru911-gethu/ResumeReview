@@ -94,6 +94,7 @@ Existing tests that could be affected: `test_workspace_ui_contract.py::test_stag
 - `company_notes` stays `null` until the owner saves notes: PUT `/interview-packs/{id}/notes` `{text}` with
   `If-Match`, `{text, source:"owner", updated_at, actor}`, current pack only, blank clears; a new pack keeps them;
   never sent to a model. The legacy `research` purpose is not used for a pack (gap 17).
+- The legacy route POST `/api/jobs/{id}/interview` (`interview.interview_prep`) uses the same purpose `interview`, reads the legacy profile (`load_profile`) and does not apply the fact exclusion (`workspace_ai.excluded_fact_ids`), so a grant of `interview` also permits it.
 - Job page: "Build with AI" only when AI is on, "Try AI again" (`force: true`) after a fallback; the producer and any fallback reason are shown; notes are edited in
   a text box and shown as text.
 - Tests (`tests/test_workspace_interview_model.py`): `test_model_pack_prompt_has_no_pay_preferences_or_jd_body`,
@@ -119,6 +120,8 @@ Existing tests that could be affected: `test_workspace_ui_contract.py::test_stag
   Stored with `model_call_id` and `fact_ids_sent`; the next click returns it (`replayed: true`, no call) unless
   `force`. A blocked call is the gateway's 403 with the code; a failed call or an invalid reply gives 502
   `model_error_<Class>` and stores nothing (gap 20).
+- Feedback needs the purpose `interview_feedback` and the data class `"answers"` on the grant (PUT `/ai` field `data_classes`; a named connection's `allowed_data_classes` must hold it too). Without it nothing is sent or stored: the route answers 403 `{"detail": "blocked_data_class_not_permitted", "message": "This AI task is not allowed by your AI use settings (task or data type not granted)."}` and the mock interview shows the code `blocked_data_class_not_permitted` with HTTP 403 in its error notice.
+- The attempt's answer is sent to a model only on the "Get AI feedback" click (POST `/interview-attempts/{id}/feedback`); saving an attempt, a self-review and save-as-fact send nothing (a saved fact may later be sent like any private fact, gap 8).
 - Save-as-fact `{title, text}` creates a staged, private fact through `career._create_evidence` with
   `origin: {kind: "interview_attempt", attempt_id, pack_id, question_id}` (gap 22); the same title and text from the same attempt return that fact with 200; the attempt is not changed.
 - No score, no hiring prediction, no readiness percentage. Attempts are not `practice_attempt` records and never
@@ -151,7 +154,7 @@ Existing tests that could be affected: `test_workspace_ui_contract.py::test_stag
 6. S3.2: the template producer leaves the `company` group empty (no producer fills it).
 7. S3.2/S3.3: `input_sha256` covers release, confirmation, producer and fact revisions only; a fact newly
    excluded from AI does not rebuild a template pack. A model pack that falls back stores `producer: "template"`
-   with `fallback_reason`; a second "model" click then matches the template pack's hash (no second call).
+   with `fallback_reason`; a second "model" click returns it with no second call only when a call was made (`model_call_id` set); one made before anything was sent is tried again (gap 16).
 8. S3.3: `_prompt_facts` sends staged and private facts under `career_private` (O3 default); facts made by
    save-as-fact are private and may be sent the same way unless excluded.
 9. S3.4: self-review and feedback write onto the attempt record (its answer never changes); a second
