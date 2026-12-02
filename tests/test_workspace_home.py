@@ -234,6 +234,36 @@ def test_pilot_metrics_count_an_accepted_answer_alternative(monkeypatch):
     assert row["ai_proposed"] == 1 and row["ai_accepted_share"] == 1.0
 
 
+def test_ai_accepted_share_is_withheld_when_runs_were_trimmed(monkeypatch):
+    from forge_resume import workspace_tailor as tailor
+    client = _job_client(monkeypatch)
+    a = _fact(client, "Led incident reviews across four engineering teams for the platform")
+    opp = _role(client, [{"text": "Run incident reviews", "kind": "must"}])
+    master = store.create(1, "master_resume", {"name": "PM", "sections": [
+        *MASTER, {"heading": "Experience", "original_text": "Ran weekly incident reviews for the warehouse platform."}]})
+    d = client.post(f"{W}/resumes/from-master", headers=H(),
+                    json={"opportunity_id": opp["id"], "master_id": master["id"], "title": "D1"}).json()
+    picked = {"m-2": CHANGED, "m-3": "Runs weekly incident reviews across the warehouse platform teams."}
+    for section_id, text in picked.items():
+        monkeypatch.setattr(llm, "call_json", lambda system, user, schema, *, purpose=None, text=text: schema(
+            versions=[text], fact_ids=[]))
+        out = client.post(f"{W}/resumes/{d['id']}/sections/{section_id}/suggest", headers=H(), json={"mode": "more"})
+        assert out.status_code == 200, out.text
+    for _ in range(tailor.MAX_RUNS_KEPT - 1):            # the run that proposed the m-2 line is trimmed away
+        tailor._append(1, d["id"], {}, tailor._run("suggest", [], 0, "m-3"))
+    draft = client.get(f"{W}/resumes/{d['id']}", headers=H()).json()
+    sections = [{"id": x["id"], "heading": x["heading"], "original_text": x["original_text"],
+                 "selected_text": picked.get(x["id"], x["original_text"]),
+                 "fact_ids": [a["id"]] if x["id"] in picked else [],
+                 "decision": "accept" if x["id"] in picked else "keep"} for x in draft["data"]["sections"]]
+    draft = client.patch(f"{W}/resumes/{d['id']}", headers=H(draft["revision"]), json={"sections": sections}).json()
+    _release(client, draft)
+    [row] = client.get(f"{W}/metrics/pilot", headers=H()).json()["released_drafts"]
+    assert row["lines"]["ai_accepted"] == 2 and row["ai_runs"] == tailor.MAX_RUNS_KEPT and row["ai_proposed"] == 1
+    assert row["ai_accepted_share"] is None
+    assert row["ai_accepted_share_note"] == "older AI runs are no longer stored for at least one draft"
+
+
 def test_pilot_metrics_are_owner_scoped_and_read_only(monkeypatch):
     client = _job_client(monkeypatch)
     a = _fact(client, "Led incident reviews across four engineering teams for the platform")

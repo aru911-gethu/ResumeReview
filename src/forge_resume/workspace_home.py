@@ -174,6 +174,7 @@ def pilot_metrics(owner: int) -> dict:
     from datetime import datetime
 
     from . import workspace_career as career
+    from .workspace_tailor import MAX_RUNS_KEPT
 
     def minutes(start: str, end: str) -> int:
         return int((datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds() // 60)
@@ -205,16 +206,19 @@ def pilot_metrics(owner: int) -> dict:
         runs = data.get("ai_runs") or []
         proposed = sum(int(r.get("proposed") or 0) for r in runs)
         accepted = (row.get("lines") or {}).get("ai_accepted", 0)
+        trimmed = len(runs) >= MAX_RUNS_KEPT              # accepted lines may come from runs no longer counted
         try:
             refs = store.get(owner, career.RELEASE, first["release_id"])["data"].get("fact_refs") or []
         except store.DomainError:
             refs = []
         row.update(ai_runs=len(runs), ai_proposed=proposed,
-                   ai_accepted_share=round(accepted / proposed, 2) if proposed else None,
+                   ai_accepted_share=round(accepted / proposed, 2) if proposed and not trimmed else None,
                    unconfirmed_facts_at_release=sum(1 for r in refs if "status" in r),
                    review_notes_at_release=(None if released is None else
                                             sum(1 for s in released["data"]["sections"]
                                                 if s.get("fact_link") == "auto" and s["selected_text"] != s["original_text"])))
+        if trimmed:
+            row["ai_accepted_share_note"] = "older AI runs are no longer stored for at least one draft"
         rows.append(row)
     times = [r["minutes_to_first_release"] for r in rows]
     return {"definition": "pilot-metrics-1", "released_drafts": rows,

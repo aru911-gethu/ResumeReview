@@ -162,6 +162,7 @@ Records involved (all in `workspace_store`, scoped by owner):
 - `/metrics/pilot`: per released draft, elapsed minutes from creation to the first approved PDF and the line
   decisions as released (from `store.history`); totals with the median. Shown under Settings as "Pilot
   numbers", with "Not working time. Your own records only."
+  A draft holding 20 AI runs (older runs are trimmed) gets `ai_accepted_share: null` and `ai_accepted_share_note`.
 - The UC-09 oracle passes in both runs from this step; its `xfail` marks were removed here (S1.10 step 1) so that
   no commit leaves a strict XPASS in the suite.
 - Tests: `tests/test_workspace_home.py` (S1.9 block).
