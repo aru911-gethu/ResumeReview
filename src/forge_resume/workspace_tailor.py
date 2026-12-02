@@ -333,7 +333,9 @@ def _append(owner: int, resume_id: str, additions: dict[str, list[dict]], run: d
                     asked.append({**question, "id": f"q-{len(asked) + 1}"})
             if run is not None:
                 runs = data.setdefault("ai_runs", [])
-                runs.append({**run, "id": f"run-{len(runs) + 1}"})
+                # The list is trimmed below, so its length repeats; the highest number used so far does not.
+                used = [int(r["id"][4:]) for r in runs if str(r.get("id", "")).startswith("run-") and r["id"][4:].isdigit()]
+                runs.append({**run, "id": f"run-{max(used, default=0) + 1}"})
                 last_tailor = next((r for r in reversed(runs) if r.get("purpose") == "tailor"), None)
                 del runs[:-MAX_RUNS_KEPT]
                 if last_tailor is not None and all(r is not last_tailor for r in runs):

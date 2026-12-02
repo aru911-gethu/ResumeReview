@@ -540,6 +540,16 @@ def test_tailor_replay_record_outlives_many_suggest_runs(client, monkeypatch):
     assert again["replayed"] is True and len(seen) == 1
 
 
+def test_ai_run_ids_stay_unique_after_the_list_is_trimmed(client):
+    _, _, draft = _fit_draft(client)
+    total = tailor.MAX_RUNS_KEPT + 3
+    for _ in range(total):
+        tailor._append(1, draft["id"], {}, tailor._run("suggest", [], 0, "m-5"))
+    ids = [r["id"] for r in store.get(1, career.RESUME, draft["id"])["data"]["ai_runs"]]
+    assert len(ids) == tailor.MAX_RUNS_KEPT and len(set(ids)) == len(ids)
+    assert ids[-3:] == [f"run-{total - 2}", f"run-{total - 1}", f"run-{total}"]
+
+
 # --- UC-09 S1.5: write integrity ----------------------------------------------------------------
 
 
