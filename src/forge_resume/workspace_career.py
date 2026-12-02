@@ -53,7 +53,7 @@ STRUCTURAL_HEADINGS = {
 }
 STRUCTURAL_TITLES = {"resume", "résumé", "curriculum vitae", "cv"}
 SERVER_SECTION_KEYS = frozenset({"alternatives", "legacy", "needs_resolution", "kind", "original_heading",
-                                 "fact_link"})
+                                 "fact_link", "open_questions"})
 
 
 class _Body(BaseModel):
@@ -594,7 +594,7 @@ def _checked_sections(owner: int, existing: list[dict], proposed: list[SectionPa
         if fact_link:
             section["fact_link"] = fact_link
         # Migrated drafts (UC-01) carry stored alternatives and legacy provenance; a PATCH keeps them.
-        for key in ("alternatives", "legacy", "kind", "original_heading"):
+        for key in ("alternatives", "legacy", "kind", "original_heading", "open_questions"):
             if key in original:
                 section[key] = original[key]
         if "needs_resolution" in original:

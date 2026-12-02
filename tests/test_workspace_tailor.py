@@ -290,3 +290,141 @@ def test_excluding_a_fact_leaves_its_revision_and_releases_untouched(ai_client, 
     assert ai_client.get(f"/api/workspace/evidence/{fact['id']}", headers=H()).json()["revision"] == before
     view = ai_client.get(f"/api/workspace/resumes/{draft['id']}", headers=H()).json()
     assert view["data"]["releases"][0]["stale_reasons"] == []
+
+
+# --- UC-09 S1.4: fit drives tailoring; repeat clicks are safe -------------------------------------
+
+
+def _fit_draft(client, with_matches=True):
+    """Role with three requirements and (optionally) the owner's matches, then a draft from the master."""
+    made = client.post("/api/workspace/evidence", headers=H(), json={
+        "title": "Triage", "text": "Cut price-defect fix time from 90 to under 10 minutes with agentic triage"}).json()
+    fact = client.post(f"/api/workspace/evidence/{made['id']}/decision", headers=H(made["revision"]),
+                       json={"decision": "approve"}).json()
+    opp = client.post("/api/workspace/opportunities", headers=H(), json={
+        "title": "TPM", "company": "Acme", "jd": "Own LLM evaluation and agentic triage.",
+        "lens": "technical-program-manager"}).json()
+    opp = client.post(f"/api/workspace/opportunities/{opp['id']}/confirm", headers=H(opp["revision"]), json={
+        "requirements": [{"text": "Agentic triage", "kind": "must"}, {"text": "Defect metrics", "kind": "nice"},
+                         {"text": "Ten years of robotics", "kind": "must"}]}).json()
+    if with_matches:
+        opp = client.post(f"/api/workspace/opportunities/{opp['id']}/matches", headers=H(opp["revision"]), json={
+            "matches": [
+                {"requirement_index": 0, "fact_ids": [fact["id"]], "classification": "direct", "reason": "triage", "gap_type": "none"},
+                {"requirement_index": 1, "fact_ids": [fact["id"]], "classification": "partial", "reason": "fix time", "gap_type": "wording"},
+                {"requirement_index": 2, "fact_ids": [], "classification": "none", "reason": "never did it", "gap_type": "real-experience"},
+            ]}).json()
+    master = store.create(1, "master_resume", {"name": "PM", "sections": MASTER})
+    draft = client.post("/api/workspace/resumes/from-master", headers=H(),
+                        json={"opportunity_id": opp["id"], "master_id": master["id"]}).json()
+    return fact, opp, draft
+
+
+def _tailor_fake(monkeypatch, proposals):
+    seen = []
+
+    def fake(system, user, schema, *, purpose=None):
+        seen.append(user)
+        return schema(proposals=proposals)
+
+    monkeypatch.setattr(llm, "call_json", fake)
+    return seen
+
+
+def test_tailor_prompt_carries_the_fit_matrix(client, monkeypatch):
+    fact, _, draft = _fit_draft(client)
+    seen = _tailor_fake(monkeypatch, [])
+    out = client.post(f"/api/workspace/resumes/{draft['id']}/tailor", headers=H()).json()
+    user = seen[0]
+    assert "<fit_matrix>" in user and "</fit_matrix>" in user
+    assert f"[R0] (must) Agentic triage | fit: direct | gap: none | facts: {fact['id']}" in user
+    assert f"[R1] (nice) Defect metrics | fit: partial | gap: wording | facts: {fact['id']}" in user
+    assert "[R2] (must) Ten years of robotics | fit: none | gap: real-experience | facts: none" in user
+    assert "[m-5]" in user                                     # the [section id] text line format is kept
+    assert out["fit_basis"] == "matches" and out["resume"]["data"]["ai_runs"][-1]["fit_basis"] == "matches"
+
+
+def test_tailor_without_matches_is_marked_generic(client, monkeypatch):
+    _, _, draft = _fit_draft(client, with_matches=False)
+    seen = _tailor_fake(monkeypatch, [])
+    out = client.post(f"/api/workspace/resumes/{draft['id']}/tailor", headers=H()).json()
+    assert "<fit_matrix>" not in seen[0] and "Confirmed requirements:\n- Agentic triage" in seen[0]
+    run = out["resume"]["data"]["ai_runs"][-1]
+    assert out["fit_basis"] == "none" and run["fit_basis"] == "none" and run["input_sha256"]
+
+
+def test_proposal_serving_only_a_blocked_gap_is_dropped(client, monkeypatch):
+    _, _, draft = _fit_draft(client)
+    _tailor_fake(monkeypatch, [
+        {"section_id": "m-5", "text": "Led robotics programs for ten years.", "requirement_indexes": [2]},
+        {"section_id": "m-6", "text": "Led 3 teams through agentic triage rollout.", "requirement_indexes": [2, 0]}])
+    out = client.post(f"/api/workspace/resumes/{draft['id']}/tailor", headers=H()).json()
+    sections = {s["id"]: s for s in out["resume"]["data"]["sections"]}
+    assert not sections["m-5"].get("alternatives")
+    assert sections["m-6"]["alternatives"][0]["serves"] == [0]
+    assert out["proposed"] == 1
+
+
+def test_question_only_proposal_is_kept_as_open_question(client, monkeypatch):
+    _, _, draft = _fit_draft(client)
+    line = next(s for s in draft["data"]["sections"] if s["id"] == "m-5")
+    _tailor_fake(monkeypatch, [{"section_id": "m-5", "text": line["selected_text"],
+                                "question": "How many defects a week did triage handle?", "requirement_indexes": [1]}])
+    out = client.post(f"/api/workspace/resumes/{draft['id']}/tailor", headers=H()).json()
+    section = next(s for s in out["resume"]["data"]["sections"] if s["id"] == "m-5")
+    assert not section.get("alternatives")
+    assert section["open_questions"] == [{"text": "How many defects a week did triage handle?", "serves": [1],
+                                          "at": section["open_questions"][0]["at"], "id": "q-1"}]
+    resume = out["resume"]
+    sections = [{"id": s["id"], "heading": s["heading"], "original_text": s["original_text"],
+                 "selected_text": s["selected_text"], "fact_ids": [], "decision": "keep"} for s in resume["data"]["sections"]]
+    saved = client.patch(f"/api/workspace/resumes/{resume['id']}", headers=H(resume["revision"]), json={"sections": sections})
+    assert saved.status_code == 200, saved.text
+    kept = next(s for s in saved.json()["data"]["sections"] if s["id"] == "m-5")
+    assert kept["open_questions"][0]["id"] == "q-1"
+
+
+def test_alternative_records_which_requirements_it_serves(client, monkeypatch):
+    _, _, draft = _fit_draft(client)
+    _tailor_fake(monkeypatch, [{"section_id": "m-5", "text": "Cut defect fix time from 90 to under 10 minutes with agentic triage.",
+                                "requirement_indexes": [0, 7, 0, 1]}])
+    out = client.post(f"/api/workspace/resumes/{draft['id']}/tailor", headers=H()).json()
+    alt = next(s for s in out["resume"]["data"]["sections"] if s["id"] == "m-5")["alternatives"][0]
+    assert alt["serves"] == [0, 1]
+
+
+def test_second_draft_request_returns_the_same_draft(client):
+    _, opp, master = _setup(client)
+    body = {"opportunity_id": opp["id"], "master_id": master["id"]}
+    first = client.post("/api/workspace/resumes/from-master", headers=H(), json=body)
+    second = client.post("/api/workspace/resumes/from-master", headers=H(), json=body)
+    assert (first.status_code, second.status_code) == (201, 200)
+    assert first.json()["id"] == second.json()["id"]
+    assert first.json()["created"] is True and second.json()["created"] is False
+    third = client.post("/api/workspace/resumes/from-master", headers=H(), json={**body, "new": True})
+    assert third.status_code == 201 and third.json()["id"] != first.json()["id"] and third.json()["created"] is True
+
+
+def test_second_tailor_makes_no_model_call(client, monkeypatch):
+    _, _, draft = _fit_draft(client)
+    seen = _tailor_fake(monkeypatch, [{"section_id": "m-5", "text": "Cut defect fix time from 90 to under 10 minutes with triage.",
+                                       "requirement_indexes": [0]}])
+    one = client.post(f"/api/workspace/resumes/{draft['id']}/tailor", headers=H()).json()
+    two = client.post(f"/api/workspace/resumes/{draft['id']}/tailor", headers=H()).json()
+    assert len(seen) == 1
+    assert one["replayed"] is False and two["replayed"] is True and two["proposed"] == 1
+    assert two["resume"]["revision"] == one["resume"]["revision"]
+
+
+def test_tailor_runs_again_when_matches_change_or_force(client, monkeypatch):
+    fact, opp, draft = _fit_draft(client)
+    seen = _tailor_fake(monkeypatch, [])
+    url = f"/api/workspace/resumes/{draft['id']}/tailor"
+    client.post(url, headers=H())
+    client.post(url, headers=H(), json={"force": True})
+    assert len(seen) == 2
+    current = client.get(f"/api/workspace/opportunities/{opp['id']}", headers=H()).json()
+    client.post(f"/api/workspace/opportunities/{opp['id']}/matches", headers=H(current["revision"]), json={"matches": [
+        {"requirement_index": 0, "fact_ids": [fact["id"]], "classification": "partial", "reason": "some", "gap_type": "wording"}]})
+    out = client.post(url, headers=H()).json()
+    assert len(seen) == 3 and out["replayed"] is False

@@ -207,7 +207,7 @@ def test_one_job_end_to_end_ai_mocked(monkeypatch):
         if purpose == "tailor":
             return schema(proposals=[{
                 "section_id": "m-2", "text": CHANGED_SUMMARY, "why": "evaluation requirement",
-                "question": "Which feature was evaluated?", "fact_ids": [], "serves": [3]}])
+                "question": "Which feature was evaluated?", "fact_ids": [], "requirement_indexes": [3]}])
         return schema.model_validate({})
 
     monkeypatch.setattr(llm, "call_json", fake)

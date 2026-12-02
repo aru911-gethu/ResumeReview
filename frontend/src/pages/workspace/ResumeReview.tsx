@@ -18,6 +18,7 @@ function altsOf(raw: unknown): AltX[] {
   return arr(raw).map(obj).filter((a) => str(a.text)).map((a) => ({
     id: str(a.id), text: str(a.text), score: typeof a.score === "number" ? a.score : null, origin: str(a.origin),
     needs_input: a.needs_input === true, why: str(a.why), question: str(a.question), fact_ids: arr(a.fact_ids).map(String),
+    serves: arr(a.serves).map(Number).filter(Number.isInteger),
   }))
 }
 
@@ -52,8 +53,13 @@ export function ResumeReview({ id }: { id: string }) {
   const [onlyChanged, setOnlyChanged] = useState(false)
   const [confirmLinks, setConfirmLinks] = useState<Record<string, boolean>>({})
   const evidence = useResource<Rec[]>("/evidence")
+  const [tailorState, setTailorState] = useState<{ replayed: boolean; fitBasis: string } | null>(null)
 
   const data = rec.data?.data
+  const roleId = str(obj(data?.opportunity).id)
+  const role = useResource<Rec>(roleId ? `/opportunities/${encodeURIComponent(roleId)}` : null)
+  const requirementText = (index: number) =>
+    str(obj(arr(role.data?.data.requirements).map(obj).find((q) => Number(q.index) === index)).text, `requirement ${index + 1}`)
   const raw = useMemo(() => arr(data?.sections).map(obj), [data])
   const sections = useMemo(() => (data ? sectionsOf(data) : []), [data])
   const server = useMemo(() => Object.fromEntries(sections.map((s) => [s.id, { text: s.selected_text, decision: s.decision, fact_ids: s.fact_ids }])), [sections])
@@ -136,8 +142,11 @@ export function ResumeReview({ id }: { id: string }) {
     } finally { setBusy(null) }
   }
 
-  const tailorAll = () => ai(`/resumes/${encodeURIComponent(id)}/tailor`, {}, "tailor", (out) =>
-    setNote(Number(out.proposed) > 0 ? `AI proposed ${String(out.proposed)} line${out.proposed === 1 ? "" : "s"}. Nothing is selected for you — pick what you like.` : "AI found no lines worth changing for this job."))
+  const tailorAll = (force = false) => ai(`/resumes/${encodeURIComponent(id)}/tailor`, force ? { force: true } : {}, "tailor", (out) => {
+    setTailorState({ replayed: out.replayed === true, fitBasis: str(out.fit_basis, "none") })
+    if (out.replayed === true) return
+    setNote(Number(out.proposed) > 0 ? `AI proposed ${String(out.proposed)} line${out.proposed === 1 ? "" : "s"}. Nothing is selected for you — pick what you like.` : "AI found no lines worth changing for this job.")
+  })
 
   const askMore = (s: Section, mode: "more" | "answer") =>
     ai(`/resumes/${encodeURIComponent(id)}/sections/${encodeURIComponent(s.id)}/suggest`,
@@ -187,6 +196,18 @@ export function ResumeReview({ id }: { id: string }) {
       )}
       {error && <Notice tone="error" title="That didn't work" role="alert">{error}</Notice>}
       {note && <Notice tone="good" title="Done" role="status">{note}</Notice>}
+      {tailorState?.replayed && (
+        <Notice tone="info" title="Already tailored" role="status">
+          Already tailored for this fit and these lines; nothing new was requested.{" "}
+          <Btn variant="quiet" disabled={!!busy} onClick={() => void tailorAll(true)}>Run again</Btn>
+        </Notice>
+      )}
+      {tailorState && tailorState.fitBasis === "none" && (
+        <Notice tone="warn" title="Generic suggestions">
+          These suggestions are generic. Fit has not been assessed for this job.{" "}
+          {roleId && <a href={href("opportunities", roleId)}>Assess fit for this job</a>}
+        </Notice>
+      )}
       {gate.ready === false && reasons.length > 0 && !dirty && (
         <Notice tone="blocked" title={`${reasons.length} thing${reasons.length === 1 ? "" : "s"} block the PDF`}>
           Each one is shown on its line below.{reasons.some((x) => !str(x.section_id)) && <ul className="ws-plain">{reasons.filter((x) => !str(x.section_id)).map((x, i) => <li key={i}>{reasonText(x)}</li>)}</ul>}
@@ -209,7 +230,7 @@ export function ResumeReview({ id }: { id: string }) {
             if (onlyChanged && alts.length === 0) return null
             const c = current(s)
             const legacy = s.legacy
-            const question = alts.find((a) => a.question)?.question || legacy?.question || ""
+            const question = alts.find((a) => a.question)?.question || s.open_questions[0]?.text || legacy?.question || ""
             const issues = reasons.filter((x) => str(x.section_id) === s.id)
             const custom = editing[s.id] || (c.text !== s.original_text && !alts.some((a) => a.text === c.text))
             return (
@@ -222,7 +243,8 @@ export function ResumeReview({ id }: { id: string }) {
                 {legacy?.why && <p className="rv-why">{legacy.why}</p>}
                 <Option label="Keep original" text={s.original_text} selected={c.text === s.original_text} onClick={() => { pick(s, s.original_text); setEditing((p) => ({ ...p, [s.id]: false })) }} />
                 {alts.map((a) => (
-                  <Option key={a.id + a.text} label={ORIGIN[a.origin] ?? "Alternative"} note={[a.score !== null ? `earlier score ${a.score}` : "", a.needs_input ? "has a blank to fill" : "", a.why].filter(Boolean).join(" · ")}
+                  <Option key={a.id + a.text} label={ORIGIN[a.origin] ?? "Alternative"} note={[a.score !== null ? `earlier score ${a.score}` : "", a.needs_input ? "has a blank to fill" : "", a.why,
+                    a.serves.length ? `Serves: ${a.serves.map(requirementText).join("; ")}` : ""].filter(Boolean).join(" · ")}
                     text={a.text} selected={c.text === a.text} onClick={() => { pick(s, a.text, a.fact_ids); setEditing((p) => ({ ...p, [s.id]: false })) }} />
                 ))}
                 {custom && (

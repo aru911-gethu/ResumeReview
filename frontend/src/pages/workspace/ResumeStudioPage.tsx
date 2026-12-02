@@ -41,6 +41,14 @@ export interface Section {
   alternatives: Alternative[]
   needs_resolution: boolean
   legacy: LegacySection | null
+  // UC-09 S1.4: questions AI asked instead of writing a claim; stored server-side and kept on save.
+  open_questions: OpenQuestion[]
+}
+
+export interface OpenQuestion {
+  id: string
+  text: string
+  serves: number[]
 }
 
 export interface Alternative {
@@ -49,6 +57,7 @@ export interface Alternative {
   score: number | null
   origin: string
   needs_input: boolean
+  serves: number[]
 }
 
 export interface LegacySection {
@@ -80,6 +89,13 @@ function alternativesOf(value: unknown): Alternative[] {
     score: typeof a.score === "number" ? a.score : null,
     origin: str(a.origin),
     needs_input: a.needs_input === true,
+    serves: arr(a.serves).map(Number).filter(Number.isInteger),
+  }))
+}
+
+function openQuestionsOf(value: unknown): OpenQuestion[] {
+  return arr(value).map(obj).filter((q) => str(q.text)).map((q) => ({
+    id: str(q.id), text: str(q.text), serves: arr(q.serves).map(Number).filter(Number.isInteger),
   }))
 }
 
@@ -118,6 +134,7 @@ export function sectionsOf(data: Record<string, unknown>): Section[] {
     alternatives: alternativesOf(s.alternatives),
     needs_resolution: s.needs_resolution === true,
     legacy: legacyOf(s.legacy),
+    open_questions: openQuestionsOf(s.open_questions),
   }))
 }
 
@@ -303,11 +320,17 @@ function QuickStart({ roles, masters, initialRole }: { roles: Rec[]; masters: Re
   const master = picked || (masters[0]?.id ?? "")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  async function start() {
+  const [existing, setExisting] = useState<string | null>(null)
+  async function start(fresh = false) {
     setBusy(true)
     setError(null)
     try {
-      const r = await ws.post<Rec>("/resumes/from-master", { opportunity_id: role, master_id: master })
+      const r = await ws.post<Rec & { created?: boolean }>("/resumes/from-master", { opportunity_id: role, master_id: master, new: fresh })
+      if (r.created === false) {
+        // A repeat click opens the draft you already have for this job and master (UC-09 S1.4).
+        setExisting(r.id)
+        return
+      }
       navigate(href("resumes", r.id))
     } catch (err) {
       setError(err instanceof WsError ? err.message : String(err))
@@ -335,6 +358,12 @@ function QuickStart({ roles, masters, initialRole }: { roles: Rec[]; masters: Re
           </label>
           <Btn disabled={busy || !role || !master} onClick={() => void start()}>{busy ? "Creating…" : "Start review"}</Btn>
         </div>
+      )}
+      {existing && (
+        <Notice tone="info" title="You already have a draft for this job from this master">
+          <a href={href("resumes", existing)}>Open it</a>{" "}
+          <Btn variant="quiet" disabled={busy} onClick={() => { setExisting(null); void start(true) }}>Start another draft</Btn>
+        </Notice>
       )}
       {error && <Notice tone="error" title="Draft not created">{error}</Notice>}
     </section>

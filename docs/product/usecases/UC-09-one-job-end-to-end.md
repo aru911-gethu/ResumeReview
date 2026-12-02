@@ -85,7 +85,19 @@ Records involved (all in `workspace_store`, scoped by owner):
 - Tests: `tests/test_workspace_fit.py`.
 
 ### S1.4 Fit drives tailoring; repeat clicks are safe
-To be filled in when S1.4 lands.
+- `tailor` reads the owner's matches for the draft's confirmation (`_fit_matrix`) and puts them in the prompt as
+  `<fit_matrix>`; without them the prompt is the generic one and the reply says `fit_basis: "none"`.
+- A proposal that serves only a real-experience, conceptual-knowledge or constraint gap is dropped. Kept
+  alternatives record `serves`. A proposal that only asks a question becomes a section `open_question`, kept
+  on save and used as the suggest question.
+- Repeat clicks: the tailor input hash (confirmation, matches, lines, fact revisions) is checked before the model;
+  a repeat replays with no call unless `force`. A second "start draft" for the same role, confirmation and master
+  returns the existing unreleased draft (`created: false`, 200); `new: true` starts another.
+- Screens: "Already tailored ... Run again", the generic-suggestions notice with a link to the role, "Serves:"
+  on each AI alternative, and on Quick start a notice with "Open it" and "Start another draft" (the spec asks to
+  navigate straight to the existing draft; the notice keeps the "start another" choice visible instead).
+- Oracle aligned: the fake model uses `requirement_indexes` (the proposal field), not `serves`.
+- Tests: `tests/test_workspace_tailor.py` (S1.4 block).
 
 ### S1.5 Budget and write integrity
 To be filled in when S1.5 lands.

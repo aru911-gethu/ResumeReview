@@ -147,16 +147,25 @@ def split_master(sections: list[dict]) -> list[dict]:
     return out
 
 
-def create_from_master(owner: int, opportunity_id: str, master_id: str, title: str | None) -> dict:
+def create_from_master(owner: int, opportunity_id: str, master_id: str, title: str | None,
+                       new: bool = False) -> tuple[dict, bool]:
+    """(draft, created). A repeat click returns the open draft for this role, confirmation and master (S1.4)."""
     master = store.get(owner, "master_resume", master_id)
-    opportunity = store.get(owner, career.OPPORTUNITY, opportunity_id)
     parts = split_master(master["data"].get("sections") or [])
     if not parts:
         raise store.DomainError(422, "this master résumé has no text")
-    label = title or f"{opportunity['data'].get('company')} · {opportunity['data'].get('title')}"
-    body = career.ResumeIn(opportunity_id=opportunity_id, title=label[:200], sections=[
-        career.SectionIn(id=f"m-{i + 1}", heading=p["heading"], original_text=p["text"]) for i, p in enumerate(parts)])
     with store.transaction():
+        opportunity = store.get(owner, career.OPPORTUNITY, opportunity_id)
+        confirmation_id = (opportunity["data"].get("confirmation") or {}).get("confirmation_id")
+        if not new:
+            for existing in store.list_records(owner, career.RESUME):        # newest first
+                d = existing["data"]
+                if ((d.get("master") or {}).get("id") == master_id and d["opportunity"]["id"] == opportunity_id
+                        and d["opportunity"]["confirmation_id"] == confirmation_id and not d.get("release")):
+                    return existing, False
+        label = title or f"{opportunity['data'].get('company')} · {opportunity['data'].get('title')}"
+        body = career.ResumeIn(opportunity_id=opportunity_id, title=label[:200], sections=[
+            career.SectionIn(id=f"m-{i + 1}", heading=p["heading"], original_text=p["text"]) for i, p in enumerate(parts)])
         record = career._create_resume(owner, body)
 
         def transform(data: dict) -> dict:
@@ -166,7 +175,7 @@ def create_from_master(owner: int, opportunity_id: str, master_id: str, title: s
             data["master"] = {"id": master_id, "name": master["data"].get("name")}
             return data
 
-        return store.mutate(owner, career.RESUME, record["id"], record["revision"], transform)
+        return store.mutate(owner, career.RESUME, record["id"], record["revision"], transform), True
 
 
 # --- AI proposals -------------------------------------------------------------------------------
@@ -178,6 +187,7 @@ class Proposal(BaseModel):
     why: str = ""
     question: str = ""
     fact_ids: list[str] = Field(default_factory=list)
+    requirement_indexes: list[int] = Field(default_factory=list)
 
 
 class ProposalList(BaseModel):
@@ -227,17 +237,20 @@ def _clean_ids(ids: list[str], facts: list[dict]) -> list[str]:
 MAX_RUNS_KEPT = 20
 
 
-def _run(purpose: str, facts: list[dict], proposed: int, section_id: str | None = None) -> dict:
+def _run(purpose: str, facts: list[dict], proposed: int, section_id: str | None = None,
+         fit_basis: str = "none", input_sha256: str | None = None) -> dict:
     """One AI run as IDs only: never prompt or reply text."""
     from . import llm
 
     return {"purpose": purpose, "at": store.now(), "section_id": section_id,
             "fact_ids_sent": [e["id"] for e in facts], "model_call_id": llm.last_call_id(),
-            "proposed": proposed, "fit_basis": "none", "input_sha256": None}
+            "proposed": proposed, "fit_basis": fit_basis, "input_sha256": input_sha256}
 
 
-def _append(owner: int, resume_id: str, additions: dict[str, list[dict]], run: dict | None = None) -> dict:
-    """Append AI alternatives to sections. Append-only, so it applies to whatever revision is current."""
+def _append(owner: int, resume_id: str, additions: dict[str, list[dict]], run: dict | None = None,
+            questions: dict[str, list[dict]] | None = None) -> dict:
+    """Append AI alternatives and open questions to sections. Append-only, so it applies to whatever revision
+    is current."""
     with store.transaction():
         current = store.get(owner, career.RESUME, resume_id)
 
@@ -248,6 +261,11 @@ def _append(owner: int, resume_id: str, additions: dict[str, list[dict]], run: d
                     if any(a.get("text") == alt["text"] for a in alts):
                         continue
                     alts.append({**alt, "id": f"ai-{len(alts) + 1}"})
+                for question in (questions or {}).get(section["id"], []):
+                    asked = section.setdefault("open_questions", [])
+                    if any(q.get("text") == question["text"] for q in asked):
+                        continue
+                    asked.append({**question, "id": f"q-{len(asked) + 1}"})
             if run is not None:
                 runs = data.setdefault("ai_runs", [])
                 runs.append({**run, "id": f"run-{len(runs) + 1}"})
@@ -257,12 +275,41 @@ def _append(owner: int, resume_id: str, additions: dict[str, list[dict]], run: d
         return store.mutate(owner, career.RESUME, resume_id, current["revision"], transform)
 
 
-def _ai_alt(text: str, facts: list[dict], why: str = "", question: str = "", origin: str = "ai") -> dict:
+def _ai_alt(text: str, facts: list[dict], why: str = "", question: str = "", origin: str = "ai",
+            serves: list[int] | None = None) -> dict:
     return {"text": text.strip(), "score": None, "origin": origin, "needs_input": "{n}" in text,
-            "why": why.strip()[:500], "question": question.strip()[:500], "fact_ids": facts, "at": store.now()}
+            "why": why.strip()[:500], "question": question.strip()[:500], "fact_ids": facts, "at": store.now(),
+            "serves": serves or []}
 
 
-def tailor(owner: int, resume_id: str) -> dict:
+BLOCKED_GAPS = frozenset({"real-experience", "conceptual-knowledge", "constraint"})
+
+
+def _fit_matrix(opp: dict, resume: dict) -> tuple[str, dict[int, dict], str]:
+    """(prompt block, matches by requirement index, fit_basis). Matches count only for the draft's confirmation."""
+    bound = resume["data"]["opportunity"]["confirmation_id"]
+    if opp.get("matches_confirmation_id") != bound or not opp.get("matches"):
+        return "", {}, "none"
+    by_index = {m["requirement_index"]: m for m in opp["matches"]}
+    lines = []
+    for r in opp["requirements"]:
+        m = by_index.get(r["index"], {})
+        lines.append(f"[R{r['index']}] ({r.get('kind', 'other')}) {r['text']} | fit: "
+                     f"{m.get('classification', 'unknown')} | gap: {m.get('gap_type', 'unknown')} | "
+                     f"facts: {', '.join(m.get('fact_ids', [])) or 'none'}")
+    return "\n".join(lines), by_index, "matches"
+
+
+FIT_INSTRUCTIONS = (
+    "Use the owner's own fit assessment in <fit_matrix>. Strengthen lines toward requirements marked direct or "
+    "partial, using only the facts listed for that requirement or the line's own content. For a 'wording' gap, "
+    "propose a rewording. For a 'missing-evidence' gap, write no claim: return the line unchanged with a question "
+    "that asks Arun for the missing true detail. Propose nothing for a requirement whose gap is real-experience, "
+    "conceptual-knowledge or constraint. For every proposal list requirement_indexes, the R numbers it serves."
+)
+
+
+def tailor(owner: int, resume_id: str, force: bool = False) -> dict:
     from . import llm
 
     resume = store.get(owner, career.RESUME, resume_id)
@@ -270,11 +317,25 @@ def tailor(owner: int, resume_id: str) -> dict:
     editable = [s for s in resume["data"]["sections"] if reviewable(s, resume["data"]["sections"])]
     if not editable:
         raise store.DomainError(422, "no reviewable lines in this draft")
+    matrix, by_index, fit_basis = _fit_matrix(opp, resume)
     facts, block = _prompt_facts(owner, jd)
-    requirements = "\n".join(f"- {r['text']}" for r in (opp.get("requirements") or opp.get("proposed_requirements") or []))
+    input_sha = career._canonical_sha({
+        "confirmation_id": resume["data"]["opportunity"]["confirmation_id"],
+        "matches": [[i, m["classification"], m["gap_type"], m["fact_ids"]] for i, m in sorted(by_index.items())],
+        "lines": [[s["id"], s["selected_text"]] for s in editable],
+        "facts": [[e["id"], e["revision"]] for e in facts]})
+    previous = next((r for r in reversed(resume["data"].get("ai_runs", []))
+                     if r.get("purpose") == "tailor" and r.get("input_sha256") == input_sha), None)
+    if previous and not force:
+        return {"resume": resume, "proposed": previous["proposed"], "replayed": True, "fit_basis": fit_basis}
     lines = "\n".join(f"[{s['id']}] {s['selected_text']}" for s in editable)
+    if fit_basis == "matches":
+        fit_part = f"<fit_matrix>\n{matrix}\n</fit_matrix>\n{FIT_INSTRUCTIONS}"
+    else:
+        requirements = "\n".join(f"- {r['text']}" for r in (opp.get("requirements") or opp.get("proposed_requirements") or []))
+        fit_part = f"Confirmed requirements:\n{requirements or '(none confirmed yet)'}"
     user = (f"Role: {opp.get('company')} — {opp.get('title')}\n<job_description>\n{jd}\n</job_description>\n"
-            f"Confirmed requirements:\n{requirements or '(none confirmed yet)'}\n\nFACTS:\n{block}\n\n"
+            f"{fit_part}\n\nFACTS:\n{block}\n\n"
             f"RÉSUMÉ LINES:\n{lines}\n\nPick up to 12 lines whose rewrite would most improve fit for this job. "
             "For each give section_id, the rewritten text, why (one short sentence naming the requirement it "
             "serves), an optional question to ask Arun if a true detail he has not given would make it stronger, "
@@ -282,14 +343,29 @@ def tailor(owner: int, resume_id: str) -> dict:
     result = llm.ask(AI_GUARD, user, ProposalList, purpose="tailor")
     ids = {s["id"]: s for s in editable}
     additions: dict[str, list[dict]] = {}
+    questions: dict[str, list[dict]] = {}
     for p in result.proposals:
         section = ids.get(p.section_id)
-        if not section or not p.text.strip() or p.text.strip() == section["selected_text"].strip():
+        if not section:
             continue
-        additions.setdefault(p.section_id, []).append(_ai_alt(p.text, _clean_ids(p.fact_ids, facts), p.why, p.question))
+        serves = [i for i in dict.fromkeys(p.requirement_indexes) if i in by_index] if by_index else []
+        if p.requirement_indexes and by_index:
+            allowed = [i for i in serves if by_index[i]["gap_type"] not in BLOCKED_GAPS]
+            if not allowed:
+                continue                                  # serves only blocked gaps, or only unknown indexes
+            serves = allowed
+        text = p.text.strip()
+        if not text or text == section["selected_text"].strip():
+            if p.question.strip():                        # a question with no rewrite is kept as a question
+                questions.setdefault(p.section_id, []).append(
+                    {"text": p.question.strip()[:500], "serves": serves, "at": store.now()})
+            continue
+        additions.setdefault(p.section_id, []).append(
+            _ai_alt(p.text, _clean_ids(p.fact_ids, facts), p.why, p.question, serves=serves))
     proposed = sum(len(v) for v in additions.values())
-    run = _run("tailor", facts, proposed)
-    return {"resume": _append(owner, resume_id, additions, run), "proposed": proposed}
+    run = _run("tailor", facts, proposed, fit_basis=fit_basis, input_sha256=input_sha)
+    return {"resume": _append(owner, resume_id, additions, run, questions=questions), "proposed": proposed,
+            "replayed": False, "fit_basis": fit_basis}
 
 
 def suggest(owner: int, resume_id: str, section_id: str, mode: str, answer: str, current_text: str | None) -> dict:
@@ -303,6 +379,7 @@ def suggest(owner: int, resume_id: str, section_id: str, mode: str, answer: str,
     line = current_text if current_text is not None else section["selected_text"]
     facts, block = _prompt_facts(owner, line + "\n" + jd[:2000])
     question = next((a.get("question") for a in section.get("alternatives", []) if a.get("question")), "") or \
+        next((q.get("text") for q in section.get("open_questions") or [] if q.get("text")), "") or \
         (section.get("legacy") or {}).get("question") or ""
     parts = [f"Role: {opp.get('company')} — {opp.get('title')}", f"<job_description>\n{jd[:3000]}\n</job_description>",
              f"FACTS:\n{block}", f"Original line: {section['original_text']}", f"Current line: {line}"]
@@ -442,6 +519,11 @@ class FromMasterIn(_Body):
     opportunity_id: str
     master_id: str
     title: str | None = Field(default=None, max_length=200)
+    new: bool = False                         # "start another draft" on purpose
+
+
+class TailorIn(_Body):
+    force: bool = False
 
 
 class SuggestIn(_Body):
@@ -475,13 +557,17 @@ def build_router(current_user) -> APIRouter:
     @router.post("/resumes/from-master", status_code=201)
     @errors
     def from_master(body: FromMasterIn, response: Response, user=Depends(current_user)) -> dict:
-        record = create_from_master(user.id, body.opportunity_id, body.master_id, body.title)
-        return career._etag(response, career._resume_view(user.id, record))
+        record, created = create_from_master(user.id, body.opportunity_id, body.master_id, body.title, body.new)
+        if not created:
+            response.status_code = 200
+        view = career._etag(response, career._resume_view(user.id, record))
+        return {**view, "created": created}
 
     @router.post("/resumes/{resume_id}/tailor")
     @errors
-    def tailor_route(resume_id: str, response: Response, user=Depends(current_user)) -> dict:
-        out = tailor(user.id, resume_id)
+    def tailor_route(resume_id: str, response: Response, body: TailorIn | None = None,
+                     user=Depends(current_user)) -> dict:
+        out = tailor(user.id, resume_id, force=bool(body and body.force))
         out["resume"] = career._etag(response, career._resume_view(user.id, out["resume"]))
         return out
 
