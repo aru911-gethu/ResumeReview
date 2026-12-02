@@ -271,7 +271,30 @@ To be filled in when S4.4 lands.
   hash are read again (409 and nothing stored if any changed). No If-Match.
 - `generated_walkthrough` in the session analysis stays `not_configured` (lessons are their own kind, gap 13).
 ### S4.8 Questionnaire and grading
-To be filled in when S4.8 lands.
+- One purpose, `grade`, for `course_private` and `answers` in area `practice`. It is not granted by default, so
+  with AI off or the purpose not granted POST `/practice/{id}/attempts/{attempt_id}/propose-grade` is 403 from the
+  consent gate and nothing is stored. The owner's own review needs no AI and stays the fallback.
+- `propose_grade` sends the question in `<question>`, the rubric points numbered from 0 in `<rubric>` and the answer
+  in `<answer>` (each `unfenced` for all three tags; a question or point with pay wording is `PAY_WITHHELD`). No
+  transcript and no career fact is sent. An answer with pay wording (`has_pay`, `owner_pay`) or an I-don't-know
+  attempt is 422 before any call; a retired item or a revoked source is 409.
+- The reply is `{"points": [{index, met, quote_from_answer}], "verdict"}` (gap 11). Code keeps the first entry per
+  rubric index and ignores others. A point is met only when the model said so and its quote, spacing aside, is in
+  the answer (`quote_check` `in_answer`); otherwise it is not met and its quote is not kept (`missing`, `no_quote`,
+  `not_in_answer`). A verdict outside meets, partial, not_yet and unsure becomes `unsure`, and `meets` with an unmet
+  point becomes `partial`; `model_verdict` keeps what the model said.
+- The result is stored on the attempt as `ai_grade {points, verdict, model_verdict, status: "proposed",
+  model_call_id, rubric_version, created_at}`, not as a review: it changes no stage, and the attempt keeps
+  `grading: "not_graded"`. The route returns the attempt with `replayed` (201 new, 200 stored); a second call returns
+  the stored grade without a call (gap 12). The model is asked outside any transaction; inside it the attempt and
+  rubric are read again (409 if the rubric changed or the item closed).
+- The review route gains `accepted_ai_grade` (default false). True needs a stored proposal with the same rubric
+  version, verdict and points met (422 otherwise; a change is sent as an `owner` review). The review stores
+  `basis: "ai_proposed_owner_accepted"`, else `basis: "owner"`; a review stored before S4.8 reads as `owner`.
+- Counting an accepted AI grade is O12. Until it is decided, an attempt whose latest review has that basis is
+  excluded with "AI-proposed grade (policy pending)" whatever the verdict, after every existing reason (hint,
+  reveal, repeat, dispute, verdict). `POLICY_VERSION` is unchanged. `assessment()` adds `valid_by_basis` `{owner,
+  ai_proposed_owner_accepted}` and its `basis` text states both numbers. Attempt states gain `basis`.
 ### S4.9 Revisit schedule
 - No model. `concept.revisit` is `{step, due_at, paused, snoozed_until, moves}`; a concept no one has reviewed has
   none and is never due. `REVISIT_DAYS = (1, 3, 7, 14, 30)` gives the days to the next revisit at each step.

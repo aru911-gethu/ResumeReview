@@ -43,6 +43,7 @@ const PURPOSE_LABEL: Record<string, string> = {
   question_gen: "Draft practice questions for a concept (count only after you review the rubric)",
   teach: "Teach a concept from your course lines at a chosen level (steps not from your material are marked added guidance)",
   tutor: "Answer your question about a concept from your course lines (saved as a private note)",
+  grade: "Propose a grade for your practice answer (a point is met only with a quote from your answer; you accept or change it)",
 }
 const CLASS_LABEL: Record<string, string> = {
   jd_public: "Job descriptions (public)",
