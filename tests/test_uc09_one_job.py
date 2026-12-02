@@ -85,15 +85,16 @@ def walk(client, prompts: list[str] | None):
 
     # 3. pay: stored, never in a prompt
     opp = _ok(client.put(f"{W}/opportunities/{oid}/compensation", headers=H(opp["revision"]),
-                         json={"min": 3100000, "max": 3700000, "currency": "INR", "period": "year",
-                               "basis": "listed"}))
-    prefs = _ok(client.get(f"{W}/preferences", headers=H()))
-    _ok(client.put(f"{W}/preferences", headers=H(prefs.get("revision")),
-                   json={"target_min": 3300000, "currency": "INR", "period": "year"}))
+                         json={"min": 3100000, "max": 3700000, "currency": "INR", "pay_period": "year",
+                               "basis": "employer_listed"}))
+    prefs = client.get(f"{W}/preferences", headers=H()).json()
+    _ok(client.put(f"{W}/preferences", headers=H(prefs["revision"] if prefs else None),
+                   json={"salary": {"min": 3300000, "currency": "INR", "pay_period": "year"}}))
 
     # 4. offline fit proposals, twice
     first = _ok(client.post(f"{W}/opportunities/{oid}/fit/propose", headers=H(), json={"producer": "offline"}))
-    assert first["proposals"] and all(p["classification"] == "unknown" for p in first["proposals"])
+    items = first["fit"]["proposals"]["items"]
+    assert items and all(p["classification"] == "unknown" for p in items)
     second = _ok(client.post(f"{W}/opportunities/{oid}/fit/propose", headers=H(), json={"producer": "offline"}))
     assert second["replayed"] is True
 
@@ -110,8 +111,10 @@ def walk(client, prompts: list[str] | None):
     opp = _ok(client.get(f"{W}/opportunities/{oid}", headers=H()))
     _ok(client.post(f"{W}/opportunities/{oid}/matches", headers=H(opp["revision"]), json={"matches": owner_matches}))
     fit = _ok(client.get(f"{W}/opportunities/{oid}/fit", headers=H()))
-    assert fit["counts"]["direct"] == 3 and fit["counts"]["partial"] == 1
-    assert fit["counts"]["none"] == 1 and fit["counts"]["unknown"] == 1
+    counts = fit["work"]["counts"]["all"]
+    assert counts["direct"] == 3 and counts["partial"] == 1
+    assert counts["none"] == 1 and counts["unknown"] == 1
+    assert fit["salary"]["state"] == "meets"
 
     # 6. draft from the master, twice
     master = store.create(1, "master_resume", {"name": "TPM", "sections": json.loads(

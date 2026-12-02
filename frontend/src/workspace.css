@@ -307,6 +307,12 @@ a.ws-index-item:hover { background: var(--ws-sheet); }
 .ws-matrix-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 16px; padding: 12px 14px; border: 1px solid var(--ws-rule); border-radius: var(--ws-radius); background: var(--ws-sheet); }
 .ws-matrix-req { font-family: var(--ws-serif); }
 .ws-matrix-ev { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+/* UC-09 S1.3 fit panel */
+.ws-fit { display: flex; flex-direction: column; gap: 10px; }
+.ws-fit-counts td { font-variant-numeric: tabular-nums; }
+.ws-fit-pay > summary { cursor: pointer; font-weight: 600; margin-bottom: 8px; }
+.ws-fit-pay { display: flex; flex-direction: column; gap: 8px; }
+.ws-fit-proposal { margin-top: 8px; padding: 8px 10px; border-left: 3px solid var(--ws-rule); font-family: var(--ws-sans, inherit); }
 
 .ws-req-editor { display: flex; flex-direction: column; gap: 12px; }
 .ws-req-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }

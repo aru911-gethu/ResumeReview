@@ -5,6 +5,8 @@ import { href, navigate } from "@/hooks/useHashRoute"
 import { arr, evidenceTitle, obj, reasonText, recordStatus, str, when, ws, WsError, type WsRecord } from "@/lib/workspace"
 import { lensesFrom, lensLabel } from "@/lib/capabilities"
 import { cleanRequirements, RequirementsEditor, type Requirement } from "@/components/workspace/RequirementsEditor"
+import { asKind } from "@/lib/requirements"
+import { FitPanel, type Proposal } from "@/components/workspace/FitPanel"
 import { SourceView } from "@/components/workspace/SourceView"
 import { Btn, Drawer, Empty, ErrorNotice, Field, Loading, Notice, PageHeader, RecordMeta, Segmented, StatusTag } from "@/components/workspace/ui"
 
@@ -117,8 +119,8 @@ function OpportunityForm({ onCancel, onCreated, listing }: { onCancel: () => voi
   async function extract() {
     setReading("reqs"); setError(null)
     try {
-      const out = await ws.post<{ requirements: { text: string; quote: string | null }[] }>("/opportunities/extract-requirements", { jd })
-      setReqs(out.requirements.map((r) => (r.quote ? { text: r.text, quote: r.quote } : { text: r.text })))
+      const out = await ws.post<{ requirements: { text: string; kind?: string; quote: string | null }[] }>("/opportunities/extract-requirements", { jd })
+      setReqs(out.requirements.map((r) => (r.quote ? { text: r.text, kind: asKind(r.kind), quote: r.quote } : { text: r.text, kind: asKind(r.kind) })))
     } catch (err) { setError(err instanceof WsError ? err : new WsError(String(err), 0, null)) } finally { setReading("") }
   }
 
@@ -210,6 +212,7 @@ const GAP_TYPES = [
 function OpportunityDetail({ id, onChanged }: { id: string; onChanged: () => void }) {
   const rec = useResource<Opp>(`/opportunities/${encodeURIComponent(id)}`)
   const evidence = useResource<WsRecord<Record<string, unknown>>[]>("/evidence")
+  const summary = useResource<Record<string, unknown>>("/summary")
   const [jdOpen, setJdOpen] = useState(false)
   const [reqDraft, setReqDraft] = useState<Requirement[] | null>(null)
   const [matchDraft, setMatchDraft] = useState<Record<number, MatchDraft> | null>(null)
@@ -225,7 +228,7 @@ function OpportunityDetail({ id, onChanged }: { id: string; onChanged: () => voi
   const status = recordStatus(d)
   const jdObj = obj(d.jd)
   const jd = typeof d.jd === "string" ? d.jd : str(jdObj.text)
-  const toReq = (q: Record<string, unknown>): Requirement => ({ text: str(q.text), quote: typeof q.quote === "string" ? q.quote : undefined })
+  const toReq = (q: Record<string, unknown>): Requirement => ({ text: str(q.text), kind: asKind(q.kind), quote: typeof q.quote === "string" ? q.quote : undefined })
   const confirmed = status === "confirmed" || status === "stale"
   const reqs = arr(confirmed ? d.requirements : d.proposed_requirements).map(obj).map(toReq)
   const matches = arr(d.matches).map(obj)
@@ -237,6 +240,13 @@ function OpportunityDetail({ id, onChanged }: { id: string; onChanged: () => voi
   const listedLocations = arr(listingFields.locations).map(obj)
   const listedRemote = obj(listingFields.remote)
   const listedSalary = obj(listingFields.salary)
+  const proposalSet = obj(d.match_proposals)
+  const proposals = str(proposalSet.confirmation_id) && str(proposalSet.confirmation_id) === str(obj(d.confirmation).confirmation_id)
+    ? arr(proposalSet.items).map((p) => obj(p) as unknown as Proposal) : []
+  const factName = (fid: string) => {
+    const e = (evidence.data ?? []).find((x) => x.id === fid)
+    return e ? `${evidenceTitle(e)}${recordStatus(e.data) === "approved" ? "" : " (not confirmed)"}` : fid
+  }
 
   async function send(path: string, body: unknown, after: () => void) {
     setBusy(true)
@@ -326,8 +336,8 @@ function OpportunityDetail({ id, onChanged }: { id: string; onChanged: () => voi
           <Btn variant="quiet" disabled={busy || !jd} onClick={async () => {
             setBusy(true); setError(null)
             try {
-              const out = await ws.post<{ requirements: { text: string; quote: string | null }[] }>("/opportunities/extract-requirements", { jd })
-              setReqDraft(out.requirements.map((x) => (x.quote ? { text: x.text, quote: x.quote } : { text: x.text })))
+              const out = await ws.post<{ requirements: { text: string; kind?: string; quote: string | null }[] }>("/opportunities/extract-requirements", { jd })
+              setReqDraft(out.requirements.map((x) => (x.quote ? { text: x.text, kind: asKind(x.kind), quote: x.quote } : { text: x.text, kind: asKind(x.kind) })))
             } catch (err) { setError(err instanceof WsError ? err : new WsError(String(err), 0, null)) } finally { setBusy(false) }
           }}>✦ Extract requirements with AI</Btn>
           <RequirementsEditor jd={jd} value={reqDraft ?? reqs} onChange={setReqDraft} />
@@ -338,6 +348,10 @@ function OpportunityDetail({ id, onChanged }: { id: string; onChanged: () => voi
             {reqDraft && <Btn variant="ghost" onClick={() => setReqDraft(null)}>Discard edits</Btn>}
           </div>
         </section>
+      )}
+
+      {confirmed && (
+        <FitPanel key={r.revision} id={id} opportunity={r} aiEnabled={str(summary.data?.ai) === "enabled"} onOpportunity={(next) => { rec.replace(next); onChanged() }} />
       )}
 
       {confirmed && (
@@ -357,6 +371,26 @@ function OpportunityDetail({ id, onChanged }: { id: string; onChanged: () => voi
                   <div className="ws-matrix-req">
                     <p className="ws-req-text">{q.text}</p>
                     {q.quote && <blockquote className="ws-quote">{q.quote}</blockquote>}
+                    {(() => {
+                      const p = proposals.find((x) => Number(x.requirement_index) === i)
+                      if (!p) return null
+                      const candidates = arr(p.candidate_fact_ids).map(String)
+                      return (
+                        <div className="ws-fit-proposal">
+                          <p className="ws-meta">Suggested: {str(p.classification)} — {str(p.reason)}</p>
+                          {candidates.length > 0 && <fieldset className="ws-fieldset">
+                            <legend className="ws-label">Facts that may support it</legend>
+                            {candidates.map((fid) => (
+                              <label key={fid} className="ws-check">
+                                <input type="checkbox" checked={m.fact_ids.includes(fid)}
+                                  onChange={(ev) => setDraft(i, { fact_ids: ev.target.checked ? [...m.fact_ids, fid] : m.fact_ids.filter((x) => x !== fid) })} />
+                                {factName(fid)}
+                              </label>
+                            ))}
+                          </fieldset>}
+                        </div>
+                      )
+                    })()}
                   </div>
                   <div className="ws-matrix-ev">
                     <fieldset className="ws-fieldset">

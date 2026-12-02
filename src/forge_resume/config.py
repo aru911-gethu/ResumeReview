@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     require_workspace_ui: bool = False
     # UC-09 S1.1, proposed decision D-13 (owner decision O1): block release while a cited fact is unconfirmed.
     require_confirmed_facts_for_release: bool = False
+    # UC-09 S1.3 (owner decision O2): let unconfirmed facts support a fit match, labelled as unconfirmed.
+    allow_unconfirmed_facts_in_fit: bool = False
 
     # The key is read from the env/.env, never hard-coded.
     anthropic_api_key: str = Field(

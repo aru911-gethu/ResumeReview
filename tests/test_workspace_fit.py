@@ -1,0 +1,291 @@
+"""UC-09 S1.3: fit the owner confirms, shown as separate dimensions. No hiring probability, no ATS score."""
+import pytest
+from fastapi import FastAPI, Header
+from fastapi.testclient import TestClient
+
+from forge_resume import auth, llm
+from forge_resume import workspace_ai
+from forge_resume import workspace_career as career
+from forge_resume import workspace_fit as fit
+from forge_resume import workspace_store as store
+from forge_resume import workspace_tailor as tailor
+from forge_resume.config import settings
+
+W = "/api/workspace"
+MASTER = [
+    {"heading": "", "original_text": "# SAM RIVERA\nProgram Manager"},
+    {"heading": "Professional Summary", "original_text": "Program manager who runs platform programs across four engineering teams."},
+]
+
+
+def _user(x_test_user: int = Header(default=1)):
+    return auth.User(id=x_test_user, username=f"user{x_test_user}")
+
+
+def H(revision=None):
+    h = {"X-Test-User": "1"}
+    if revision is not None:
+        h["If-Match"] = f'"{revision}"'
+    return h
+
+
+@pytest.fixture
+def client():
+    app = FastAPI()
+    for module in (career, tailor, fit, workspace_ai):
+        app.include_router(module.build_router(_user))
+    return TestClient(app)
+
+
+def _fact(client, text, decision="approve"):
+    made = client.post(f"{W}/evidence", headers=H(), json={"title": text[:40], "text": text}).json()
+    if decision:
+        made = client.post(f"{W}/evidence/{made['id']}/decision", headers=H(made["revision"]),
+                           json={"decision": decision}).json()
+    return made
+
+
+def _role(client, requirements):
+    opp = client.post(f"{W}/opportunities", headers=H(), json={
+        "title": "TPM", "company": "Northwind", "jd": "Lead programs. Run incident reviews.",
+        "lens": "technical-program-manager"}).json()
+    return client.post(f"{W}/opportunities/{opp['id']}/confirm", headers=H(opp["revision"]),
+                       json={"requirements": requirements}).json()
+
+
+def _match(i, classification, fact_ids=(), gap="none"):
+    return {"requirement_index": i, "fact_ids": list(fact_ids), "classification": classification,
+            "reason": "owner says so", "gap_type": gap}
+
+
+def test_requirement_kind_survives_confirmation(client):
+    opp = client.post(f"{W}/opportunities", headers=H(), json={
+        "title": "TPM", "company": "N", "jd": "Lead programs.", "lens": "technical-program-manager",
+        "requirements": [{"text": "Lead programs", "kind": "must"}]}).json()
+    assert opp["data"]["proposed_requirements"][0]["kind"] == "must"
+    opp = client.post(f"{W}/opportunities/{opp['id']}/confirm", headers=H(opp["revision"]), json={
+        "requirements": [{"text": "Lead programs", "kind": "must"}, {"text": "Write updates"}]}).json()
+    assert [r["kind"] for r in opp["data"]["requirements"]] == ["must", "other"]
+    assert [r["kind"] for r in opp["data"]["confirmation"]["requirements"]] == ["must", "other"]
+    # A requirement stored before S1.3 has no kind and reads as "other".
+    legacy = {"requirements": [{"index": 0, "text": "Old", "quote": None}], "matches": [],
+              "confirmation": {"confirmation_id": "c1"}, "matches_confirmation_id": None}
+    assert fit.fit_summary(legacy, None)["requirements"][0]["kind"] == "other"
+
+
+def test_offline_proposals_never_claim_a_classification(client):
+    _fact(client, "Led incident reviews for the platform and drove follow-ups to closure")
+    opp = _role(client, [{"text": "Run incident reviews and drive follow-ups", "kind": "must"},
+                         {"text": "Write director updates", "kind": "nice"}])
+    out = client.post(f"{W}/opportunities/{opp['id']}/fit/propose", headers=H(), json={"producer": "offline"})
+    assert out.status_code == 200, out.text
+    body = out.json()
+    items = body["opportunity"]["data"]["match_proposals"]["items"]
+    assert len(items) == 2
+    assert all(i["classification"] == "unknown" and i["reason"] == fit.OFFLINE_REASON for i in items)
+    assert items[0]["candidate_fact_ids"]                      # keyword overlap found the fact
+    assert body["opportunity"]["data"]["matches"] == []
+    assert body["replayed"] is False and body["fit"]["work"]["state"] == "not_assessed"
+
+
+def test_propose_is_replayed_until_facts_or_confirmation_change(client):
+    _fact(client, "Led incident reviews for the platform")
+    opp = _role(client, [{"text": "Run incident reviews", "kind": "must"}])
+    url = f"{W}/opportunities/{opp['id']}/fit/propose"
+    first = client.post(url, headers=H(), json={"producer": "offline"}).json()
+    second = client.post(url, headers=H(), json={"producer": "offline"}).json()
+    assert second["replayed"] is True
+    assert second["opportunity"]["revision"] == first["opportunity"]["revision"]
+    _fact(client, "Wrote weekly program updates for directors")
+    third = client.post(url, headers=H(), json={"producer": "offline"}).json()
+    assert third["replayed"] is False
+    current = client.get(f"{W}/opportunities/{opp['id']}", headers=H()).json()
+    again = client.post(f"{W}/opportunities/{opp['id']}/confirm", headers=H(current["revision"]),
+                        json={"requirements": [{"text": "Run incident reviews", "kind": "must"}]}).json()
+    assert "match_proposals" not in again["data"]               # proposals belong to one confirmation
+    fourth = client.post(url, headers=H(), json={"producer": "offline"}).json()
+    assert fourth["replayed"] is False
+    forced = client.post(url, headers=H(), json={"producer": "offline", "force": True}).json()
+    assert forced["replayed"] is False
+
+
+def test_model_proposals_are_cleaned(client, monkeypatch):
+    good = _fact(client, "Led incident reviews for the platform")
+    opp = _role(client, [{"text": "Run incident reviews", "kind": "must"},
+                         {"text": "Set up LLM evaluation", "kind": "must"},
+                         {"text": "Write updates", "kind": "nice"}])
+
+    def fake(system, user, schema, *, purpose=None):
+        assert purpose == "fit" and store._active.get() is None
+        return schema(items=[
+            {"requirement_index": 0, "classification": "direct", "fact_ids": [good["id"], "made-up"], "reason": "r" * 900},
+            {"requirement_index": 0, "classification": "none", "reason": "repeat"},
+            {"requirement_index": 9, "classification": "direct", "fact_ids": [good["id"]]},
+            {"requirement_index": 1, "classification": "partial", "fact_ids": ["made-up"], "reason": "guess"},
+        ])
+
+    monkeypatch.setattr(llm, "call_json", fake)
+    body = client.post(f"{W}/opportunities/{opp['id']}/fit/propose", headers=H(), json={"producer": "model"})
+    assert body.status_code == 200, body.text
+    proposals = body.json()["opportunity"]["data"]["match_proposals"]
+    items = proposals["items"]
+    assert [i["requirement_index"] for i in items] == [0, 1, 2]
+    assert items[0]["classification"] == "direct" and items[0]["candidate_fact_ids"] == [good["id"]]
+    assert len(items[0]["reason"]) == 500
+    assert items[1]["classification"] == "unknown" and "(no usable fact cited)" in items[1]["reason"]
+    assert items[1]["candidate_fact_ids"] == []
+    assert items[2]["classification"] == "unknown" and items[2]["reason"] == "not assessed"
+    assert proposals["producer"] == "model" and good["id"] in proposals["fact_ids_sent"]
+    assert body.json()["opportunity"]["data"]["matches"] == []
+
+
+def test_fit_summary_counts_and_coverage():
+    data = {
+        "requirements": [{"index": 0, "text": "a", "kind": "must"}, {"index": 1, "text": "b", "kind": "must"},
+                         {"index": 2, "text": "c", "kind": "must"}, {"index": 3, "text": "d", "kind": "nice"},
+                         {"index": 4, "text": "e", "kind": "nice"}],
+        "confirmation": {"confirmation_id": "c1"}, "matches_confirmation_id": "c1",
+        "matches": [
+            {"requirement_index": 0, "classification": "direct", "gap_type": "none", "fact_ids": ["f1"],
+             "fact_revisions": [{"evidence_id": "f1", "revision": 2, "approval_id": "a", "fact_sha256": "x"}]},
+            {"requirement_index": 1, "classification": "partial", "gap_type": "wording", "fact_ids": ["f2"],
+             "fact_revisions": [{"evidence_id": "f2", "revision": 1, "approval_id": None, "fact_sha256": "y",
+                                 "status": "staged"}]},
+            {"requirement_index": 2, "classification": "none", "gap_type": "missing-evidence", "fact_ids": [],
+             "fact_revisions": []},
+            {"requirement_index": 3, "classification": "direct", "gap_type": "none", "fact_ids": ["f1"],
+             "fact_revisions": [{"evidence_id": "f1", "revision": 2, "approval_id": "a", "fact_sha256": "x"}]},
+        ],
+    }
+    out = fit.fit_summary(data, None)
+    assert out["counts"]["must"] == {"direct": 1, "partial": 1, "adjacent": 0, "none": 1, "unknown": 0}
+    assert out["counts"]["nice"]["direct"] == 1 and out["counts"]["nice"]["unknown"] == 1
+    assert out["counts"]["all"]["direct"] == 2
+    assert out["coverage"]["must"] == 0.5                     # (1 + 0.5) / 3
+    assert out["coverage"]["all"] == 0.62                     # (2 + 0.5) / 4
+    assert out["state"] == "partly_assessed" and out["unknown"] == 1
+    assert out["resting_on_unconfirmed_facts"] == 1
+    assert out["requirements"][1]["unconfirmed_fact_ids"] == ["f2"]
+    assert out["rubric"] == fit.FIT_RUBRIC and out["basis"] == fit.BASIS_TEXT
+    assert "probability" not in str(sorted(out)) and "score" not in out
+    assert fit.fit_summary(data, None) == out
+
+
+def test_matches_from_an_older_confirmation_do_not_count(client):
+    fact = _fact(client, "Led incident reviews for the platform")
+    opp = _role(client, [{"text": "Run incident reviews", "kind": "must"}])
+    opp = client.post(f"{W}/opportunities/{opp['id']}/matches", headers=H(opp["revision"]),
+                      json={"matches": [_match(0, "direct", [fact["id"]])]}).json()
+    assert client.get(f"{W}/opportunities/{opp['id']}/fit", headers=H()).json()["work"]["state"] == "assessed"
+    client.post(f"{W}/opportunities/{opp['id']}/confirm", headers=H(opp["revision"]),
+                json={"requirements": [{"text": "Run incident reviews", "kind": "must"}]})
+    view = client.get(f"{W}/opportunities/{opp['id']}/fit", headers=H()).json()
+    assert view["work"]["state"] == "not_assessed" and view["work"]["coverage"]["all"] is None
+    # A stale record (matches tagged with an older confirmation) is ignored by the pure summary too.
+    data = {"requirements": [{"index": 0, "text": "a", "kind": "must"}], "confirmation": {"confirmation_id": "new"},
+            "matches_confirmation_id": "old", "matches": [_match(0, "direct", ["f"]) | {"fact_revisions": []}]}
+    assert fit.fit_summary(data, None)["state"] == "not_assessed"
+
+
+def test_salary_fit_states():
+    target = {"salary": {"min": 3300000, "max": None, "currency": "INR", "pay_period": "year"}}
+    listed = {"min": 3100000, "max": 3700000, "currency": "INR", "pay_period": "year", "basis": "employer_listed"}
+    assert fit.salary_fit(listed, target)["state"] == "meets"
+    assert fit.salary_fit({**listed, "max": 3200000}, target)["state"] == "below"
+    assert fit.salary_fit({**listed, "min": 3400000, "max": None}, target)["state"] == "meets"
+    assert fit.salary_fit(None, target) == {"state": "unknown", "reason": "pay not listed", "basis": None}
+    assert fit.salary_fit({**listed, "basis": "unknown"}, target)["reason"] == "pay not listed"
+    assert fit.salary_fit({**listed, "min": None, "max": None}, target)["reason"] == "pay not listed"
+    assert fit.salary_fit(listed, None)["reason"] == "no target range set"
+    assert fit.salary_fit(listed, {"salary": {"min": None, "max": 4000000, "currency": "INR",
+                                              "pay_period": "year"}})["reason"] == "no target range set"
+    assert fit.salary_fit({**listed, "currency": "USD"}, target)["state"] == "not_comparable"
+    assert fit.salary_fit({**listed, "pay_period": "month"}, target)["state"] == "not_comparable"
+    assert fit.salary_fit({**listed, "pay_period": None}, target)["state"] == "not_comparable"
+
+
+def test_compensation_and_preferences_routes(client):
+    opp = _role(client, [{"text": "Run incident reviews", "kind": "must"}])
+    bad = client.put(f"{W}/opportunities/{opp['id']}/compensation", headers=H(opp["revision"]),
+                     json={"min": 5, "max": 4, "currency": "inr", "pay_period": "year"})
+    assert bad.status_code == 422
+    put = client.put(f"{W}/opportunities/{opp['id']}/compensation", headers=H(opp["revision"]),
+                     json={"min": 3100000, "max": 3700000, "currency": "inr", "pay_period": "year",
+                           "basis": "employer_listed"})
+    assert put.status_code == 200, put.text
+    assert put.json()["data"]["compensation"]["currency"] == "INR"
+    assert client.put(f"{W}/opportunities/{opp['id']}/compensation", headers=H(opp["revision"]),
+                      json={"min": 1}).status_code == 412
+    assert client.get(f"{W}/preferences", headers=H()).json() is None
+    made = client.put(f"{W}/preferences", headers=H(), json={
+        "salary": {"min": 3300000, "currency": "INR", "pay_period": "year"}})
+    assert made.status_code == 200, made.text
+    assert client.put(f"{W}/preferences", headers=H(), json={"salary": None}).status_code == 428
+    again = client.put(f"{W}/preferences", headers=H(made.json()["revision"]), json={
+        "salary": {"min": 3300000, "currency": "INR", "pay_period": "year"}})
+    assert again.status_code == 200
+    view = client.get(f"{W}/opportunities/{opp['id']}/fit", headers=H()).json()
+    assert view["salary"]["state"] == "meets"
+    assert set(view) >= {"opportunity_id", "revision", "work", "salary", "freshness", "proposals", "issues"}
+    assert view["freshness"]["jd_received_at"]
+
+
+def test_unconfirmed_fact_in_match_needs_the_setting(client, monkeypatch):
+    staged = _fact(client, "Set up an offline evaluation set for an LLM feature", decision=None)
+    opp = _role(client, [{"text": "Set up LLM evaluation", "kind": "must"}])
+    body = {"matches": [_match(0, "partial", [staged["id"]], "wording")]}
+    refused = client.post(f"{W}/opportunities/{opp['id']}/matches", headers=H(opp["revision"]), json=body)
+    assert refused.status_code == 409
+    monkeypatch.setattr(settings, "allow_unconfirmed_facts_in_fit", True)
+    saved = client.post(f"{W}/opportunities/{opp['id']}/matches", headers=H(opp["revision"]), json=body)
+    assert saved.status_code == 200, saved.text
+    ref = saved.json()["data"]["matches"][0]["fact_revisions"][0]
+    assert ref["status"] == "staged" and ref["approval_id"] is None
+    view = client.get(f"{W}/opportunities/{opp['id']}/fit", headers=H()).json()
+    assert view["work"]["resting_on_unconfirmed_facts"] == 1
+    rejected = _fact(client, "Something false", decision="reject")
+    refused = client.post(f"{W}/opportunities/{opp['id']}/matches", headers=H(saved.json()["revision"]),
+                          json={"matches": [_match(0, "direct", [rejected["id"]])]})
+    assert refused.status_code == 409
+
+
+def test_approved_match_reference_is_unchanged_with_the_setting_off(client):
+    fact = _fact(client, "Led incident reviews for the platform")
+    opp = _role(client, [{"text": "Run incident reviews", "kind": "must"}])
+    saved = client.post(f"{W}/opportunities/{opp['id']}/matches", headers=H(opp["revision"]),
+                        json={"matches": [_match(0, "direct", [fact["id"]])]}).json()
+    ref = saved["data"]["matches"][0]["fact_revisions"][0]
+    assert set(ref) == {"evidence_id", "revision", "approval_id", "fact_sha256"}
+
+
+def test_no_prompt_ever_contains_compensation_or_preferences(client, monkeypatch):
+    _fact(client, "Led incident reviews across four engineering teams for the platform")
+    opp = _role(client, [{"text": "Run incident reviews", "kind": "must"}])
+    client.put(f"{W}/opportunities/{opp['id']}/compensation", headers=H(opp["revision"]),
+               json={"min": 4747474, "max": 4747474, "currency": "INR", "pay_period": "year",
+                     "basis": "employer_listed", "note": "band 4747474"})
+    client.put(f"{W}/preferences", headers=H(), json={"salary": {"min": 5858585, "currency": "INR",
+                                                                  "pay_period": "year"}})
+    seen = []
+
+    def fake(system, user, schema, *, purpose=None):
+        seen.append(system + "\n" + user)
+        if purpose == "fit":
+            return schema(items=[])
+        if purpose == "tailor":
+            return schema(proposals=[])
+        return schema(versions=["Ran incident reviews across four engineering teams."], fact_ids=[])
+
+    monkeypatch.setattr(llm, "call_json", fake)
+    assert client.post(f"{W}/opportunities/{opp['id']}/fit/propose", headers=H(),
+                       json={"producer": "model"}).status_code == 200
+    master = store.create(1, "master_resume", {"name": "PM", "sections": MASTER})
+    draft = client.post(f"{W}/resumes/from-master", headers=H(),
+                        json={"opportunity_id": opp["id"], "master_id": master["id"]}).json()
+    assert client.post(f"{W}/resumes/{draft['id']}/tailor", headers=H()).status_code == 200
+    line = next(s for s in draft["data"]["sections"] if s["kind"] == "line")
+    assert client.post(f"{W}/resumes/{draft['id']}/sections/{line['id']}/suggest", headers=H(),
+                       json={"mode": "more"}).status_code == 200
+    assert len(seen) == 3
+    for text in seen:
+        assert "4747474" not in text and "5858585" not in text

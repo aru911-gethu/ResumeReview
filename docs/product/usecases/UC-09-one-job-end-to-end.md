@@ -65,7 +65,24 @@ Records involved (all in `workspace_store`, scoped by owner):
 - Tests: `tests/test_workspace_tailor.py` (S1.2 block), `test_last_call_id_is_set_after_a_granted_call`.
 
 ### S1.3 Fit the owner confirms
-To be filled in when S1.3 lands.
+- New module `workspace_fit.py`. No hiring probability, no ATS score, no blended number: work fit, salary fit
+  and freshness are separate. Classifications are the owner's; only POST `.../matches` writes `matches`.
+- Requirements carry `kind` (`must`, `nice`, `other`); readers use `.get("kind", "other")`. The legacy
+  migrations are unchanged.
+- Proposals: offline = keyword overlap (`tailor.link_facts`), every item `unknown` with candidate facts; model =
+  purpose `fit`, requirement text plus `_prompt_facts` only, cleaned (unknown IDs dropped, a supporting class
+  without a fact becomes `unknown`, skipped requirements filled in). Stored as `match_proposals` keyed by
+  `input_sha256` (confirmation, producer, fact revisions); a repeat replays. Re-confirming drops them.
+- Summary: counts per kind, coverage `(direct + 0.5 partial) / assessed`, only matches of the current
+  confirmation count. Salary: `meets`, `below`, `unknown`, `not_comparable`; no conversion.
+- Owner decision O2, default built: `allow_unconfirmed_facts_in_fit = False` (today's 409). When on, a staged fact
+  may support a match; its reference carries `status`, and the summary counts it under
+  `resting_on_unconfirmed_facts`. O4, default built: no target until the owner enters one.
+- The role page shows the fit panel (counts, coverage, basis sentence, pay label, freshness), suggestion buttons,
+  each suggestion's reason and candidate facts as tick boxes, and forms for role pay and target pay.
+- Oracle aligned in this step: compensation uses `pay_period` and `basis:"employer_listed"`, preferences
+  `{salary:{min,currency,pay_period}}`, fit counts under `work.counts.all`, proposals under `fit.proposals.items`.
+- Tests: `tests/test_workspace_fit.py`.
 
 ### S1.4 Fit drives tailoring; repeat clicks are safe
 To be filled in when S1.4 lands.

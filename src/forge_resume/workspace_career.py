@@ -82,6 +82,7 @@ class EvidenceDecisionIn(_Body):
 class RequirementIn(_Body):
     text: str = Field(min_length=1, max_length=2000)
     quote: str | None = Field(default=None, max_length=5000)
+    kind: Literal["must", "nice", "other"] = "other"
 
 
 class OpportunityIn(_Body):
@@ -337,6 +338,17 @@ def _approved_evidence(owner: int, evidence_id: str) -> dict:
     return evidence
 
 
+def _match_evidence(owner: int, evidence_id: str) -> dict:
+    """A fact for a fit match. Owner decision O2 (UC-09 S1.3): approved only unless the setting allows more."""
+    if not settings.allow_unconfirmed_facts_in_fit:
+        return _approved_evidence(owner, evidence_id)            # today's rule, today's 409
+    evidence = store.get(owner, EVIDENCE, evidence_id)
+    use = evidence_use(evidence)
+    if not use["usable"]:
+        raise store.DomainError(409, f"evidence {evidence_id} is {use['status']}, not usable")
+    return evidence
+
+
 def _ref_problem(owner: int, ref: dict) -> str | None:
     try:
         evidence = store.get(owner, EVIDENCE, ref["evidence_id"])
@@ -377,7 +389,8 @@ def _requirements(jd: str, requirements: list[RequirementIn]) -> list[dict]:
             raise store.DomainError(422, f"requirement {index} text is blank")
         if requirement.quote is not None and requirement.quote not in jd:
             raise store.DomainError(422, f"requirement {index} quote is not an exact excerpt of the JD")
-        result.append({"index": index, "text": requirement.text, "quote": requirement.quote})
+        result.append({"index": index, "text": requirement.text, "quote": requirement.quote,
+                       "kind": requirement.kind})
     return result
 
 
@@ -385,6 +398,7 @@ def _create_opportunity(owner: int, body: OpportunityIn) -> dict:
     lens = _check_lens(body.lens)
     with store.transaction():
         origin = None
+        compensation = None
         supplied = (body.discovery_raw_listing_id, body.discovery_version, body.discovery_sha256)
         if any(value is not None for value in supplied):
             if not all(value is not None for value in supplied):
@@ -405,11 +419,14 @@ def _create_opportunity(owner: int, body: OpportunityIn) -> dict:
                       "version": data["version"], "sha256": body.discovery_sha256,
                       "raw_revision": raw["revision"], "fields_sha256": _canonical_sha(data["fields"]),
                       "fields_snapshot": data["fields"]}
+            if data["fields"].get("salary"):
+                compensation = {**data["fields"]["salary"], "basis": "employer_listed", "note": None}
         return store.create(owner, OPPORTUNITY, {
             "title": body.title, "company": body.company, "lens": lens,
             "url": body.url, "url_fetched": False,
             "discovery_origin": origin,
-            "jd": {"text": body.jd, "sha256": store.content_hash(body.jd), "received_at": store.now(),
+            "compensation": compensation,
+            "jd":{"text": body.jd, "sha256": store.content_hash(body.jd), "received_at": store.now(),
                    "untrusted": True, "immutable": True},
             "status": "unconfirmed",
             "proposed_requirements": _requirements(body.jd, body.requirements),
@@ -435,6 +452,7 @@ def _confirm_opportunity(owner: int, actor: int, opportunity_id: str, expected, 
         data["confirmations"].append(confirmation)
         data.update(confirmation=confirmation, requirements=requirements, status="confirmed",
                     matches=[], matches_confirmation_id=None)
+        data.pop("match_proposals", None)            # proposals belong to one confirmation (UC-09 S1.3)
         return data
 
     return store.mutate(owner, OPPORTUNITY, opportunity_id, expected, transform)
@@ -458,7 +476,7 @@ def _set_matches(owner: int, actor: int, opportunity_id: str, expected, body: Ma
                 raise store.DomainError(422, f"{match.classification} match needs approved fact_ids")
             if match.classification not in SUPPORTING and match.fact_ids:
                 raise store.DomainError(422, f"{match.classification} match cannot cite facts")
-            refs = [_fact_ref(_approved_evidence(owner, fact_id)) for fact_id in dict.fromkeys(match.fact_ids)]
+            refs = [_cited_ref(_match_evidence(owner, fact_id)) for fact_id in dict.fromkeys(match.fact_ids)]
             items.append({**match.model_dump(), "fact_revisions": refs, "actor": actor, "at": store.now(),
                           "basis": "user_classified; not machine-verified semantics"})
         data["matches"] = items

@@ -2,11 +2,19 @@ import { useState } from "react"
 import { sliceLines } from "@/lib/source"
 import { SourceView, type SpanRef } from "@/components/workspace/SourceView"
 import { Btn } from "@/components/workspace/ui"
+import { asKind, type RequirementKind } from "@/lib/requirements"
 
 export interface Requirement {
   text: string
   quote?: string
+  kind?: RequirementKind
 }
+
+const KIND_OPTIONS: { value: RequirementKind; label: string }[] = [
+  { value: "must", label: "Must have" },
+  { value: "nice", label: "Nice to have" },
+  { value: "other", label: "Other" },
+]
 
 export function RequirementsEditor({ jd, value, onChange }: { jd: string; value: Requirement[]; onChange: (next: Requirement[]) => void }) {
   const [span, setSpan] = useState<SpanRef | null>(null)
@@ -36,6 +44,10 @@ export function RequirementsEditor({ jd, value, onChange }: { jd: string; value:
             <li key={i} className="ws-req-item">
               <label className="ws-label" htmlFor={`req-${i}`}>Requirement {i + 1}</label>
               <textarea id={`req-${i}`} className="ws-input" rows={2} value={r.text} onChange={(e) => update(i, { text: e.target.value })} />
+              <label className="ws-label" htmlFor={`req-kind-${i}`}>Kind</label>
+              <select id={`req-kind-${i}`} className="ws-input" value={asKind(r.kind)} onChange={(e) => update(i, { kind: asKind(e.target.value) })}>
+                {KIND_OPTIONS.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
+              </select>
               {r.quote !== undefined && (
                 <blockquote className="ws-quote">
                   <span className="ws-label">Quoted from JD</span>
@@ -58,6 +70,8 @@ export function RequirementsEditor({ jd, value, onChange }: { jd: string; value:
 
 export function cleanRequirements(value: Requirement[]): Requirement[] {
   return value
-    .map((r) => (r.quote !== undefined && r.quote !== "" ? { text: r.text.trim(), quote: r.quote } : { text: r.text.trim() }))
+    .map((r) => (r.quote !== undefined && r.quote !== ""
+      ? { text: r.text.trim(), quote: r.quote, kind: asKind(r.kind) }
+      : { text: r.text.trim(), kind: asKind(r.kind) }))
     .filter((r) => r.text)
 }
