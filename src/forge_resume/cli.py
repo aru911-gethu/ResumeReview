@@ -11,6 +11,10 @@ import getpass
 from .config import settings
 
 
+class DateError(ValueError):
+    pass
+
+
 def discover_run(owner: int, date: str | None = None) -> dict:
     """UC-11 S2.4: queue today's source check for one owner. The idempotency key makes a second run on the same
     (UTC) date return the same task. The worker runs it: `python -m forge_resume.workspace_worker run`."""
@@ -20,7 +24,10 @@ def discover_run(owner: int, date: str | None = None) -> dict:
 
     workspace_handlers.register_all()
     day = date or datetime.now(timezone.utc).date().isoformat()
-    datetime.strptime(day, "%Y-%m-%d")
+    try:
+        day = datetime.strptime(day, "%Y-%m-%d").date().isoformat()
+    except ValueError as error:
+        raise DateError(day) from error
     task, _created = ops.enqueue(owner, "discovery.daily_check", [], f"discover:{owner}:{day}")
     return task
 
@@ -70,7 +77,7 @@ def main() -> None:
             parser.error(f"no owner with id {args.owner}")
         try:
             task = discover_run(args.owner, args.date)
-        except ValueError:
+        except DateError:
             parser.error("--date must be a date written YYYY-MM-DD")
         except store.DomainError as error:
             parser.error(f"the check was not queued: {error.detail}")

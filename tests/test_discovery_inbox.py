@@ -523,6 +523,26 @@ def test_discover_run_is_idempotent_per_day():
     assert len([t for t in ops.list_tasks(1) if t["data"]["operation"] == "discovery.daily_check"]) == 2
 
 
+def test_discover_run_normalises_the_date():
+    short = cli.discover_run(1, "2026-1-5")
+    full = cli.discover_run(1, "2026-01-05")
+    assert short["id"] == full["id"]
+    assert len([t for t in ops.list_tasks(1) if t["data"]["operation"] == "discovery.daily_check"]) == 1
+
+
+def test_discover_run_command_reports_only_a_bad_date_as_a_date_problem(monkeypatch, capsys):
+    auth.create_user("owner", "a-long-password")
+
+    def broken(*args, **kwargs):
+        raise ValueError("not a date problem")
+
+    monkeypatch.setattr(ops, "enqueue", broken)
+    monkeypatch.setattr("sys.argv", ["forge", "discover-run", "--owner", "1", "--date", "2026-12-02"])
+    with pytest.raises(ValueError, match="not a date problem"):
+        cli.main()
+    assert "YYYY-MM-DD" not in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("argv, message", [(["--owner", "1", "--date", "2026-13-45"], "YYYY-MM-DD"),
                                            (["--owner", "99"], "no owner with id 99")])
 def test_discover_run_command_rejects_bad_input_in_one_line(monkeypatch, capsys, argv, message):
