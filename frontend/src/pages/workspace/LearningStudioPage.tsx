@@ -109,7 +109,7 @@ export function LearningStudioPage({ id }: { id?: string }) {
             ))}
           </ul>
         </section>
-        <div className="ws-split-detail">{id ? <SessionDetail key={id} id={id} /> : <><DueView /><ConceptIndex /><DemandView /></>}</div>
+        <div className="ws-split-detail">{id ? <SessionDetail key={id} id={id} /> : <LandingTabs />}</div>
       </div>
     </>
   )
@@ -893,6 +893,120 @@ function DueView() {
           </li>
         ))}
       </ul>
+    </section>
+  )
+}
+
+function LandingTabs() {
+  const [tab, setTab] = useState<"overview" | "plan">("overview")
+  return (
+    <>
+      <Segmented label="View" value={tab} onChange={setTab} options={[{ value: "overview", label: "Concepts and demand" }, { value: "plan", label: "Plan" }]} />
+      {tab === "plan" ? <PlanView /> : <><DueView /><ConceptIndex /><DemandView /></>}
+    </>
+  )
+}
+
+type PlanStatus = "proposed" | "active" | "paused" | "done"
+type NextStep = "diagnose" | "learn" | "practise" | "revisit"
+interface PlanItem {
+  skill_id: string
+  name: string
+  reason: string
+  next_step: NextStep
+  status: PlanStatus
+  note?: string
+}
+interface LearningPlan {
+  plan: WsRecord<{ weekly_minutes: number; items: PlanItem[] }> | null
+  proposals: PlanItem[]
+}
+type PlanEntry = { skill_id: string; status: PlanStatus }
+
+const NEXT_STEP: Record<NextStep, string> = { diagnose: "Diagnose", learn: "Learn", practise: "Practise", revisit: "Revisit" }
+const DEFAULT_WEEKLY_MINUTES = 180
+const MAX_WEEKLY_MINUTES = 10080
+
+function PlanView() {
+  const plan = useResource<LearningPlan>("/learning/plan")
+  const [minutes, setMinutes] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<WsError | null>(null)
+  const p = plan.data
+  const items = p?.plan?.data.items ?? []
+  const saved = p?.plan?.data.weekly_minutes ?? DEFAULT_WEEKLY_MINUTES
+  const weekly = minutes ?? String(saved)
+  const valid = /^\d+$/.test(weekly) && Number(weekly) <= MAX_WEEKLY_MINUTES
+  const entries: PlanEntry[] = items.map((it) => ({ skill_id: it.skill_id, status: it.status }))
+  useUnsaved(minutes !== null && minutes !== String(saved))
+
+  async function save(weeklyMinutes: number, next: PlanEntry[]) {
+    setBusy(true)
+    setError(null)
+    try {
+      await ws.put("/learning/plan", { weekly_minutes: weeklyMinutes, items: next }, p?.plan?.revision)
+      await plan.reload()
+      return true
+    } catch (err) {
+      const e = err instanceof WsError ? err : new WsError(String(err), 0, null)
+      setError(e)
+      if (e.isConflict) void plan.reload()
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function saveWeekly() {
+    if (await save(Number(weekly), entries)) setMinutes(null)
+  }
+
+  return (
+    <section aria-labelledby="lp" className="ws-detail">
+      <h2 id="lp" className="ws-h2">Learning plan</h2>
+      {plan.loading && !p && <Loading what="the learning plan" />}
+      {plan.error && <ErrorNotice error={plan.error} what="the learning plan" onRetry={() => void plan.reload()} />}
+      {p && (
+        <>
+          <Field label="Weekly time (minutes)">
+            {(fid) => <input id={fid} className="ws-input" type="number" inputMode="numeric" min={0} max={MAX_WEEKLY_MINUTES} step={1} value={weekly} onChange={(e) => setMinutes(e.target.value)} />}
+          </Field>
+          <Btn variant="quiet" disabled={busy || !valid || Number(weekly) === saved} onClick={() => void saveWeekly()}>Save weekly time</Btn>
+          {error && <Notice tone={error.isConflict ? "warn" : "error"} title="Plan not saved">{error.message}</Notice>}
+          <h3 className="ws-h3">Your plan</h3>
+          {items.length === 0 && <Empty title="Nothing planned">Add a proposed skill below.</Empty>}
+          <ol className="ws-plain">
+            {items.map((it, i) => (
+              <li key={it.skill_id}>
+                <p>{it.name} <StatusTag status={it.status} /></p>
+                <p className="ws-meta">{it.reason} · Next: {NEXT_STEP[it.next_step]}</p>
+                {it.note && <p className="ws-hint">{it.note}</p>}
+                <div className="ws-row">
+                  <Btn variant="ghost" disabled={busy || i === 0} onClick={() => { const n = [...entries]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; void save(saved, n) }} aria-label={`Move ${it.name} up`}>Up</Btn>
+                  <Btn variant="ghost" disabled={busy || i === items.length - 1} onClick={() => { const n = [...entries]; [n[i + 1], n[i]] = [n[i], n[i + 1]]; void save(saved, n) }} aria-label={`Move ${it.name} down`}>Down</Btn>
+                  {(it.status === "active" || it.status === "paused") && (
+                    <Btn variant="quiet" disabled={busy} onClick={() => void save(saved, entries.map((e, j): PlanEntry => (j === i ? { ...e, status: it.status === "paused" ? "active" : "paused" } : e)))}>
+                      {it.status === "paused" ? "Resume" : "Pause"}
+                    </Btn>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ol>
+          <h3 className="ws-h3">Proposed from your saved roles</h3>
+          {p.proposals.length === 0 && <p className="ws-hint">No other skill has a study gap on a saved role.</p>}
+          <ol className="ws-plain">
+            {p.proposals.map((s) => (
+              <li key={s.skill_id}>
+                <p>{s.name}</p>
+                <p className="ws-meta">{s.reason} · Next: {NEXT_STEP[s.next_step]}</p>
+                {s.note && <p className="ws-hint">{s.note}</p>}
+                <Btn variant="quiet" disabled={busy} onClick={() => void save(saved, [...entries, { skill_id: s.skill_id, status: "active" }])}>Add to plan</Btn>
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
     </section>
   )
 }

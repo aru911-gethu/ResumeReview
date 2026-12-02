@@ -202,6 +202,10 @@ Existing tests that could be affected:
   not call `gap_actions`, so it asks no evidence question.
 - Also decided: with every concept at `can_explain` or above and no revisit due, `next_step` is `practise` (the spec
   is silent); `weekly_minutes` 0 to 10080; at most 100 items; an item `status` defaults to `active`.
+- UI: `PlanView` in `LearningStudioPage.tsx`, the "Plan" choice on the studio landing (`LandingTabs`, beside
+  "Concepts and demand"): the plan in priority order with each reason, next step and note, Up and Down, Pause and
+  Resume, the weekly time, and the proposals with "Add to plan". Each click is one PUT with the plan's revision; a
+  conflict reloads the plan.
 - Tests: `tests/test_workspace_skills.py` (`test_plan_priority_is_a_stable_sort_with_reasons`,
   `test_owner_override_survives_a_new_proposal`, `test_real_experience_gaps_never_enter_the_plan`).
 ### S4.5 Material from links and snapshots
