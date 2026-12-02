@@ -18,7 +18,7 @@ def test_real_candidate_preview_and_release_are_the_same_pdf(client, monkeypatch
     monkeypatch.setattr(settings, "renderer_url", url)
     health = wr.renderer_status()
     assert health["state"] == "reachable", health
-    assert len(health["renderer"]["fonts"]) == 2
+    assert len(health["renderer"]["fonts"]) == 4      # Times regular, bold, italic, bold italic (owner, 2026-12-03)
 
     _, _, draft = ready_resume(client, "Led a fictional rollout for $& teams. Café résumé.")
     base = f"/api/workspace/resumes/{draft['id']}"
