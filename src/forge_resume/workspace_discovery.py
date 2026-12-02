@@ -785,12 +785,13 @@ class ModelRankIn(_Body):
 
 def _listing_text_for_model(raw: str) -> str:
     """Listing text a model may see: pay wording goes first (tailor.without_pay; pay never reaches a model, UC-09
-    S1.3), then sentences that try to instruct a model are dropped, then it is cut to 1,500 characters."""
+    S1.3), then sentences that try to instruct a model are dropped, then it is cut to 1,500 characters. Pay wording
+    goes again at the end, because dropping a sentence or a comment can join a pay word to its figure."""
     from . import ingest, workspace_tailor as tailor
 
     kept = [s for s in _SENTENCE.split(tailor.without_pay(raw)) if s.strip() and not ingest._INJECTION.search(s)]
     text, _flags = ingest.posting_guard(" ".join(kept))
-    return text[:MODEL_LISTING_CHARS]
+    return tailor.without_pay(text[:MODEL_LISTING_CHARS])
 
 
 def _rank_inputs(owner: int, intent_id: str) -> tuple[list[dict], list[dict], str, str]:
