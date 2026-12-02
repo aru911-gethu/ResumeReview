@@ -384,6 +384,20 @@ def test_model_rank_never_changes_order(client, pay_net, monkeypatch):
     assert ranked["ranking_mode"] == "deterministic_only"
 
 
+@pytest.mark.parametrize("reason", ["80% chance of an interview", "Likely to be hired", "Pays $150k"])
+def test_model_rank_blanks_chance_and_pay_reasons(client, pay_net, monkeypatch, reason):
+    _gh(client)
+    _check(client)
+    intent = _intent(client)
+    first, second = [i["group_id"] for i in _inbox(client, intent["id"])["items"]]
+    _capture(monkeypatch, items=[{"group_id": first, "fit": "possible", "reason": reason, "fact_ids": []},
+                                 {"group_id": second, "fit": "weak", "reason": "Runs incident reviews", "fact_ids": []}])
+    out = client.post(f"{W}/inbox/model-rank", json={"intent_id": intent["id"]}).json()
+    [record] = store.list_records(1, wd.MODEL_RANK)
+    assert record["data"]["items"][first]["reason"] == "" == out["items"][first]["reason"]
+    assert record["data"]["items"][second]["reason"] == "Runs incident reviews"
+
+
 def test_rank_output_is_unchanged(client, pay_net):
     _gh(client)
     _check(client)

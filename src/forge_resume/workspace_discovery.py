@@ -761,6 +761,7 @@ RANK_GUARD = (
 )
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 _NOT_IN_ATTRIBUTE = re.compile(r"[<>\"]")
+_CHANCE = re.compile(r"\b(?:probab\w*|likel\w*|chances?|odds|percent\w*|ats)\b|%", re.I)    # no hiring odds
 
 
 class RankItem(BaseModel):
@@ -840,7 +841,7 @@ def model_rank(owner: int, intent_id: str, force: bool = False) -> dict:
         if item.group_id not in sent_ids or item.group_id in items:
             continue
         reason = item.reason.strip()[:300]
-        if ingest._INJECTION.search(reason):
+        if ingest._INJECTION.search(reason) or tailor.has_pay(reason) or _CHANCE.search(reason):
             reason = ""
         items[item.group_id] = {"fit": item.fit, "reason": reason, "fact_ids": tailor._clean_ids(item.fact_ids, facts)}
     for gid in sent_ids:
