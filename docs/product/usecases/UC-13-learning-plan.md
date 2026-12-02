@@ -175,6 +175,9 @@ Existing tests that could be affected:
   and an answered question is 409. No If-Match.
 - Also decided: the GET writes (gap 7); items carry the `requirement` text and a reword item its `section_id`; with
   no linked line the reword link opens the job's résumé tab (its draft list).
+- UI: `GapActions` in `JobWorkspacePage.tsx`, on the "Requirements and fit" tab above the trace, lists each gap
+  with its requirement: a reword link, a Learning Studio link for a study gap, the note, or the open question with
+  an answer box, Save answer and Dismiss. An answered question links its staged, private fact.
 - Tests: `tests/test_workspace_skills.py` (the four S4.3 tests and `test_wording_gap_links_the_line_that_serves_it`).
 ### S4.4 Learning plan
 To be filled in when S4.4 lands.

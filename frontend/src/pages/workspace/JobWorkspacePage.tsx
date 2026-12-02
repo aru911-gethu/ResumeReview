@@ -2,6 +2,7 @@
 // existing role detail and application form; it never writes on its own.
 import { useEffect, useState } from "react"
 import { useResource } from "@/hooks/useResource"
+import { useUnsaved } from "@/hooks/useUnsaved"
 import { href } from "@/hooks/useHashRoute"
 import { arr, obj, reasonText, str, when, ws, WsError, type WsRecord } from "@/lib/workspace"
 import { Btn, Empty, ErrorNotice, Field, Loading, Notice, PageHeader, StatusTag } from "@/components/workspace/ui"
@@ -27,6 +28,11 @@ interface JobWorkspace {
   releases: ReleaseRow[]
   applications: AppRow[]
   next_step: { code: string; reason: string; href: string; blocked: string | null }
+}
+interface GapAction {
+  opportunity_id: string; requirement_index: number; requirement: string; skill_id: string | null; gap_type: string
+  action: "reword" | "answer_question" | "plan_item" | "none"; href?: string; section_id?: string | null; note?: string
+  question_id?: string | null; question?: string | null; status?: string; answer_evidence_id?: string | null
 }
 
 const TABS = [
@@ -76,6 +82,7 @@ export function JobWorkspacePage({ id, sub }: { id: string; sub?: string }) {
       {tab === "" && <Overview job={j} />}
       {tab === "fit" && <>
         <OpportunityDetail id={id} onChanged={() => void job.reload()} />
+        <GapActions id={id} revision={j.opportunity.revision} />
         <TracePanel id={id} revision={j.opportunity.revision} />
       </>}
       {tab === "resume" && <Drafts job={j} />}
@@ -150,6 +157,68 @@ function TracePanel({ id, revision }: { id: string; revision: number }) {
         <p className="ws-hint">{unlinked.length} changed line{unlinked.length === 1 ? "" : "s"} serve no listed requirement: {unlinked.map((u) => str(u.heading) || str(u.section_id)).join(", ")}.</p>
       )}
     </section>
+  )
+}
+
+// UC-13 S4.3: what can close each gap, from GET /learning/gap-actions (that read may ask a templated question). The only
+// fact this creates is the owner's own answer, saved staged and private.
+function GapActions({ id, revision }: { id: string; revision: number }) {
+  const g = useResource<GapAction[]>(`/learning/gap-actions?opportunity_id=${encodeURIComponent(id)}&r=${revision}`)
+  if (!g.data) return g.error ? <ErrorNotice error={g.error} what="gap actions" /> : null
+  return (
+    <section className="ws-section" aria-labelledby="job-gaps">
+      <h2 id="job-gaps" className="ws-h2">What closes each gap</h2>
+      {g.data.length === 0 && <p className="ws-hint">No gaps on the requirements you assessed.</p>}
+      <ol className="ws-plain">
+        {g.data.map((a) => (
+          <li key={a.requirement_index}>
+            <p className="ws-meta">{a.requirement} · {a.gap_type.replace(/-/g, " ")} gap</p>
+            <GapActionRow gap={a} onChanged={() => void g.reload()} />
+          </li>
+        ))}
+      </ol>
+    </section>
+  )
+}
+
+function GapActionRow({ gap, onChanged }: { gap: GapAction; onChanged: () => void }) {
+  const [text, setText] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<WsError | null>(null)
+  useUnsaved(text.trim() !== "")
+
+  async function send(step: "answer" | "dismiss") {
+    if (!gap.question_id) return
+    setBusy(true)
+    setError(null)
+    try {
+      await ws.post(`/evidence-questions/${encodeURIComponent(gap.question_id)}/${step}`, step === "answer" ? { text: text.trim() } : {})
+      setText("")
+      onChanged()
+    } catch (err) {
+      setError(err instanceof WsError ? err : new WsError(String(err), 0, null))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (gap.action === "reword") return <a href={gap.href}>{gap.section_id ? "Reword the line" : "Open the drafts"}</a>
+  if (gap.action === "plan_item") return <p>Study the concept in <a href={href("learning")}>Learning Studio</a>.{gap.note && ` ${gap.note}`}</p>
+  if (gap.action === "none") return <p>{gap.note}</p>
+  if (gap.status === "answered") return <p>Answered. <a href={href("evidence", gap.answer_evidence_id ?? undefined)}>Your answer</a> is a staged, private fact.</p>
+  if (gap.status === "dismissed") return <p className="ws-hint">Dismissed.</p>
+  if (gap.status !== "open") return <p className="ws-hint">{gap.note}</p>
+  return (
+    <div>
+      <Field label={gap.question ?? ""} hint="Saved as a new fact, staged and private.">
+        {(fid, d) => <textarea id={fid} aria-describedby={d} className="ws-input ws-textarea" rows={3} value={text} onChange={(e) => setText(e.target.value)} />}
+      </Field>
+      <div className="ws-row">
+        <Btn disabled={busy || !text.trim()} onClick={() => void send("answer")}>Save answer</Btn>
+        <Btn variant="quiet" disabled={busy} onClick={() => void send("dismiss")}>Dismiss</Btn>
+      </div>
+      {error && <Notice tone={error.status === 409 ? "warn" : "error"} title="Not saved — your text is still here">{error.message}</Notice>}
+    </div>
   )
 }
 
