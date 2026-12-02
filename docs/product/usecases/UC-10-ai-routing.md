@@ -1,0 +1,42 @@
+# UC-10 Choose which AI does which job (AI routing)
+
+PRD refs: BUILD-SPEC-2026-12-01 section 5 (Track R), D17, D22. Builds on UC-05 (consent and budget) and UC-09 S1.5
+(atomic reservation). Oracle: `tests/test_ai_routing.py`.
+
+## Goal
+The owner picks, per usage, which connection and model answers, how long a reply may be and how much it may
+spend per day. A usage with no working route is blocked with a clear code; it never falls back to another model
+or another provider on its own.
+
+## Context
+- **Grant** (`model_grant`, UC-05): purposes, data classes, daily caps; from R1 also `routes`.
+- **Purpose**: one kind of model call, a key of `workspace_ai.PURPOSES` (for example `tailor`).
+- **Area**: a named group of purposes configured together (`resume`, `job_search`, `interview`, `import`,
+  `teaching`, `practice`, `ask`). Every purpose belongs to exactly one area.
+- **Route**: for a purpose, the model and reply size, resolved per field: purpose, then area, then default,
+  then the owner's legacy settings.
+- **Connection** (R2): one place a call can go (provider, write-only key, model list).
+- **Call log** (`model_call`): one record per call with `area`, `purpose`, `model` (R2 adds `connection_id`,
+  `provider`); never prompt or reply text.
+
+## Rules for every step
+1. Fail closed: a missing, disabled or over-budget route blocks the call. No automatic fallback.
+2. Consent is checked twice: the grant allows the purpose and its data classes; the connection allows them.
+3. Grant and area budgets are checked and reserved in the same transaction as the `model_call` record.
+4. A key is write-only; nothing returns it.
+5. The `claude` CLI is for an administrator only.
+6. Compensation and preferences are never sent, whatever the route.
+
+## Rules
+
+### R1 A model and a reply size per usage
+To be filled in when R1 lands.
+
+### R2 Named connections, keys and a budget per usage
+To be filled in when R2 lands.
+
+### R4 AI work in the background queue
+To be filled in when R4 lands.
+
+### R3 Providers other than Anthropic
+Not built: needs owner decision O6.
