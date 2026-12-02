@@ -6,6 +6,9 @@ import { href } from "@/hooks/useHashRoute"
 import { arr, obj, str, when, ws, WsError, type WsRecord } from "@/lib/workspace"
 import { Btn, Empty, ErrorNotice, Loading, Notice, PageHeader, StatusTag } from "@/components/workspace/ui"
 import { RankedItem } from "@/pages/workspace/DiscoveryPage"
+import { lensesFrom } from "@/lib/capabilities"
+
+const MAX_PREPARE = 5   // UC-11 S2.5, owner decision O11
 
 type Obj = Record<string, unknown>
 type Rec = WsRecord<Obj>
@@ -44,6 +47,16 @@ export function JobInboxPage({ sub }: { sub?: string }) {
     setNote(`Checked: ${String(d.network_requests)} source request${d.network_requests === 1 ? "" : "s"}, ${String(d.new)} new listing${d.new === 1 ? "" : "s"}.`)
   })
   const summary = useResource<Obj>("/summary")
+  const caps = useResource<Obj>("/capabilities")
+  const masters = useResource<Rec[]>("/masters")
+  const lenses = lensesFrom(caps.data).filter((l) => l.selectable)
+  const [lens, setLens] = useState("")
+  const [master, setMaster] = useState("")
+  const [prepared, setPrepared] = useState<Obj[]>([])
+  const prepare = (ids: string[]) => run("prepare", async () => {
+    const out = await ws.post<{ results: Obj[] }>("/discovery/prepare", { group_ids: ids, lens: lens || lenses[0]?.id, master_id: master || null })
+    setPrepared(out.results)
+  })
   const aiOn = str(obj(summary.data).ai) === "enabled"
   const opinion = (force: boolean) => run("ai", async () => {
     const out = await ws.post<Obj>("/discovery/inbox/model-rank", { intent_id: intentId, force })
@@ -87,6 +100,40 @@ export function JobInboxPage({ sub }: { sub?: string }) {
       {inbox.loading && !inbox.data && <Loading what="the inbox" />}
       {inbox.error && <ErrorNotice error={inbox.error} what="the inbox" onRetry={() => void inbox.reload()} />}
       {inbox.data && shown.length === 0 && <p className="ws-hint">Nothing here.</p>}
+      {tab.state === "selected" && shown.length > 0 && (
+        <div className="ws-row">
+          <label className="ws-label">Lens{" "}
+            <select className="ws-input ws-input--inline" value={lens || lenses[0]?.id || ""} onChange={(e) => setLens(e.target.value)}>
+              {lenses.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+            </select>
+          </label>
+          <label className="ws-label">Master résumé (optional){" "}
+            <select className="ws-input ws-input--inline" value={master} onChange={(e) => setMaster(e.target.value)}>
+              <option value="">None</option>
+              {(masters.data ?? []).map((m) => <option key={m.id} value={m.id}>{str(m.data.name)}</option>)}
+            </select>
+          </label>
+          <Btn disabled={!!busy || shown.length > MAX_PREPARE || lenses.length === 0}
+            title={shown.length > MAX_PREPARE ? `At most ${MAX_PREPARE} at a time; move some back to Saved` : undefined}
+            onClick={() => void prepare(shown.map((i) => str(i.group_id)))}>
+            {busy === "prepare" ? "Preparing…" : `Prepare ${shown.length} selected role${shown.length === 1 ? "" : "s"}`}
+          </Btn>
+          {shown.length > MAX_PREPARE && <span className="ws-hint">At most {MAX_PREPARE} at a time.</span>}
+        </div>
+      )}
+      {prepared.length > 0 && (
+        <Notice tone="info" title="Prepared">
+          <ul className="ws-plain">
+            {prepared.map((r) => (
+              <li key={str(r.group_id)}>
+                {str(r.outcome).replace(/_/g, " ")}{str(r.reason) && `: ${str(r.reason)}`}
+                {str(r.opportunity_id) && <> · <a href={href("opportunities", str(r.opportunity_id))}>Open the job</a></>}
+              </li>
+            ))}
+          </ul>
+          <p className="ws-hint">Roles start unconfirmed: confirm the requirements on each job page. Nothing was applied to.</p>
+        </Notice>
+      )}
       <ol className="ws-cands">
         {shown.map((item) => {
           const gid = str(item.group_id)

@@ -847,6 +847,73 @@ def model_rank(owner: int, intent_id: str, force: bool = False) -> dict:
     return {"state": "applied", "replayed": False, "record_id": record["id"], **data}
 
 
+# --- UC-11 S2.5: from selected rows to prepared roles ------------------------------------------------
+
+MAX_PREPARE_BATCH = 5          # owner decision O11
+
+
+class PrepareIn(_Body):
+    group_ids: list[str] = Field(min_length=1, max_length=MAX_PREPARE_BATCH)
+    lens: str
+    master_id: str | None = None
+
+
+def _prepare_one(owner: int, actor: int, group_id: str, body: PrepareIn, roles_by_raw: dict) -> dict:
+    from . import workspace_career as career
+
+    result = {"group_id": group_id, "outcome": "blocked", "opportunity_id": None, "reason": None}
+    try:
+        group = store.get(owner, GROUP, group_id)
+    except store.DomainError:
+        return {**result, "reason": "group not found"}
+    members = [m["raw_listing_id"] for m in group["data"]["members"]]
+    existing = next((roles_by_raw[m] for m in members if m in roles_by_raw), None)
+    if existing:
+        return {**result, "outcome": "already_prepared", "opportunity_id": existing}
+    # The evaluable copy: open, recently checked, in an open group; the most recently checked one wins. (The same
+    # rule as rank's evaluable choice, without a search's soft scoring: prepare has no search.)
+    raws = [store.get(owner, RAW, m) for m in members]
+    blocks = {r["id"]: evaluation_block(owner, r["id"], r["data"]) for r in raws}
+    usable = sorted((r for r in raws if not blocks[r["id"]]), key=lambda r: (r["data"]["last_checked_at"], r["id"]))
+    if not usable:
+        return {**result, "reason": next(iter(blocks.values()), None) or "no listing to evaluate"}
+    raw = usable[-1]
+    data = raw["data"]
+    try:
+        with store.transaction():
+            role = career._create_opportunity(owner, career.OpportunityIn(
+                title=data["fields"]["title"], company=data["fields"]["employer"], jd=data["raw"],
+                url=data["fields"]["apply_url"], lens=body.lens, discovery_raw_listing_id=raw["id"],
+                discovery_version=data["version"], discovery_sha256=store.content_hash(data["raw"])))
+            if body.master_id:
+                role = store.mutate(owner, career.OPPORTUNITY, role["id"], role["revision"],
+                                    lambda d: {**d, "prepare": {"master_id": body.master_id}})
+            current = store.get(owner, GROUP, group_id)
+            store.mutate(owner, GROUP, group_id, current["revision"], lambda d: {
+                **d, "triage": {"state": "selected", "at": _iso(now()), "actor": actor, "note": None}})
+    except store.DomainError as error:
+        return {**result, "reason": str(error.detail)[:300]}
+    for m in members:
+        roles_by_raw[m] = role["id"]
+    return {**result, "outcome": "created", "opportunity_id": role["id"]}
+
+
+def prepare(owner: int, actor: int, body: PrepareIn) -> dict:
+    """Up to five selected groups become unconfirmed roles (one transaction per group). No model call: requirement
+    extraction, JD confirmation, fit and tailoring stay the owner's actions on the job page."""
+    from . import workspace_career as career
+
+    career._check_lens(body.lens)
+    if body.master_id:
+        store.get(owner, "master_resume", body.master_id)                    # 404 for a missing or foreign one
+    roles_by_raw = {}
+    for role in store.list_records(owner, career.OPPORTUNITY):
+        origin = role["data"].get("discovery_origin") or {}
+        if origin.get("raw_listing_id"):
+            roles_by_raw.setdefault(origin["raw_listing_id"], role["id"])
+    return {"results": [_prepare_one(owner, actor, gid, body, roles_by_raw) for gid in dict.fromkeys(body.group_ids)]}
+
+
 def evaluation_block(owner: int, raw_listing_id: str, data: dict) -> str | None:
     """A selected copy must still belong to an open group and be recently checked."""
     if data["state"] != "open":
@@ -1240,6 +1307,11 @@ def build_router(current_user) -> APIRouter:
     @_domain_errors
     def post_model_rank(body: ModelRankIn, user=Depends(current_user)) -> dict:
         return model_rank(user.id, body.intent_id, body.force)
+
+    @router.post("/prepare")
+    @_domain_errors
+    def post_prepare(body: PrepareIn, user=Depends(current_user)) -> dict:
+        return prepare(user.id, user.id, body)
 
     @router.post("/groups/{group_id}/close")
     @_domain_errors

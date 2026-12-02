@@ -97,7 +97,18 @@ queue order tests.
   `automatic_crawling` stays false. The discovery page says reminders never fetch.
 - Tests: `tests/test_discovery_inbox.py` (S2.4); `REGISTERED_KINDS` updated.
 ### S2.5 From selected rows to prepared roles
-To be filled in when S2.5 lands.
+- POST `/discovery/prepare` `{group_ids (1 to 5, O11), lens, master_id?}`: per group, in one transaction, a group
+  whose listing already has a role is `already_prepared`; otherwise the most recently checked member listing
+  without an evaluation block becomes an unconfirmed role through `career._create_opportunity` (which already
+  checks version, hash and freshness and writes the listed pay as `employer_listed`), the group's triage
+  becomes `selected`, and `master_id` is kept on the role as `prepare`. A stale or missing listing is `blocked`
+  with its reason and the rest continue. Unknown lens 422; unknown master 404. No model call; no application;
+  no stage change.
+- The one-click "Create draft from [master]" on the job page is not built (the step does not specify the
+  `next_step` change); the master is stored for it.
+- Screen: Selected tab has lens and master pickers and "Prepare N selected roles" (disabled above 5), then
+  the outcomes with links to each job.
+- Tests: `tests/test_discovery_inbox.py` (S2.5).
 ### S2.6 Today, docs, close
 To be filled in when S2.6 lands.
 

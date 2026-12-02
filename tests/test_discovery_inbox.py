@@ -411,3 +411,69 @@ def test_scheduled_checks_feature_flag(client, net):
     wd.check_sources(1, trigger="scheduled")
     features = workspace_home.capabilities(1)["features"]
     assert features["scheduled_source_checks"] is True and features["automatic_crawling"] is False
+
+
+# --- S2.5 from selected rows to prepared roles ---------------------------------------------------
+
+
+def _prepare(client, group_ids, **extra):
+    return client.post(f"{W}/prepare", json={"group_ids": group_ids, "lens": "technical-program-manager", **extra})
+
+
+def _groups(client):
+    _gh(client)
+    _check(client)
+    return [i["group_id"] for i in _inbox(client, _intent(client)["id"])["items"]]
+
+
+def test_prepare_creates_unconfirmed_roles_with_discovery_origin(client, net):
+    gids = _groups(client)
+    out = _prepare(client, gids)
+    assert out.status_code == 200, out.text
+    results = out.json()["results"]
+    assert [r["outcome"] for r in results] == ["created", "created"]
+    for r in results:
+        role = store.get(1, career.OPPORTUNITY, r["opportunity_id"])["data"]
+        assert role["status"] == "unconfirmed" and role["discovery_origin"]["raw_listing_id"]
+        assert role["requirements"] == [] and role["confirmation"] is None
+    assert {store.get(1, wd.GROUP, g)["data"]["triage"]["state"] for g in gids} == {"selected"}
+    assert store.list_records(1, career.APPLICATION) == []
+
+
+def test_prepare_twice_creates_nothing_new(client, net):
+    gids = _groups(client)
+    first = _prepare(client, gids[:1]).json()["results"][0]
+    again = _prepare(client, gids[:1]).json()["results"][0]
+    assert again == {"group_id": gids[0], "outcome": "already_prepared", "opportunity_id": first["opportunity_id"], "reason": None}
+    assert len(store.list_records(1, career.OPPORTUNITY)) == 1
+
+
+def test_prepare_rejects_more_than_the_batch_cap(client):
+    out = _prepare(client, [f"g{i}" for i in range(wd.MAX_PREPARE_BATCH + 1)])
+    assert out.status_code == 422
+    assert _prepare(client, ["x"], lens="nope").status_code == 422
+
+
+def test_prepare_blocks_a_stale_listing_and_continues_with_the_rest(client, net, monkeypatch):
+    gids = _groups(client)
+    stale_raw = store.get(1, wd.GROUP, gids[0])["data"]["members"][0]["raw_listing_id"]
+    real = wd.evaluation_block
+    monkeypatch.setattr(wd, "evaluation_block",
+                        lambda owner, rid, data: "discovery listing is stale; check its source again" if rid == stale_raw else real(owner, rid, data))
+    results = {r["group_id"]: r for r in _prepare(client, gids).json()["results"]}
+    assert results[gids[0]]["outcome"] == "blocked" and "stale" in results[gids[0]]["reason"]
+    assert results[gids[1]]["outcome"] == "created"
+    assert _prepare(client, ["not-a-group"]).json()["results"][0]["outcome"] == "blocked"
+
+
+def test_prepare_makes_no_model_call(client, net, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("no model call in prepare")
+
+    monkeypatch.setattr(llm, "call_json", refuse)
+    gids = _groups(client)
+    master = store.create(1, "master_resume", {"name": "PM", "sections": []})
+    out = _prepare(client, gids[:1], master_id=master["id"]).json()["results"][0]
+    assert out["outcome"] == "created"
+    assert store.get(1, career.OPPORTUNITY, out["opportunity_id"])["data"]["prepare"] == {"master_id": master["id"]}
+    assert _prepare(client, gids[1:], master_id="nope").status_code == 404
