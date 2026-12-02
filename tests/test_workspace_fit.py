@@ -441,6 +441,27 @@ def test_next_step_ignores_drafts_of_an_older_confirmation(monkeypatch):
     assert job["next_step"]["code"] in ("assess_fit", "create_draft")
 
 
+def test_draft_rows_say_which_confirmation_they_are_bound_to(monkeypatch):
+    client = _job_client(monkeypatch)
+    opp = _role(client, [{"text": "Run incident reviews", "kind": "must"}])
+
+    def draft(name):
+        master = store.create(1, "master_resume", {"name": name, "sections": MASTER})
+        return client.post(f"{W}/resumes/from-master", headers=H(),
+                           json={"opportunity_id": opp["id"], "master_id": master["id"]}).json()["id"]
+
+    old = draft("PM old")
+    current = client.get(f"{W}/opportunities/{opp['id']}", headers=H()).json()
+    client.post(f"{W}/opportunities/{opp['id']}/confirm", headers=H(current["revision"]),
+                json={"requirements": [{"text": "Run incident reviews", "kind": "must"}]})
+    bound = {draft("PM one"), draft("PM two")}
+    rows = {d["id"]: d for d in client.get(f"{W}/opportunities/{opp['id']}/workspace", headers=H()).json()["drafts"]}
+    assert set(rows) == bound | {old}
+    assert sum(d["current"] for d in rows.values()) == 1 and not rows[old]["current"]
+    assert {i for i, d in rows.items() if d["confirmation_current"] is True} == bound
+    assert rows[old]["confirmation_current"] is False
+
+
 def test_edit_after_release_asks_for_a_new_render(monkeypatch):
     client = _job_client(monkeypatch)
     opp, draft, rel = _released_job(client)

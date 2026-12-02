@@ -401,6 +401,7 @@ def _draft_row(owner: int, view: dict, current_confirmation: str | None) -> dict
     reasons = gate.get("reasons") or []
     return {"id": view["id"], "title": data.get("title"), "revision": view["revision"], "updated_at": view["updated_at"],
             "current": data["opportunity"].get("confirmation_id") == current_confirmation,
+            "confirmation_current": data["opportunity"].get("confirmation_id") == current_confirmation,
             "undecided": sum(1 for s in data["sections"] if s.get("decision") is None),
             "gate_ready": gate.get("ready") is True,
             "blockers": len(reasons) + len(data.get("release_blockers") or []),

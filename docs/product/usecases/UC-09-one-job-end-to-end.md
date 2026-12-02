@@ -134,6 +134,7 @@ Records involved (all in `workspace_store`, scoped by owner):
   release; review lines; approve a validated PDF; render (blocked when the PDF service is down). Only the newest
   draft of the current confirmation drives it; a release counts only while it is not stale and the text has not
   changed since approval.
+- Each draft row has `current` (the one draft that drives the next step) and `confirmation_current` (bound to the current confirmation).
 - The page `#/opportunities/<id>` has tabs Overview, Requirements and fit, Résumé, PDF and apply, History. The
   employer link opens a new tab and records nothing. The application form is the existing one, reused.
 - Reserved IDs under `opportunities`: `discovery`, `evaluate`, `inbox` (S2.2).
