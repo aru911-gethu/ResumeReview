@@ -21,16 +21,20 @@ rest; a drafted item counts for nothing until the owner reviews its rubric.
 UC-13 S4.7: a model teaches one concept at a level (a lesson) or answers the owner's question about it (a
 private note on the session). Each step is from_source only when one of its quotes is in its cited lines;
 everything else is shown as added guidance.
+
+UC-13 S4.9: an owner review of a valid attempt moves the concept's revisit ladder, which only schedules
+the next revisit. Time never lowers a reached stage and nothing is ever labelled forgotten.
 """
 from __future__ import annotations
 
 import functools
 import hashlib
 import re
+from datetime import datetime, timedelta
 from typing import Literal
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -111,6 +115,12 @@ STAGES = ("unknown", "introduced", "can_explain", "can_apply", "can_transfer")
 ASSESSABLE_MODES = {"concept": "can_explain", "production-reasoning": "can_apply"}
 MAX_PROPOSED_CONCEPTS = 20
 MAX_PROPOSED_ITEMS = 5
+# UC-13 S4.9: days to the next revisit at each ladder step. Scheduling only; the stage never reads it.
+REVISIT_DAYS = (1, 3, 7, 14, 30)
+DUE_LIMIT_MAX = 50
+MAX_SNOOZE_DAYS = 30
+WELCOME_BACK_DAYS = 14
+WELCOME_BACK_CAP = 5
 CONCEPT_GUARD = (
     "You list the concepts a course teaches. Hard rules: use only the numbered lines; for each concept give the "
     "line numbers that teach it and a quote copied word for word from those lines; never invent content and never "
@@ -310,6 +320,11 @@ class ReviewIn(Body):
     verdict: Literal["meets", "partial", "not_yet", "unsure"]
     points_met: list[int] = Field(default_factory=list)
     note: str | None = Field(default=None, max_length=MAX_FIELD)
+
+
+class RevisitIn(Body):
+    action: Literal["snooze", "pause", "resume"]
+    days: int | None = Field(default=None, ge=1, le=MAX_SNOOZE_DAYS)
 
 
 class ChallengeIn(Body):
@@ -714,6 +729,59 @@ def concept_view(owner: int, concept: dict) -> dict:
                      "note": "Work evidence belongs to Career Evidence; learning never writes it."},
         "assessment": assessment(owner, concept),
     }}
+
+
+def _when(value: str) -> datetime:
+    return datetime.fromisoformat(value)
+
+
+def revisit_state(concept: dict) -> dict:
+    return concept["data"].get("revisit") or {"step": 0, "due_at": None, "paused": False, "snoozed_until": None,
+                                              "moves": []}
+
+
+def move_revisit(owner: int, item: dict, review: dict) -> None:
+    """A valid attempt moves the ladder once; a new review of the attempt that moved it last replaces that move."""
+    verdict, attempt_id = review["data"]["verdict"], review["data"]["attempt_id"]
+    if verdict == "unsure":
+        return
+    state = next(s for s in attempt_states(owner, item) if s["attempt_id"] == attempt_id)
+    if any(not reason.startswith("review verdict ") for reason in state["excluded_reasons"]):
+        return
+    concept = store.get(owner, CONCEPT, item["data"]["concept_id"])
+    revisit = revisit_state(concept)
+    moves = revisit["moves"]
+    if moves and moves[-1]["attempt_id"] == attempt_id:
+        start, moves = moves[-1]["from_step"], moves[:-1]
+    elif any(m["attempt_id"] == attempt_id for m in moves):
+        return
+    else:
+        start = revisit["step"]
+    step = min(start + 1, len(REVISIT_DAYS) - 1) if verdict == "meets" else max(start - 1, 0)
+    due_at = (_when(review["created_at"]) + timedelta(days=REVISIT_DAYS[step])).isoformat()
+    move = {"attempt_id": attempt_id, "review_id": review["id"], "verdict": verdict, "from_step": start,
+            "to_step": step}
+    store.mutate(owner, CONCEPT, concept["id"], concept["revision"], lambda d: {**d, "revisit": {
+        **revisit, "step": step, "due_at": due_at, "snoozed_until": None, "moves": [*moves, move]}})
+
+
+def due_queue(owner: int, limit: int) -> dict:
+    """Due concepts by due date; after a long gap since the last attempt only a few, to restart gently."""
+    now, due = _when(store.now()), []
+    for concept in store.list_records(owner, CONCEPT):
+        revisit = concept["data"].get("revisit")
+        if not revisit or not revisit["due_at"] or revisit["paused"] or _span_revoked(owner, concept["data"]["span"]):
+            continue
+        if _when(revisit["due_at"]) <= now and (not revisit["snoozed_until"] or _when(revisit["snoozed_until"]) <= now):
+            due.append((_when(revisit["due_at"]), concept["id"], concept))
+    attempts = [_when(a["created_at"]) for a in store.list_records(owner, ATTEMPT)]
+    away = bool(attempts) and now - max(attempts) > timedelta(days=WELCOME_BACK_DAYS)
+    cap = min(limit, WELCOME_BACK_CAP) if away else limit
+    items = [concept_record(owner, concept) for _, _, concept in sorted(due, key=lambda d: d[:2])[:cap]]
+    message = None
+    if away and items:
+        message = f"Welcome back. Here {'is' if len(items) == 1 else 'are'} {len(items)} to start."
+    return {"items": items, "message": message}
 
 
 def note_view(owner: int, session: dict, note: dict) -> dict:
@@ -1532,6 +1600,30 @@ def build_router(current_user):
     def get_concept(concept_id: str, user=Depends(current_user)):
         return concept_view(user.id, store.get(user.id, CONCEPT, concept_id))
 
+    @router.get("/learning/due")
+    @_domain_errors
+    def learning_due(limit: int = Query(10, ge=1, le=DUE_LIMIT_MAX), user=Depends(current_user)):
+        return due_queue(user.id, limit)
+
+    @router.post("/concepts/{concept_id}/revisit")
+    @_domain_errors
+    def set_revisit(concept_id: str, body: RevisitIn, user=Depends(current_user)):
+        if body.days is not None and body.action != "snooze":
+            _fail(422, "days applies to snooze only")
+        with store.transaction():
+            concept = store.get(user.id, CONCEPT, concept_id)
+            revisit = revisit_state(concept)
+            if body.action == "snooze":
+                until = (_when(store.now()) + timedelta(days=body.days or 1)).isoformat()
+                changed = {**revisit, "snoozed_until": until}
+            else:
+                changed = {**revisit, "paused": body.action == "pause",
+                           "snoozed_until": None if body.action == "resume" else revisit["snoozed_until"]}
+            if changed != revisit:
+                concept = store.mutate(user.id, CONCEPT, concept_id, concept["revision"],
+                                       lambda d: {**d, "revisit": changed})
+            return concept_view(user.id, concept)
+
     @router.get("/practice")
     @_domain_errors
     def list_practice(concept_id: str | None = None, user=Depends(current_user)):
@@ -1641,10 +1733,12 @@ def build_router(current_user):
                 _fail(422, f"points_met must be indexes 0-{total - 1}")
             if body.verdict == "meets" and (len(met) != total or attempt["data"]["dont_know"]):
                 _fail(422, "'meets' needs every rubric point met on a substantive answer")
-            return store.create(user.id, REVIEW, {
+            review = store.create(user.id, REVIEW, {
                 "practice_id": practice_id, "attempt_id": attempt_id,
                 "rubric_version": item["data"]["rubric"]["version"], "verdict": body.verdict,
                 "points_met": met, "note": body.note, "reviewer": "owner_self_review"})
+            move_revisit(user.id, item, review)
+            return review
 
     @router.post("/practice/{practice_id}/challenge")
     @_domain_errors

@@ -273,7 +273,22 @@ To be filled in when S4.4 lands.
 ### S4.8 Questionnaire and grading
 To be filled in when S4.8 lands.
 ### S4.9 Revisit schedule
-To be filled in when S4.9 lands.
+- No model. `concept.revisit` is `{step, due_at, paused, snoozed_until, moves}`; a concept no one has reviewed has
+  none and is never due. `REVISIT_DAYS = (1, 3, 7, 14, 30)` gives the days to the next revisit at each step.
+- The review route (`move_revisit`) moves the ladder in its own transaction when the attempt has no exclusion other
+  than its verdict (`attempt_states`): `meets` one step up (at most 4), `partial` or `not_yet` one step down (not
+  below 0), `unsure` no move. A hint, a reveal, "I don't know", a repeat, an open dispute or an unreviewed rubric
+  moves nothing. `due_at` is the review time plus `REVISIT_DAYS[new step]`. Each attempt moves the ladder once
+  (`moves` keeps `{attempt_id, review_id, verdict, from_step, to_step}`); a new review of the attempt that moved it
+  last replaces that move, and a review of an older one moves nothing.
+- GET `/learning/due?limit=10` (`due_queue`, 1 to `DUE_LIMIT_MAX` = 50) lists concept records whose `due_at` has
+  passed, not paused, not snoozed and not on a revoked source, oldest `due_at` first. When the newest attempt is
+  more than `WELCOME_BACK_DAYS` = 14 days old it returns at most `WELCOME_BACK_CAP` = 5 with "Welcome back. Here
+  are 5 to start." (the number is how many it returns). It writes nothing.
+- POST `/concepts/{id}/revisit` `{action, days?}`: `pause` and `resume` set `paused` (resume also ends a snooze);
+  `snooze` hides it until now plus `days` (1 to `MAX_SNOOZE_DAYS` = 30, default 1; `days` with another action is
+  422). The same action twice writes nothing. It returns the concept view and never touches the assessment.
+- Time never changes the stage or the step, and nothing is labelled forgotten: a long gap only makes concepts due.
 ### S4.10 Progress view and "Ask"
 To be filled in when S4.10 lands.
 ### S4.11 The bridge rule stays

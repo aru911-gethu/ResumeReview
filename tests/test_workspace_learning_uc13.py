@@ -682,3 +682,157 @@ def test_lesson_and_tutor_go_through_the_consent_gate(owner_ctx, monkeypatch):
     tutor = next(c for c in store.list_records(1, workspace_ai.MODEL_CALL) if c["id"] != call["id"])
     assert (tutor["data"]["purpose"], tutor["data"]["area"]) == ("tutor", "teaching")
     assert note["data"]["model_call_id"] == tutor["id"] and len(sent) == 2
+
+
+# --- S4.9 revisit ladder and due queue; time alone never lowers a stage -------------------------------
+
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+ANSWER = "After the side effect, so a crash repeats it."
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The store clock, moved by the test; every read ticks one second so records keep their order."""
+    moment = {"at": datetime(2026, 3, 2, 9, 0, tzinfo=timezone.utc)}
+
+    def now():
+        moment["at"] += timedelta(seconds=1)
+        return moment["at"].isoformat()
+
+    monkeypatch.setattr(store, "now", now)
+    return moment
+
+
+def _revisit_concept(client, session, name="Offset commit"):
+    return _ok(client.post(f"{W}/concepts", headers=H(), json={
+        "name": name, "session_id": session["id"], "source_start": 5, "source_end": 5, "quote": "committed after"}))
+
+
+def _item(client, concept_id, confirm=True):
+    item = _ok(client.post(f"{W}/practice", headers=H(), json={**_question(0), "concept_id": concept_id}))
+    if not confirm:
+        return item
+    return _ok(client.post(f"{W}/practice/{item['id']}/rubric-review", headers=H(item["revision"]),
+                           json={"decision": "confirm"}))
+
+
+def _review(client, item, verdict, attempt=None, **answer):
+    url = f"{W}/practice/{item['id']}/attempts"
+    attempt = attempt or _ok(client.post(url, headers=H(), json={"answer": ANSWER, **answer}))
+    points = {"meets": [0, 1], "partial": [0]}.get(verdict, [])
+    return attempt, _ok(client.post(f"{url}/{attempt['id']}/review", headers=H(),
+                                    json={"verdict": verdict, "points_met": points}))
+
+
+def _revisit(client, concept_id):
+    return _ok(client.get(f"{W}/concepts/{concept_id}", headers=H()))["data"].get("revisit")
+
+
+def test_ladder_moves_up_on_meets_and_down_on_miss(client, clock):
+    concept = _revisit_concept(client, _session(client))
+    cid = concept["id"]
+    assert "revisit" not in concept["data"]
+    moved = []
+    for verdict in ("meets", "meets", "partial", "not_yet", "not_yet", "meets", "meets", "meets", "meets", "meets"):
+        _, review = _review(client, _item(client, cid), verdict)
+        revisit = _revisit(client, cid)
+        wait = datetime.fromisoformat(revisit["due_at"]) - datetime.fromisoformat(review["created_at"])
+        moved.append((revisit["step"], wait.total_seconds() / 86400, revisit["paused"]))
+    assert moved == [(step, days, False) for step, days in
+                     ((1, 3), (2, 7), (1, 3), (0, 1), (0, 1), (1, 3), (2, 7), (3, 14), (4, 30), (4, 30))]
+
+    top, item = _revisit(client, cid), _item(client, cid)
+    _review(client, item, "unsure")
+    for answer in ({"hinted": True}, {"revealed": True}, {"dont_know": True}):
+        _review(client, _item(client, cid), "not_yet", **answer)
+    _review(client, item, "not_yet")
+    _review(client, _item(client, cid, confirm=False), "not_yet")
+    assert _revisit(client, cid) == top
+
+    first, _ = _review(client, _item(client, cid), "not_yet")
+    _review(client, _item(client, cid), "not_yet")
+    fresh = _item(client, cid)
+    attempt, _ = _review(client, fresh, "not_yet")
+    assert _revisit(client, cid)["step"] == 1
+    _review(client, fresh, "meets", attempt)
+    corrected = _revisit(client, cid)
+    assert corrected["step"] == 3 and [m["from_step"] for m in corrected["moves"]][-3:] == [4, 3, 2]
+    _review(client, store.get(1, "practice", first["data"]["practice_id"]), "meets", first)
+    assert _revisit(client, cid) == corrected
+    found = _ok(client.get(f"{W}/concepts/{cid}", headers=H()))
+    assert found["derived"]["assessment"]["stage"] == "can_explain" and found["revision"] > concept["revision"]
+
+
+def test_due_queue_is_bounded(client, clock):
+    session, due = _session(client), f"{W}/learning/due"
+    concepts = []
+    for n in range(12):
+        concept = _revisit_concept(client, session, f"Concept {n}")
+        _review(client, _item(client, concept["id"]), "not_yet")
+        concepts.append(concept["id"])
+        clock["at"] += timedelta(hours=1)
+    assert _ok(client.get(due, headers=H())) == {"items": [], "message": None}
+
+    clock["at"] += timedelta(days=2)
+    queue = _ok(client.get(due, headers=H()))
+    assert [c["id"] for c in queue["items"]] == concepts[:10] and queue["message"] is None
+    assert [c["id"] for c in _ok(client.get(due, headers=H(), params={"limit": 3}))["items"]] == concepts[:3]
+    for limit in (0, learning.DUE_LIMIT_MAX + 1, "all"):
+        assert client.get(due, headers=H(), params={"limit": limit}).status_code == 422, limit
+    assert _ok(client.get(due, headers=H(user=2))) == {"items": [], "message": None}
+
+    def revisit(cid, user=1, **body):
+        return client.post(f"{W}/concepts/{cid}/revisit", headers=H(user=user), json=body)
+
+    paused = _ok(revisit(concepts[0], action="pause"))
+    again = _ok(revisit(concepts[0], action="pause"))
+    assert again["data"]["revisit"]["paused"] is True and again["revision"] == paused["revision"]
+    snoozed = _ok(revisit(concepts[1], action="snooze", days=3))["data"]["revisit"]
+    assert snoozed["paused"] is False and snoozed["step"] == 0
+    assert [c["id"] for c in _ok(client.get(due, headers=H()))["items"]] == concepts[2:12]
+    for body in ({"action": "snooze", "days": 0}, {"action": "snooze", "days": learning.MAX_SNOOZE_DAYS + 1},
+                 {"action": "pause", "days": 2}, {"action": "forget"}, {}):
+        assert revisit(concepts[2], **body).status_code == 422, body
+    assert revisit(concepts[2], user=2, action="pause").status_code == 404
+    assert revisit("missing", action="pause").status_code == 404
+    assert _revisit(client, concepts[2])["paused"] is False
+
+    clock["at"] += timedelta(days=learning.WELCOME_BACK_DAYS + 1)
+    back = _ok(client.get(due, headers=H()))
+    assert [c["id"] for c in back["items"]] == concepts[1:6] and back["message"] == "Welcome back. Here are 5 to start."
+    assert _ok(revisit(concepts[0], action="resume"))["data"]["revisit"]["paused"] is False
+    short = _ok(client.get(due, headers=H(), params={"limit": 3}))
+    assert [c["id"] for c in short["items"]] == concepts[:3]
+    assert short["message"] == "Welcome back. Here are 3 to start."
+
+    _review(client, _item(client, concepts[0]), "meets")
+    queue = _ok(client.get(due, headers=H()))
+    assert [c["id"] for c in queue["items"]] == concepts[1:11] and queue["message"] is None
+
+
+def test_time_alone_never_lowers_a_stage(client, clock):
+    concept = _revisit_concept(client, _session(client))
+    url, due = f"{W}/concepts/{concept['id']}", f"{W}/learning/due"
+    _review(client, _item(client, concept["id"]), "meets")
+    reached = _ok(client.get(url, headers=H()))
+    assert reached["derived"]["assessment"]["stage"] == "can_explain" and reached["data"]["revisit"]["step"] == 1
+    events = len(store.events(1))
+
+    clock["at"] += timedelta(days=2)
+    assert _ok(client.get(url, headers=H())) == reached
+    assert _ok(client.get(due, headers=H())) == {"items": [], "message": None}
+    for days in (30, 400):
+        clock["at"] += timedelta(days=days)
+        assert _ok(client.get(url, headers=H())) == reached
+        queue = _ok(client.get(due, headers=H()))
+        assert [c["id"] for c in queue["items"]] == [concept["id"]]
+        assert queue["items"][0]["data"]["revisit"] == reached["data"]["revisit"]
+        assert queue["message"] == "Welcome back. Here is 1 to start."
+        assert "forgotten" not in json.dumps(queue).lower() and "%" not in json.dumps(queue)
+    assert len(store.events(1)) == events
+
+    _review(client, _item(client, concept["id"]), "not_yet")
+    missed = _ok(client.get(url, headers=H()))
+    assert missed["data"]["revisit"]["step"] == 0 and missed["derived"]["assessment"]["stage"] == "can_explain"
+    assert _ok(client.get(due, headers=H())) == {"items": [], "message": None}
