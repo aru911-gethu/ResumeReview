@@ -500,6 +500,19 @@ def test_tailor_runs_again_when_matches_change_or_force(client, monkeypatch):
     assert len(seen) == 3 and out["replayed"] is False
 
 
+def test_tailor_replay_record_outlives_many_suggest_runs(client, monkeypatch):
+    _, _, draft = _fit_draft(client)
+    seen = _tailor_fake(monkeypatch, [])
+    url = f"/api/workspace/resumes/{draft['id']}/tailor"
+    assert client.post(url, headers=H()).json()["replayed"] is False
+    for _ in range(tailor.MAX_RUNS_KEPT + 1):
+        tailor._append(1, draft["id"], {}, tailor._run("suggest", [], 0, "m-5"))
+    runs = store.get(1, career.RESUME, draft["id"])["data"]["ai_runs"]
+    assert [r["purpose"] for r in runs].count("tailor") == 1 and runs[0]["purpose"] == "tailor"
+    again = client.post(url, headers=H()).json()
+    assert again["replayed"] is True and len(seen) == 1
+
+
 # --- UC-09 S1.5: write integrity ----------------------------------------------------------------
 
 

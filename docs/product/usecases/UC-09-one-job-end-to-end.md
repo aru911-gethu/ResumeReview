@@ -57,7 +57,7 @@ Records involved (all in `workspace_store`, scoped by owner):
 - `workspace_tailor._prompt_facts` is the only place fact text for a prompt is built: usable, not excluded, no
   salary terms anywhere in the fact, approved public wording preferred, each line labelled `(confirmed)` or
   `(unconfirmed)`.
-- Each tailor and suggest run is logged on the draft as `ai_runs` (newest 20): the fact IDs sent, the
+- Each tailor and suggest run is logged on the draft as `ai_runs` (newest 20, plus the newest tailor run when it is older): the fact IDs sent, the
   `model_call` id (`llm.last_call_id()`), the number proposed. No prompt or reply text is stored. The review
   screen shows "What AI was sent".
 - Owner decision O3, default built: unconfirmed and private fact text may be sent under the `career_private`

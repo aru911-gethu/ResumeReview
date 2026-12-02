@@ -334,7 +334,10 @@ def _append(owner: int, resume_id: str, additions: dict[str, list[dict]], run: d
             if run is not None:
                 runs = data.setdefault("ai_runs", [])
                 runs.append({**run, "id": f"run-{len(runs) + 1}"})
+                last_tailor = next((r for r in reversed(runs) if r.get("purpose") == "tailor"), None)
                 del runs[:-MAX_RUNS_KEPT]
+                if last_tailor is not None and all(r is not last_tailor for r in runs):
+                    runs.insert(0, last_tailor)           # the tailor replay check reads it
             return data
 
         return store.mutate(owner, career.RESUME, resume_id, current["revision"], transform)
