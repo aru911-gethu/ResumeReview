@@ -117,4 +117,19 @@ Dossier ideas (AGPL-safe) + copy ai-job-search (MIT) + reuse proofcv & the Verce
 rolecall; deploy via Docker + domain. Rejected: adopt Dossier wholesale; keep the Vercel serverless
 app; rewrite in Next.js.
 
-Last updated: 2026-11-29 (M1-M6: multi-user complete - auth, isolation, BYOK + subscription, UI, deploy).
+## 9. UC-09 one job end to end (2026-12-02)
+
+Status: built on `work/uc09-one-job` (S1.0-S1.9), not merged. The end-to-end test `tests/test_uc09_one_job.py`
+passes with AI off and with the model mocked; full suite 695 passed, 5 skipped. Owner review (REVIEW-UC09) pending.
+
+| Decision | Built default | Answered? |
+|---|---|---|
+| O1 block release until every cited fact is confirmed | `FORGE_REQUIRE_CONFIRMED_FACTS_FOR_RELEASE=false` | no |
+| O2 unconfirmed facts may support a fit match | `FORGE_ALLOW_UNCONFIRMED_FACTS_IN_FIT=false` | no |
+| O3 unconfirmed and private fact text may go to a model | yes, under the `career_private` consent | no |
+| O4 target salary | none until the owner enters one; no currency conversion | no |
+
+Still open: a browser walk of the new screens; a live AI walk (needs a key); the S1.1 auto-link-to-owner rule;
+Quick start navigating straight to an existing draft. Next: UC-10 AI routing, then UC-11 to UC-13.
+
+Last updated: 2026-12-02 (UC-09 one job end to end built; awaiting owner review).
