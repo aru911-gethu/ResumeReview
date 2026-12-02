@@ -137,6 +137,14 @@ def walk(client, prompts: list[str] | None):
         sent = "\n".join(prompts)
         assert facts["f7"]["data"]["source"]["text"] not in sent
         assert "40 LPA" not in sent and "3100000" not in sent and "3300000" not in sent
+        assert "3700000" not in sent                    # the employer-listed pay maximum from step 3
+        assert "<job_description>\n" in sent and "\n</job_description>" in sent
+        assert "<fit_matrix>\n[R0]" in sent and "\n</fit_matrix>" in sent
+        assert out1["fit_basis"] == "matches"
+        stored_alts = [a for s in store.get(1, career.RESUME, rid)["data"]["sections"]
+                       for a in s.get("alternatives", []) if a.get("origin") == "ai"]
+        # The model said index 3; its saved gap is missing-evidence, which is not a blocked gap.
+        assert [a["serves"] for a in stored_alts] == [[3]]
 
     # 8. pick one changed line that cites f5
     draft = _ok(client.get(f"{W}/resumes/{rid}", headers=H()))
