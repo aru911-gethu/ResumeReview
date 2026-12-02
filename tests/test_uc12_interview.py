@@ -14,6 +14,7 @@ from test_workspace_career import FakeRenderer
 from test_workspace_fit import MASTER, H, W, _fact, _match, _patch_line, _release, _role, _user
 
 LINE = "Program manager who runs incident reviews across 4 engineering teams."
+NO_HIRING_ODDS = ("score", "probability", "readiness", "percent", "likelihood")
 
 
 def _client(monkeypatch):
@@ -30,6 +31,25 @@ def _client(monkeypatch):
 def _ok(response, *codes):
     assert response.status_code in (codes or (200, 201)), response.text
     return response.json()
+
+
+def _today(client):
+    return [q["kind"] for q in _ok(client.get(f"{W}/summary", headers=H()))["queue"]]
+
+
+def _revisions():
+    return {kind: {r["id"]: r["revision"] for r in store.list_records(1, kind)}
+            for kind in (career.RESUME, career.EVIDENCE, career.RELEASE)}
+
+
+def _keys(value):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from _keys(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _keys(item)
 
 
 def walk(client, prompts):
@@ -56,12 +76,15 @@ def walk(client, prompts):
     assert app_rec["data"]["stage"] == "shortlisted"
     space = _ok(client.get(f"{W}/opportunities/{opp['id']}/workspace", headers=H()))
     assert space["next_step"]["code"] == "prepare_interview"
+    assert "interview_prep" in _today(client)
 
     # 3. the pack, from the PDF that was sent, twice; an edit to the draft afterwards does not change it
     _patch_line(client, draft, "Program manager who leads 9 platform teams.", [fact["id"]])
     vendor = _fact(client, "Coordinated 7 vendor teams during the platform migration")
     newer = _release(client, _patch_line(client, draft, "Program manager who coordinated 7 vendor teams.", [vendor["id"]]))
     url = f"{W}/applications/{app_rec['id']}/interview-pack"
+    before = _revisions()
+    assert set(before[career.RELEASE]) == {rel["id"], newer["id"]} and set(before[career.RESUME]) == {draft["id"]}
     made = client.post(url, headers=H(), json={"producer": "template"})
     again = client.post(url, headers=H(), json={"producer": "template"})
     assert (made.status_code, again.status_code) == (201, 200)
@@ -102,6 +125,7 @@ def walk(client, prompts):
         assert "resume_line" in {q["group"] for q in data["questions"]} and "7 vendor" not in str(data)
 
     # 4. the mock interview: attempts are append-only; the owner's own review works with AI off
+    assert "interview_prep" in _today(client)
     first_q = data["questions"][0]["id"]
     one = _ok(client.post(f"{W}/interview-packs/{pack['id']}/attempts", headers=H(), json={
         "question_id": first_q, "answer": "I ran reviews for 4 teams and cut repeat incidents by 30 percent.",
@@ -131,6 +155,19 @@ def walk(client, prompts):
     saved = _ok(client.post(f"{W}/interview-attempts/{one['id']}/save-as-fact", headers=H(),
                             json={"title": "Repeat incidents", "text": "Cut repeat incidents for 4 teams."}))
     assert saved["data"]["status"] == "staged" and saved["data"]["publication"] == "private"
+    saved_again = client.post(f"{W}/interview-attempts/{one['id']}/save-as-fact", headers=H(),
+                              json={"title": "Repeat incidents", "text": "Cut repeat incidents for 4 teams."})
+    assert saved_again.status_code == 200 and saved_again.json()["id"] == saved["id"]
+    after = _revisions()
+    assert after[career.EVIDENCE].pop(saved["id"]) and after == before
+    other = {"X-Test-User": "2"}
+    assert client.get(f"{W}/interview-packs/{pack['id']}", headers=other).status_code == 404
+    assert client.get(f"{W}/interview-packs/{pack['id']}/attempts", headers=other).status_code == 404
+    assert client.post(f"{W}/interview-attempts/{two['id']}/self-review", headers={**H(two["revision"]), **other},
+                       json={"verdict": "ok"}).status_code == 404
+    shown = [made.json(), pack, _ok(client.get(f"{W}/interview-packs/{pack['id']}", headers=H())),
+             _ok(client.get(f"{W}/interview-packs/{pack['id']}/attempts", headers=H()))]
+    assert [k for k in _keys(shown) if any(word in k.lower() for word in NO_HIRING_ODDS)] == []
 
     # 7. the stage is still the owner's; Today no longer asks for interview prep once practice started
     final = _ok(client.get(f"{W}/applications/{app_rec['id']}", headers=H()))
