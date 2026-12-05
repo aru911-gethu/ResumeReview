@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | Owner | Arun |
-| Version | 1.0 draft, 2026-12-05 |
+| Version | 1.1 draft, 2026-12-05 (P0 refined: role base résumés, A1/A2/A3 inputs, fit score and auto-prepare, career-graph revisions, three-screen UI) |
 | Status | For review. Items marked **[Default]** are recommendations awaiting the owner's decision. |
 | Priorities | **P0 Résumé** · **P1 GraphTutor** · **P2 Practice** |
 | Source code | `forge_resume` (P0), `graphtutor` (P1), new practice module (P2) |
@@ -23,8 +23,8 @@ proven back into the résumé.
 **Agents do the work between decisions; the person makes every decision.**
 
 ### 1.1 Goals
-1. Cut the time from "open the app" to "reviewed, release-ready PDFs for the top roles" to minutes, with one
-   button.
+1. Every day, without a click, have tailored drafts waiting for every job that fits one of the person's roles
+   well (fit score above 7).
 2. Every résumé line is traceable to the person's own work, and nothing is invented.
 3. Turn job gaps into a learning path the person chooses, and turn proven learning back into résumé strength.
 4. Keep AI cost visible and under the person's control.
@@ -32,7 +32,8 @@ proven back into the résumé.
 ### 1.2 Non-goals (for now)
 - Auto-applying to jobs (moved to a later phase, with confirmation for each application).
 - Scraping sites without an official API, or logging in to LinkedIn or job boards through scripts.
-- Hiring-probability scores, ATS scores or "readiness %".
+- Hiring-probability scores, ATS scores or "readiness %". (The 0–10 fit score in §5.4 is a fit estimate used to choose
+  what to prepare, labelled as such; it is not a hiring prediction.)
 
 ---
 
@@ -88,57 +89,106 @@ auto-apply bot.
 
 ---
 
-## 5. P0 — Résumé (forge_resume)
+## 5. P0 — Résumé (forge_resume) — the first thing to make live
 
 ### 5.1 User story
-*"I give my résumé (or press one button). The app finds the best-fitting jobs of the last 15 days for my
-chosen role, prepares a tailored résumé for each of the top ones, I tweak, press Finalize, and get a PDF to
-send."*
+*"I keep one up-to-date base résumé for each role I target. Every day the app finds new jobs, plus the job
+links I share and the job alerts in my email, removes duplicates and scores each one against my best-matching
+base résumé. For every job scoring above 7, it prepares a tailored résumé straight away, with every change
+tagged for my review. I review, adjust and press Finalize, and the PDF downloads."*
 
-### 5.2 Flow
-1. **Start.** The person uploads a résumé (PDF, DOCX or pasted text) **[Default]**, or uses a master résumé
-   already in the app. An uploaded résumé becomes a master résumé. Its claims become staged facts the person
-   confirms.
-2. **Pick the role.** A lens (for example, Technical Program Manager) and hard constraints (location, pay floor,
-   employers to skip).
-3. **One button: "Find and prepare".**
-   - Check every registered, terms-acknowledged job source once (minimum interval applies).
-   - Keep listings from the **last 15 days**; deduplicate; apply hard constraints; rank in a fixed,
-     explainable order.
-   - Take the **top N (default 5)**. For each, the **job agent** reads the JD's requirements, suggests the fit,
-     starts a draft from the master résumé, tailors it to the fit, checks every AI line against the person's
-     facts, and renders a candidate PDF.
-4. **Person's checkpoints for each role:** confirm the requirements → accept or correct the fit → pick the
-   wording line by line (see "why this line") → **Finalize**: approve the PDF.
-5. **Share.** Download the released PDF, open the employer page and record the application.
-6. **Later:** shortlisted → interview pack and mock interview (exists).
+### 5.2 Inputs: one base résumé per role
+- The person uploads a **first-hand, up-to-date base résumé for each target role**. The app keeps it as that
+  role's master. It is replaced only when the person uploads a new one, and older versions are kept.
+- Roles now: **Technical Program Manager**, **Technical Product Manager**, **Forward Deployed Engineer**.
+  *(FDE is display-only today, decision D01; it becomes a selectable role.)*
+- Upload accepts PDF, DOCX or pasted text. The app reads the layout into sections and lines (ideas from
+  OpenResume's parser). The person checks the parse once.
+- Each base résumé is paired with the role's **career graph** (§6). It holds the detail a résumé has no room
+  for.
 
-### 5.3 Features and status
+### 5.3 Three ways jobs come in
+| Input | What it is | Trigger |
+|---|---|---|
+| **A1 Daily run** | New jobs from the registered sources (Greenhouse, Lever, Ashby, Freehire, Adzuna) | Automatic, once a day |
+| **A2 Links I share** | A job link pasted into the app (LinkedIn public page, careers pages; Firecrawl when a page needs a browser) | The person pastes a link |
+| **A3 Email notifications** | Job-alert emails (LinkedIn, Naukri, iimjobs) read from the person's mailbox | Automatic, with the daily run *(new: read-only mailbox access, decision D13)* |
+
+### 5.4 Pipeline: from new job to tailored résumé
+```
+ A1 daily  ─┐
+ A2 links  ─┼─► Deduplicate across A1, A2, A3 ─► Save the job ─► AI fit score 0–10 against each base résumé
+ A3 email  ─┘   (same requisition, same link,                     (best role picked; reasons shown)
+                 or the same title and company)                              │
+                                                             score > 7 and "Auto-prepare" is on
+                                                                             ▼
+                                         Resume Studio runs by itself: requirements → fit → tailored draft
+                                         from that role's base résumé + career graph → every change tagged
+                                         and checked against your facts → candidate PDF
+                                                                             ▼
+                                         You review the tagged changes (existing Resume Studio review) → adjust
+                                         → Finalize → PDF downloads automatically
+```
+1. **Deduplicate first.** A job seen through A1, A2 and A3 is saved once, with every way it arrived recorded.
+2. **AI fit score (0–10)** against each base résumé. The job is assigned to the best-fitting role, with a
+   short reason and the requirements that drove the score. *This is a fit estimate for choosing what to work
+   on. It is not a hiring probability and not an ATS score, and it is labelled that way on screen.* With AI
+   off, a keyword-overlap score is used and labelled as such.
+3. **Auto-prepare** (checkbox, on by default): every job scoring **above 7** goes straight into Resume
+   Studio. Nothing waits for a click. The run stops at the review step and never releases a PDF on its own.
+4. **Review stays as it is today:** every changed line shows its tag (which requirement it serves, which
+   facts it cites, the line check) and the options per line.
+5. **Finalize:** approve the PDF; it is released unchanged and **downloads automatically**.
+
+### 5.5 Revising a résumé from the career graph
+When the person changes or improves a résumé, Resume Studio draws on that role's career graph. The graph
+holds the detail from the person's other AI conversations: each piece of work and its nuances, the
+stakeholders, pros and cons, decisions and outcomes. That is the material left out of the résumé for space.
+The tailoring step offers new or stronger lines grounded in those graph details. Each line cites the graph
+nodes it uses, and the person picks.
+
+### 5.6 Features and status
 | # | Feature | Status |
 |---|---|---|
-| R1 | Job sources: Greenhouse, Lever, Ashby, Freehire, job-alert emails, pasted job links | Exists |
-| R2 | Adzuna (keys), Firecrawl for pasted links (key) | Exists, not configured |
-| R3 | Check all sources once, minimum interval, daily check through the background queue | Exists |
-| R4 | Inbox: fixed-order ranking, triage, salary vs target, freshness, evidence overlap, optional AI opinion | Exists |
-| R5 | **Résumé upload → master résumé + staged facts** | **Gap** |
-| R6 | **"Find and prepare" button: 15-day window, top N, agent over all N** | **Gap** |
-| R7 | Fit per requirement, with evidence and the person's classification | Exists |
-| R8 | Job agent to the person's checkpoints, run log, stop | Exists (phase 1) |
-| R9 | **Agent in the background; re-runs when a fact or JD changes** | **Gap** |
-| R10 | Line review: options per line, why this line, what AI was sent, release gate | Exists |
-| R11 | Finalize → immutable PDF, download, application record | Exists |
-| R12 | **Career graph (see §6)** | **Gap** |
-| R13 | **Cost bar on every page (see §9)** | **Gap** |
-| R14 | Interview pack and mock interview | Exists |
-| R15 | Auto-apply | Later phase, not P0 |
+| R1 | Base résumé per role (upload, parse, keep versions); FDE selectable | **Gap** |
+| R2 | A1 daily run from registered sources | Exists (daily check, background queue); needs scheduling on the host |
+| R3 | A2 shared links | Exists (job link reader) |
+| R4 | A3 job-alert emails read from the mailbox | **Gap** (pasted alert emails are already parsed; automatic mailbox read is new) |
+| R5 | Deduplicate across A1, A2, A3 before saving | **Gap** (deduplication exists inside discovery; cross-input deduplication is new) |
+| R6 | AI fit score 0–10 against each base résumé, best role picked | **Gap** |
+| R7 | Auto-prepare above 7 (checkbox) through the job agent | **Gap** (the agent exists; the automatic trigger is new) |
+| R8 | Tagged review in Resume Studio | Exists |
+| R9 | Finalize with automatic PDF download | Partly (finalize exists; automatic download is new) |
+| R10 | Career graph per role from AI conversations, used for revisions | **Gap** (see §6) |
+| R11 | Cost bar on every page | **Gap** (see §9) |
+| R12 | Interview pack and mock interview | Exists |
+| R13 | Auto-apply | Later phase |
 
-### 5.4 Acceptance (P0 done when)
-- One press yields N release-ready drafts, each stopped at the person's checkpoints, with a run log.
-- Every changed line cites at least one of the person's facts; invented numbers are flagged before review.
-- With AI off, the flow still works (offline fit, no tailoring), and nothing is sent to a model.
-- Today's AI spend is visible at the top of every page.
+### 5.7 P0 done when
+- Three base résumés are loaded, and the daily run, shared links and email alerts all land in one
+  deduplicated list.
+- Every saved job has a fit score with its reasons, and every job above 7 has a tagged draft waiting
+  without a click.
+- The person reviews, finalizes, and the PDF downloads. Every changed line cites the person's facts or
+  career-graph nodes.
+- With AI off, everything still works on keyword scores and no tailoring.
 
----
+### 5.8 UI: simpler, fewer tabs
+Today's screens spread one job over many pages and tabs. The P0 UI has **three main screens** and a settings
+page:
+
+| Screen | What is on it | Ideas from |
+|---|---|---|
+| **1. Jobs** | One list: score, role, source badges (A1/A2/A3), freshness, status (new / prepared / to review / final). The "Auto-prepare above 7" checkbox. A "Paste a job link" box. Filters: role, score, status. | JobSync (tracker with match score); OpenApply (each requirement with the line that proves it) |
+| **2. Review** | Split screen: résumé lines with their suggestions and tags on the left, the live PDF page on the right. Per line: keep / choose / edit, and "why this line". One Finalize button that downloads the PDF. | Reactive Resume (editor next to a live preview) |
+| **3. My profile** | One tab per role (TPM, TPdM, FDE): the base résumé, upload a new version, and the career graph (interactive). Add an AI conversation to extend the graph. | OpenResume (parse an uploaded résumé) |
+| Settings | AI use and budget, job sources, email connection, the auto-prepare threshold | — |
+
+- A **cost bar** across the top of every screen: today's spend, a 7-day trend, this job's spend.
+- **One "what needs me" counter** at the top, instead of the Today page and per-page notices.
+- Today's job page, inbox, discovery tabs and Resume Studio pages fold into these three screens. The advanced
+  views (fit matrix, trace, history) stay reachable from a job's "Details" panel, not as tabs.
+- Ideas are taken, not code: the projects named are MIT-licensed, and any code reused keeps its licence notice.
 
 ## 6. The career graph ("what I have done")
 
@@ -283,7 +333,7 @@ a re-teach in GraphTutor.
 
 | Phase | Scope | Done when |
 |---|---|---|
-| **P0 Résumé** | R5 upload, R6 "Find and prepare" (15 days, top N), R9 background agent, R12 career graph + screen, R13 cost bar; Docker deploy with sign-in | §5.4 |
+| **P0 Résumé** | Base résumé per role; A1/A2/A3 with cross-input deduplication; AI fit score; auto-prepare above 7; automatic PDF download; career graph per role from AI conversations; cost bar; the three-screen UI; Docker deploy with sign-in | §5.7 |
 | **P1 GraphTutor** | `/learn` in the same deployment, shared sign-in, the bridge (§7), learning graph views (§8.3), book/code explainer | §8.5 |
 | **P2 Practice** | Business-case code review, assessment, re-teach loop, proven skill back to the résumé | §10.2 |
 | Later | Auto-apply with per-application confirmation; explainer videos; LinkedIn through official APIs; micro-SaaS accounts and billing | Separate decisions |
@@ -306,9 +356,9 @@ a re-teach in GraphTutor.
 |---|---|---|
 | D1 | Single user first, or invited users from day one | Single user first, designed for accounts |
 | D2 | Repositories and deployment | Separate repos, one Docker deployment, one sign-in |
-| D3 | What "give any résumé" accepts | PDF, DOCX, pasted text → master + staged facts |
-| D4 | Top N and window | N = 5, last 15 days |
-| D5 | Does the agent prepare the top N without a click? | Yes, after "Find and prepare"; it stops at the person's checkpoints |
+| D3 | Base résumé input | One per role (TPM, TPdM, FDE), PDF/DOCX/text, versions kept |
+| D4 | Which jobs get prepared | Every job scoring above 7 (no fixed top N); window: jobs first seen in the last 15 days |
+| D5 | Does preparation wait for a click? | No: auto-prepare (checkbox, on) runs above 7 and stops at review |
 | D6 | Career graph storage | Built from records (networkx); Neo4j only when merged with GraphTutor |
 | D7 | forge_resume Learning Studio vs GraphTutor | GraphTutor is the engine; forge_resume keeps the bridge |
 | D8 | How "can teach" is measured | Explain back + top-level practice pass |
@@ -316,3 +366,7 @@ a re-teach in GraphTutor.
 | D10 | Cost tracking | Built in, no outside service |
 | D11 | Hosting and domain | Local Docker first; then a server and domain |
 | D12 | Auto-apply | Later phase, with confirmation for each application |
+| D13 | Reading job-alert emails (A3) | Read-only mailbox access (Gmail API) limited to job-alert senders, owner-connected; or a forwarding address |
+| D14 | AI fit score 0–10 and the auto-prepare threshold | Owner-requested; labelled a fit estimate, not a hiring probability; threshold 7; checkbox on |
+| D15 | FDE role | Becomes selectable (reverses D01's display-only status) |
+| D16 | UI | Three screens (Jobs, Review, My profile) and Settings; the current tabs fold into them |
