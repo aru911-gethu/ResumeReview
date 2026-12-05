@@ -6,6 +6,7 @@ USER root
 RUN apt-get update \
  && apt-get install -y --no-install-recommends fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/* \
+ && python -m pip install --no-cache-dir --break-system-packages "playwright==1.49.1" \
  && test -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
  && test -f /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf \
  && id pwuser \
