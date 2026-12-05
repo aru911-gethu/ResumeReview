@@ -79,7 +79,7 @@ export function JobWorkspacePage({ id, sub }: { id: string; sub?: string }) {
           ))}
         </ul>
       </nav>
-      {tab === "" && <Overview job={j} />}
+      {tab === "" && <><AgentPanel id={id} onChanged={() => void job.reload()} /><Overview job={j} /></>}
       {tab === "fit" && <>
         <OpportunityDetail id={id} onChanged={() => void job.reload()} />
         <GapActions id={id} revision={j.opportunity.revision} />
@@ -558,6 +558,56 @@ function Interview({ app, onChanged }: { app: AppRow; onChanged: () => void }) {
         {p.data.company_notes && <p className="ws-meta">Saved {when(p.data.company_notes.updated_at)}</p>}
         <Btn disabled={!!busy || notes === null} onClick={() => void saveNotes(p)}>{busy === "notes" ? "Saving…" : "Save notes"}</Btn>
       </>}
+    </section>
+  )
+}
+
+// UC-14: the job agent. One press does every machine step for this role and stops at your next checkpoint.
+// It never confirms, selects, releases, applies or changes a stage; each run is logged below.
+function AgentPanel({ id, onChanged }: { id: string; onChanged: () => void }) {
+  const base = `/opportunities/${encodeURIComponent(id)}`
+  const last = useResource<Record<string, unknown> | null>(`${base}/agent`)
+  const [busy, setBusy] = useState("")
+  const [error, setError] = useState<WsError | null>(null)
+  const act = async (key: string, fn: () => Promise<unknown>) => {
+    setBusy(key); setError(null)
+    try { await fn(); await last.reload(); onChanged() } catch (err) { setError(err instanceof WsError ? err : new WsError(String(err), 0, null)) } finally { setBusy("") }
+  }
+  const run = (body: Record<string, unknown> = {}) => act("run", () => ws.post(`${base}/agent`, body))
+  const accept = () => act("accept", async () => {
+    const role = await ws.get<{ revision: number }>(base)
+    await ws.post(`${base}/fit/accept`, {}, role.revision)
+    await ws.post(`${base}/agent`, {})
+  })
+  const data = obj(last.data?.data)
+  const gate = obj(data.gate)
+  const steps = arr(data.steps).map(obj)
+  const code = str(gate.code)
+  return (
+    <section className="ws-section ws-agent" aria-labelledby="job-agent">
+      <h2 id="job-agent" className="ws-h2">Job agent</h2>
+      <p className="ws-hint">Does the machine steps (requirements, fit suggestion, draft, tailoring, line check, PDF) and stops when your judgement is needed. It never confirms, picks, releases or applies for you.</p>
+      {error && <Notice tone="error" title="The agent stopped">{error.message}</Notice>}
+      {last.data && (
+        <Notice tone={code === "done" ? "good" : "info"} title={code === "stopped" ? "Stopped" : "Waiting for you"}>
+          {str(gate.message)}{" "}
+          {code === "confirm_fit" && <Btn variant="quiet" disabled={!!busy} onClick={() => void accept()}>Accept suggested fit and continue</Btn>}
+          {code === "review_lines" && <Btn variant="quiet" disabled={!!busy} onClick={() => void run({ lines_reviewed: true })}>I reviewed the lines: continue</Btn>}
+          {str(gate.href) && <a href={str(gate.href)}>Open</a>}
+        </Notice>
+      )}
+      <div className="ws-row">
+        <Btn disabled={!!busy} onClick={() => void run()}>{busy === "run" ? "Agent working…" : last.data ? "Run the agent again" : "Let the agent prepare this job"}</Btn>
+        {last.data && str(data.state) === "waiting_for_owner" && <Btn variant="ghost" disabled={!!busy} onClick={() => void act("stop", () => ws.post(`/agent-runs/${encodeURIComponent(str(last.data?.id))}/stop`, {}))}>Stop</Btn>}
+      </div>
+      {steps.length > 0 && (
+        <details>
+          <summary>What the agent did ({steps.length} step{steps.length === 1 ? "" : "s"}{data.ai === false ? ", AI off" : ""})</summary>
+          <ol className="ws-plain">
+            {steps.map((s, i) => <li key={i}>{str(s.name).replace(/_/g, " ")}: {str(s.outcome)}{str(s.detail) && ` (${str(s.detail)})`}</li>)}
+          </ol>
+        </details>
+      )}
     </section>
   )
 }

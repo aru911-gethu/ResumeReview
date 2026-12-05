@@ -12,13 +12,14 @@ import { sectionsOf, type Alternative, type Section } from "@/pages/workspace/Re
 
 type Rec = WsRecord<Record<string, unknown>>
 interface Choice { text: string; decision: string | null; fact_ids: string[] }
-interface AltX extends Alternative { why: string; question: string; fact_ids: string[] }
+interface AltX extends Alternative { why: string; question: string; fact_ids: string[]; critic: { passed: boolean; reasons: string[] } | null }
 
 function altsOf(raw: unknown): AltX[] {
   return arr(raw).map(obj).filter((a) => str(a.text)).map((a) => ({
     id: str(a.id), text: str(a.text), score: typeof a.score === "number" ? a.score : null, origin: str(a.origin),
     needs_input: a.needs_input === true, why: str(a.why), question: str(a.question), fact_ids: arr(a.fact_ids).map(String),
     serves: arr(a.serves).map(Number).filter(Number.isInteger),
+    critic: a.critic && typeof a.critic === "object" ? { passed: obj(a.critic).passed === true, reasons: arr(obj(a.critic).reasons).map(String) } : null,
   }))
 }
 
@@ -249,7 +250,8 @@ export function ResumeReview({ id }: { id: string }) {
                 <Option label="Keep original" text={s.original_text} selected={c.text === s.original_text} onClick={() => { pick(s, s.original_text); setEditing((p) => ({ ...p, [s.id]: false })) }} />
                 {alts.map((a) => (
                   <Option key={a.id + a.text} label={ORIGIN[a.origin] ?? "Alternative"} note={[a.score !== null ? `earlier score ${a.score}` : "", a.needs_input ? "has a blank to fill" : "", a.why,
-                    a.serves.length ? `Serves: ${a.serves.map(requirementText).join("; ")}` : ""].filter(Boolean).join(" · ")}
+                    a.serves.length ? `Serves: ${a.serves.map(requirementText).join("; ")}` : "",
+                    a.critic ? (a.critic.passed ? "agent check passed" : `agent check: ${a.critic.reasons.join("; ")}`) : ""].filter(Boolean).join(" · ")}
                     text={a.text} selected={c.text === a.text} onClick={() => { pick(s, a.text, a.fact_ids); setEditing((p) => ({ ...p, [s.id]: false })) }} />
                 ))}
                 {custom && (
